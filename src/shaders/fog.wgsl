@@ -73,7 +73,7 @@ fn fs_scatter(i: FsOut) -> @location(0) vec4f {
     if (t1 <= t0) { return vec4f(0.0, 0.0, 0.0, 1.0); }
     let steps = max(u32(fr.misc.y), 4u);
     let dt = (t1 - t0) / f32(steps);
-    let j = ign(i.p.xy + vec2f(fr.misc.w * 5.588238, fr.misc.w * 3.1));
+    let j = ign(i.p.xy);   // padrão fixo: não cintila entre quadros
     var T = 1.0;
     var S = vec3f(0.0);
     let nl_ = u32(fr.res.w);

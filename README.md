@@ -52,6 +52,11 @@ Levantado nos scripts dos outros canais (`blender_studio.py`, Rolou o Dado, Mini
 Placas de texto 3D e cartões 2D (plano + PNG com recorte) já funcionam pelos tipos `text` e `mesh` + `alpha_test`,
 mas as funções do `blender_studio.py` ainda não têm ponte.
 
+## Diferenças conhecidas vs. Cycles
+
+- porta-3h, quarto: a luz `b_fill` (ponto 45 W, raio 1 m) clareia as paredes aqui; no Cycles elas ficam quase pretas (a porta continua visível). Causa ainda não achada.
+- chama do fósforo mais branca que no Cycles; sem borrão de movimento.
+
 ## Colab / Linux
 
 Precisa de Vulkan: no Colab L4 instale `libnvidia-gl-<versão do driver>` e `vulkan-tools`/`libvulkan1`

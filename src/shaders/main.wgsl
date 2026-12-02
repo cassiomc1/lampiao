@@ -188,7 +188,14 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
         }
         if (ndl <= 0.0 || dot(e, e) < 1e-10) { continue; }
         let sh = shadow(l, i.wpos, n);
-        col += (dif / PI + ggx(n, v, ld, rough, f0)) * e * ndl * sh;
+        var lit = ndl * sh;
+        if (m.g.y > 0.5) {   // cel/toon: luz em faixas, brilho em mancha
+            let nb = m.g.y;
+            lit = min(floor(lit * nb + 0.5) / nb + 0.0001, 1.0);
+            col += dif / PI * e * lit + step(0.5, length(ggx(n, v, ld, rough, f0))) * e * 0.05 * sh;
+            continue;
+        }
+        col += (dif / PI + ggx(n, v, ld, rough, f0)) * e * lit;
     }
     // céu + indireto aproximado
     let svis = sky_vis(i.wpos, n);

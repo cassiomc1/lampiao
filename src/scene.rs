@@ -78,7 +78,21 @@ pub struct Post {
     /// oclusão do céu: nº de mapas de sombra direcionais vindos do céu (0 = desliga; interiores deixam de pegar céu)
     #[serde(default = "d_sky_probes")]
     pub sky_probes: u32,
+    /// borrão de movimento: fração do quadro com o obturador aberto (0 = desliga; Blender padrão 0.5) e nº de sub-quadros
+    #[serde(default)]
+    pub motion_blur: f32,
+    #[serde(default = "d_mb_samples")]
+    pub mb_samples: u32,
+    /// contorno de tinta (silhuetas por profundidade): limiar relativo (0 = desliga, ~0.08), largura em px, cor
+    #[serde(default)]
+    pub outline: f32,
+    #[serde(default = "d_outline_px")]
+    pub outline_px: f32,
+    #[serde(default)]
+    pub outline_color: [f32; 3],
 }
+fn d_mb_samples() -> u32 { 6 }
+fn d_outline_px() -> f32 { 1.5 }
 fn d_sky_probes() -> u32 { 8 }
 fn d_shadow_layers() -> u32 { 32 }
 fn d_bloom() -> f32 { 0.06 }
@@ -89,7 +103,7 @@ fn d_fog_steps() -> u32 { 48 }
 fn d_shadow_res() -> u32 { 1024 }
 impl Default for Post {
     fn default() -> Self {
-        Post { bloom: d_bloom(), bloom_threshold: d_bloom_th(), look: d_look(), bounce: d_bounce(), fog_steps: d_fog_steps(), shadow_res: d_shadow_res(), shadow_layers: d_shadow_layers(), fog_border_dark: false, sky_probes: d_sky_probes() }
+        Post { bloom: d_bloom(), bloom_threshold: d_bloom_th(), look: d_look(), bounce: d_bounce(), fog_steps: d_fog_steps(), shadow_res: d_shadow_res(), shadow_layers: d_shadow_layers(), fog_border_dark: false, sky_probes: d_sky_probes(), motion_blur: 0.0, mb_samples: d_mb_samples(), outline: 0.0, outline_px: d_outline_px(), outline_color: [0.0; 3] }
     }
 }
 
@@ -130,6 +144,9 @@ pub struct Material {
     pub plaster: Option<[f32; 3]>,
     #[serde(default)]
     pub alpha_test: bool,
+    /// cel/toon: nº de faixas de luz (0 = sombreado normal)
+    #[serde(default)]
+    pub toon: u32,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -278,6 +295,11 @@ pub struct Cam {
     pub lens: f32,
     #[serde(default = "d_clip")]
     pub clip: [f32; 2],
+    /// profundidade de campo: abertura f/ (sem = desligada) e distância de foco em m (padrão: até o alvo)
+    #[serde(default)]
+    pub fstop: Option<f32>,
+    #[serde(default)]
+    pub focus: Option<f32>,
 }
 fn d_lens() -> f32 { 50.0 }
 fn d_clip() -> [f32; 2] { [0.02, 400.0] }

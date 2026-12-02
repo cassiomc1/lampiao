@@ -59,6 +59,16 @@ pub struct World {
     env: [f32; 4],
     pub gpu: Gpu,
     frame_no: u32,
+    prev_world: Vec<Mat4>,
+    prev_cam: crate::scene::Cam,
+    prev_sig: u64,
+    have_prev: bool,
+}
+
+fn lerp_m(a: &Mat4, b: &Mat4, u: f32) -> Mat4 {
+    let (sa, ra, ta) = a.to_scale_rotation_translation();
+    let (sb, rb, tb) = b.to_scale_rotation_translation();
+    Mat4::from_scale_rotation_translation(sa.lerp(sb, u), ra.slerp(rb, u), ta.lerp(tb, u))
 }
 
 fn rgb(c: [f32; 3]) -> [f32; 4] {
@@ -79,7 +89,7 @@ fn mat_u(m: &Material, has_albedo: bool, has_bump: bool, has_emit_tex: bool) -> 
         plaster: rgb(m.plaster.unwrap_or([0.5; 3])),
         f: [if has_bump { 1.0 } else { 0.0 }, 0.0, if has_emit_tex { 1.0 } else { 0.0 }, 0.0],
         flame: [0.0; 4],
-        g: [if m.alpha_test { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+        g: [if m.alpha_test { 1.0 } else { 0.0 }, m.toon as f32, 0.0, 0.0],
     }
 }
 
@@ -345,7 +355,7 @@ impl World {
             t0.elapsed().as_millis()
         );
         Ok(World {
-            cam: crate::scene::Cam { pos: [0.0, -5.0, 1.6], target: [0.0; 3], lens: 50.0, clip: [0.02, 400.0] },
+            cam: crate::scene::Cam { pos: [0.0, -5.0, 1.6], target: [0.0; 3], lens: 50.0, clip: [0.02, 400.0], fstop: None, focus: None },
             env: [1.0, 0.0, 0.0, 0.0],
             sc,
             st,
@@ -360,6 +370,10 @@ impl World {
             flame_obj,
             gpu,
             frame_no: 0,
+            prev_world: Vec::new(),
+            prev_cam: crate::scene::Cam { pos: [0.0; 3], target: [0.0; 3], lens: 50.0, clip: [0.02, 400.0], fstop: None, focus: None },
+            prev_sig: 0,
+            have_prev: false,
         })
     }
 
@@ -399,22 +413,63 @@ impl World {
 
     /// Aplica as mudanças do quadro e, se `render`, devolve a imagem RGBA (w, h, bytes).
     pub fn frame(&mut self, f: &Frame, render: bool) -> Option<(u32, u32, Vec<u8>)> {
+        let prev_cam = self.cam.clone();
         self.apply(f);
+        let mb = self.sc.post.motion_blur.clamp(0.0, 1.0);
+        if mb > 0.0 {
+            self.prev_world.clone_from(&self.world);
+        }
+        for k in 0..self.order.len() {
+            let i = self.order[k];
+            let l = local(&self.st[i]);
+            self.world[i] = match self.sc.objects[i].parent { Some(p) => self.world[p] * l, None => l };
+        }
+        // assinatura de visibilidade: troca de cenário = corte (sem borrão entre planos)
+        let mut sig: u64 = 1469598103934665603;
+        for (i, s) in self.st.iter().enumerate() {
+            if s.hide {
+                sig = (sig ^ i as u64).wrapping_mul(1099511628211);
+            }
+        }
+        let cut = !self.have_prev
+            || sig != self.prev_sig
+            || (Vec3::from(prev_cam.pos) - Vec3::from(self.cam.pos)).length() > 0.6
+            || (Vec3::from(prev_cam.target) - Vec3::from(self.cam.target)).length() > 1.5
+            || (prev_cam.lens - self.cam.lens).abs() > 1.0;
+        self.prev_sig = sig;
+        self.have_prev = true;
+        self.prev_cam = prev_cam;
         if !render {
             return None;
         }
-        let sc = &self.sc;
-        for &i in &self.order {
-            let l = local(&self.st[i]);
-            self.world[i] = match sc.objects[i].parent { Some(p) => self.world[p] * l, None => l };
+        let n = if mb > 0.0 && !cut { self.sc.post.mb_samples.clamp(2, 32) } else { 1 };
+        let t = f.t.unwrap_or(f.f as f32 / self.sc.fps);
+        if n == 1 {
+            let (e, g) = (Vec3::from(self.cam.pos), Vec3::from(self.cam.target));
+            return self.draw(f, e, g, t, (0, 1));
         }
+        let cur = self.world.clone();
+        let (e0, g0) = (Vec3::from(self.prev_cam.pos), Vec3::from(self.prev_cam.target));
+        let (e1, g1) = (Vec3::from(self.cam.pos), Vec3::from(self.cam.target));
+        let mut res = None;
+        for s in 0..n {
+            // obturador terminando no quadro: [f - mb, f]
+            let u = 1.0 - mb * (1.0 - (s as f32 + 0.5) / n as f32);
+            for i in 0..cur.len() {
+                self.world[i] = lerp_m(&self.prev_world[i], &cur[i], u);
+            }
+            res = self.draw(f, e0.lerp(e1, u), g0.lerp(g1, u), t - (1.0 - u) / self.sc.fps, (s, n));
+        }
+        self.world = cur;
+        res
+    }
+
+    fn draw(&mut self, f: &Frame, eye: Vec3, tgt: Vec3, t: f32, sub: (u32, u32)) -> Option<(u32, u32, Vec<u8>)> {
+        let sc = &self.sc;
         let (w, h) = (f.width.unwrap_or(sc.width), f.height.unwrap_or(sc.height));
         let ss = sc.ss.clamp(1, 2);
-        let t = f.t.unwrap_or(f.f as f32 / sc.fps);
         // ---- câmera (sensor 36 mm no lado maior, como o Blender em AUTO)
         let cam = &self.cam;
-        let eye = Vec3::from(cam.pos);
-        let tgt = Vec3::from(cam.target);
         let aspect = w as f32 / h as f32;
         let half = (18.0 / cam.lens).atan();
         let fovy = if w >= h { 2.0 * (half.tan() / aspect).atan() } else { 2.0 * half };
@@ -632,7 +687,23 @@ impl World {
         self.frame_no += 1;
         let expo = 2f32.powf(self.env[3]);
         let punchy = sc.post.look != "agx";
-        let img = self.gpu.render(w, h, ss, &fr, &lights, &smats, &self.mats, &self.gmats, &inst, &draws, (sc.post.bloom, sc.post.bloom_threshold, expo, punchy));
+        let lens = cam.lens;
+        let near = cam.clip[0].max(0.005);
+        let mut fxu = crate::gpu::FxU::default();
+        fxu.prm = [1.0, near, sc.post.outline_px * ss as f32, sc.post.outline];
+        let oc = sc.post.outline_color;
+        fxu.ink = [oc[0], oc[1], oc[2], 1.0];
+        if let Some(n) = cam.fstop {
+            let fl = lens / 1000.0;
+            let zf = cam.focus.unwrap_or((tgt - eye).length()).max(fl * 1.5);
+            let px_per_m = (w.max(h) * ss) as f32 / 0.036;
+            let scale = (fl / n.max(0.1)) * fl / (zf - fl) * px_per_m;
+            fxu.dof = [zf, scale, 24.0 * ss as f32, 1.0];
+        }
+        let img = self.gpu.render(w, h, ss, &fr, &lights, &smats, &self.mats, &self.gmats, &inst, &draws, (sc.post.bloom, sc.post.bloom_threshold, expo, punchy), &fxu, sub);
+        if sub.0 + 1 < sub.1 {
+            return None;
+        }
         Some((w, h, img))
     }
 }

@@ -87,6 +87,15 @@ pub struct GpuMat {
     pub blend: bool,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct FxU {
+    pub prm: [f32; 4],
+    pub dof: [f32; 4],
+    pub ink: [f32; 4],
+    pub res: [f32; 4],
+}
+
 struct Targets {
     w: u32,
     h: u32,
@@ -103,6 +112,12 @@ struct Targets {
     fog_bind: wgpu::BindGroup,
     scatter_bind: wgpu::BindGroup,
     scatter: wgpu::TextureView,
+    accum: wgpu::Texture,
+    accum_view: wgpu::TextureView,
+    fx_tex: wgpu::Texture,
+    fx_view: wgpu::TextureView,
+    fog_tex: wgpu::Texture,
+    fx_bind: wgpu::BindGroup,
     post_binds: Vec<wgpu::BindGroup>, // 0: pré-filtro (fog_out), 1..: reduções, depois ampliações, último: tonemap
 }
 
@@ -115,6 +130,10 @@ pub struct Gpu {
     bgl_fog: wgpu::BindGroupLayout,
     bgl_post: wgpu::BindGroupLayout,
     bgl_shadow: wgpu::BindGroupLayout,
+    bgl_fx: wgpu::BindGroupLayout,
+    p_acc: wgpu::RenderPipeline,
+    p_fx: wgpu::RenderPipeline,
+    fx_buf: wgpu::Buffer,
     p_opaque: wgpu::RenderPipeline,
     p_blend: wgpu::RenderPipeline,
     p_shadow: wgpu::RenderPipeline,
@@ -257,6 +276,20 @@ impl Gpu {
                 tex_entry(3, wgpu::ShaderStages::FRAGMENT, true),
             ],
         });
+        let bgl_fx = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("fx"),
+            entries: &[
+                tex_entry(0, wgpu::ShaderStages::FRAGMENT, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                samp_entry(2, wgpu::SamplerBindingType::Filtering),
+                buf_entry(3, wgpu::ShaderStages::FRAGMENT, B::Uniform, false),
+            ],
+        });
         let bgl_shadow = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow"),
             entries: &[buf_entry(0, wgpu::ShaderStages::VERTEX, B::Uniform, true)],
@@ -342,6 +375,10 @@ impl Gpu {
         let p_down = full(&sm_post, &pl_post, "fs_bloom", HDR, None);
         let p_up = full(&sm_post, &pl_post, "fs_bloom", HDR, Some(add));
         let p_tone = full(&sm_post, &pl_post, "fs_tone", wgpu::TextureFormat::Rgba8Unorm, None);
+        let sm_fx = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("fx"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/fx.wgsl").into()) });
+        let pl_fx = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&bgl_fx], push_constant_ranges: &[] });
+        let p_acc = full(&sm_fx, &pl_fx, "fs_acc", HDR, Some(add));
+        let p_fx = full(&sm_fx, &pl_fx, "fs_fx", HDR, None);
 
         let s_rep = dev.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -372,6 +409,7 @@ impl Gpu {
         let smats_buf = ub(64 * SHADOW_LAYERS as u64, wgpu::BufferUsages::STORAGE);
         let lvp_buf = ub(256 * SHADOW_LAYERS as u64, wgpu::BufferUsages::UNIFORM);
         let post_buf = ub(256 * 32, wgpu::BufferUsages::UNIFORM);
+        let fx_buf = ub(std::mem::size_of::<FxU>() as u64, wgpu::BufferUsages::UNIFORM);
         let shadow_tex = dev.create_texture(&wgpu::TextureDescriptor {
             label: Some("shadows"),
             size: wgpu::Extent3d { width: shadow_res, height: shadow_res, depth_or_array_layers: SHADOW_LAYERS },
@@ -423,6 +461,10 @@ impl Gpu {
             bgl_fog,
             bgl_post,
             bgl_shadow,
+            bgl_fx,
+            p_acc,
+            p_fx,
+            fx_buf,
             p_opaque,
             p_blend,
             p_shadow,
@@ -515,7 +557,12 @@ impl Gpu {
         };
         let depth = mk("depth", iw, ih, DEPTH, 1, wgpu::TextureUsages::empty()).create_view(&Default::default());
         let hdr = mk("hdr", iw, ih, HDR, 1, wgpu::TextureUsages::empty()).create_view(&Default::default());
-        let fog_out = mk("fog_out", iw, ih, HDR, 1, wgpu::TextureUsages::empty()).create_view(&Default::default());
+        let fog_tex = mk("fog_out", iw, ih, HDR, 1, wgpu::TextureUsages::COPY_DST);
+        let fog_out = fog_tex.create_view(&Default::default());
+        let accum = mk("accum", iw, ih, HDR, 1, wgpu::TextureUsages::COPY_SRC);
+        let accum_view = accum.create_view(&Default::default());
+        let fx_tex = mk("fx", iw, ih, HDR, 1, wgpu::TextureUsages::COPY_SRC);
+        let fx_view = fx_tex.create_view(&Default::default());
         let (bw, bh) = ((w / 2).max(1), (h / 2).max(1));
         let levels = BLOOM_LEVELS.min(32 - bw.min(bh).leading_zeros()).max(1);
         let bloom = mk("bloom", bw, bh, HDR, levels, wgpu::TextureUsages::empty());
@@ -545,6 +592,16 @@ impl Gpu {
             })
         };
         let fog_bind = fb(&scatter);
+        let fx_bind = self.dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("fx"),
+            layout: &self.bgl_fx,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&fog_out) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&depth) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.s_lin) },
+                wgpu::BindGroupEntry { binding: 3, resource: self.fx_buf.as_entire_binding() },
+            ],
+        });
         let scatter_bind = fb(&self.dummy);
         let pb = |src: &wgpu::TextureView, bl: &wgpu::TextureView| {
             self.dev.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -586,6 +643,12 @@ impl Gpu {
             fog_bind,
             scatter_bind,
             scatter,
+            accum,
+            accum_view,
+            fx_tex,
+            fx_view,
+            fog_tex,
+            fx_bind,
             post_binds,
         });
     }
@@ -605,6 +668,8 @@ impl Gpu {
         inst: &[Instance],
         draws: &[Draw],
         post: (f32, f32, f32, bool), // bloom, limiar, exposição (fator), punchy
+        fxu: &FxU,
+        sub: (u32, u32), // sub-quadro (índice, total) do borrão de movimento
     ) -> Vec<u8> {
         self.ensure_targets(w, h, ss);
         let q = &self.q;
@@ -653,6 +718,10 @@ impl Gpu {
         }
         posts.push(PostU { texel: [0.0; 4], prm: [3.0, if post.3 { 1.0 } else { 0.0 }, post.0, post.2], ..Default::default() });
         q.write_buffer(&self.post_buf, 0, bytemuck::cast_slice(&posts));
+        let mut fxw = *fxu;
+        fxw.prm[0] = 1.0 / sub.1.max(1) as f32;
+        fxw.res = [iw as f32, ih as f32, 1.0 / iw as f32, 1.0 / ih as f32];
+        q.write_buffer(&self.fx_buf, 0, bytemuck::bytes_of(&fxw));
 
         let mut enc = self.dev.create_command_encoder(&Default::default());
         let vb = self.vb.as_ref().unwrap();
@@ -743,6 +812,37 @@ impl Gpu {
             rp.set_bind_group(0, self.frame_bind.as_ref().unwrap(), &[]);
             rp.set_bind_group(1, &t.fog_bind, &[]);
             rp.draw(0..3, 0..1);
+        }
+        let full_pass = |enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, pipe: &wgpu::RenderPipeline, bind: &wgpu::BindGroup, clear: bool| {
+            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("fx"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: if clear { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load }, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            rp.set_pipeline(pipe);
+            rp.set_bind_group(0, bind, &[]);
+            rp.draw(0..3, 0..1);
+        };
+        let ext = wgpu::Extent3d { width: iw, height: ih, depth_or_array_layers: 1 };
+        // 3c) borrão de movimento: acumula os sub-quadros; só o último segue para o pós
+        if sub.1 > 1 {
+            full_pass(&mut enc, &t.accum_view, &self.p_acc, &t.fx_bind, sub.0 == 0);
+            if sub.0 + 1 < sub.1 {
+                q.submit(Some(enc.finish()));
+                return Vec::new();
+            }
+            enc.copy_texture_to_texture(t.accum.as_image_copy(), t.fog_tex.as_image_copy(), ext);
+        }
+        // 3d) profundidade de campo + contorno
+        if fxu.dof[3] > 0.5 || fxu.prm[3] > 0.0 {
+            full_pass(&mut enc, &t.fx_view, &self.p_fx, &t.fx_bind, true);
+            enc.copy_texture_to_texture(t.fx_tex.as_image_copy(), t.fog_tex.as_image_copy(), ext);
         }
         // 4) bloom
         let mut k = 0usize;

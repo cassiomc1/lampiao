@@ -509,9 +509,16 @@ impl Gpu {
         })
     }
 
+    /// Troca vértices (pose de esqueleto) a partir do vértice `first`.
+    pub fn write_verts(&self, first: u32, v: &[Vertex]) {
+        if let Some(vb) = &self.vb {
+            self.q.write_buffer(vb, first as u64 * std::mem::size_of::<Vertex>() as u64, bytemuck::cast_slice(v));
+        }
+    }
+
     /// Envia a geometria (todas as malhas num buffer só) e cria o grupo de ligação do quadro.
     pub fn upload(&mut self, verts: &[Vertex], idx: &[u32], mats: &[MatU], env: &crate::tex::Env) {
-        self.vb = Some(self.dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("vb"), contents: bytemuck::cast_slice(verts), usage: wgpu::BufferUsages::VERTEX }));
+        self.vb = Some(self.dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("vb"), contents: bytemuck::cast_slice(verts), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST }));
         self.ib = Some(self.dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("ib"), contents: bytemuck::cast_slice(idx), usage: wgpu::BufferUsages::INDEX }));
         let mb = self.dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("mats"),

@@ -225,6 +225,8 @@ pub struct Glb {
     pub prims: Vec<(MeshData, Option<usize>)>,
     pub mats: Vec<GlbMat>,
     pub images: Vec<GlbImage>,
+    /// esqueleto/animações (só se o arquivo tiver)
+    pub rig: Option<crate::anim::Rig>,
 }
 
 /// glTF Y-up → Blender Z-up: (x, y, z) → (x, -z, y)
@@ -286,7 +288,7 @@ pub fn load_glb(path: &str) -> anyhow::Result<Glb> {
     let mut prims = Vec::new();
     let root = y_to_z();
     let scene = doc.default_scene().or_else(|| doc.scenes().next());
-    fn walk(n: gltf::Node, parent: Mat4, bufs: &[gltf::buffer::Data], out: &mut Vec<(MeshData, Option<usize>)>) {
+    fn walk(n: gltf::Node, parent: Mat4, bufs: &[gltf::buffer::Data], out: &mut Vec<(MeshData, Option<usize>)>, rp: &mut Vec<crate::anim::RigPrim>) {
         let m = parent * Mat4::from_cols_array_2d(&n.transform().matrix());
         if let Some(mesh) = n.mesh() {
             for p in mesh.primitives() {
@@ -309,18 +311,24 @@ pub fn load_glb(path: &str) -> anyhow::Result<Glb> {
                 if nrm.is_empty() {
                     flat_normals(&mut md);
                 }
+                let joints: Vec<[u16; 4]> = r.read_joints(0).map(|x| x.into_u16().collect()).unwrap_or_default();
+                let weights: Vec<[f32; 4]> = r.read_weights(0).map(|x| x.into_f32().collect()).unwrap_or_default();
+                let skin = if joints.len() == md.v.len() && weights.len() == md.v.len() { n.skin().map(|s| s.index()) } else { None };
+                rp.push(crate::anim::RigPrim { node: n.index(), skin, verts: md.v.clone(), joints, weights });
                 out.push((md.transformed(&m), p.material().index()));
             }
         }
         for c in n.children() {
-            walk(c, m, bufs, out);
+            walk(c, m, bufs, out, rp);
         }
     }
+    let mut rprims = Vec::new();
     if let Some(s) = scene {
         for n in s.nodes() {
-            walk(n, root, &bufs, &mut prims);
+            walk(n, root, &bufs, &mut prims, &mut rprims);
         }
     }
+    let mut rig = crate::anim::load(&doc, &bufs, root);
     // Generated: caixa do modelo inteiro (a máscara da chama usa a altura do modelo)
     let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     for (md, _) in &prims {
@@ -335,7 +343,16 @@ pub fn load_glb(path: &str) -> anyhow::Result<Glb> {
             v.opos = v.pos;
         }
     }
-    Ok(Glb { prims, mats, images })
+    if let Some(r) = rig.as_mut() {
+        for (k, rpm) in rprims.iter_mut().enumerate() {
+            for (a, b) in rpm.verts.iter_mut().zip(&prims[k].0.v) {
+                a.gen = b.gen;
+                a.uv = b.uv;
+            }
+        }
+        r.prims = rprims;
+    }
+    Ok(Glb { prims, mats, images, rig })
 }
 
 fn flat_normals(md: &mut MeshData) {

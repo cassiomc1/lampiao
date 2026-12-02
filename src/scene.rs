@@ -186,6 +186,15 @@ pub enum Kind {
         flame: Option<[f32; 4]>,
         #[serde(default)]
         emit_k: f32,
+        /// animação do GLB (nome ou índice): toca no tempo do quadro × anim_speed + anim_offset, em laço
+        #[serde(default)]
+        anim: Option<String>,
+        #[serde(default = "d_one")]
+        anim_speed: f32,
+        #[serde(default)]
+        anim_offset: f32,
+        #[serde(default = "d_true")]
+        anim_loop: bool,
     },
     Text {
         body: String,
@@ -321,7 +330,12 @@ pub struct Delta {
     pub energy: Option<f32>,
     pub emit_k: Option<f32>,
     pub body: Option<String>,
+    /// tempo da animação do GLB (s), em vez do automático
+    pub anim_t: Option<f32>,
 }
+
+fn d_one() -> f32 { 1.0 }
+fn d_true() -> bool { true }
 
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct MatDelta {

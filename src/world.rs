@@ -16,6 +16,18 @@ struct ObjState {
     energy: f32,
     emit_k: f32,
     body: String,
+    anim_t: Option<f32>,
+}
+
+struct SkinJob {
+    obj: usize,
+    glb: Rc<geom::Glb>,
+    prim: usize,
+    first: u32,
+    anim: Option<usize>,
+    speed: f32,
+    offset: f32,
+    looped: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -59,6 +71,7 @@ pub struct World {
     env: [f32; 4],
     pub gpu: Gpu,
     frame_no: u32,
+    skin_jobs: Vec<SkinJob>,
     prev_world: Vec<Mat4>,
     prev_cam: crate::scene::Cam,
     prev_sig: u64,
@@ -113,7 +126,7 @@ impl World {
                     Kind::Text { body, .. } => (0.0, 0.0, body.clone()),
                     _ => (0.0, -1.0, String::new()),
                 };
-                ObjState { loc: o.loc.into(), rot: o.rot.into(), scale: o.scale.into(), hide: o.hide, energy, emit_k, body }
+                ObjState { loc: o.loc.into(), rot: o.rot.into(), scale: o.scale.into(), hide: o.hide, energy, emit_k, body, anim_t: None }
             })
             .collect();
         let mut moves = vec![false; n];
@@ -210,9 +223,12 @@ impl World {
         let mut rend: Vec<Rend> = (0..n).map(|_| Rend::None).collect();
         let mut flame_obj = vec![false; n];
         let mut dyn_mesh_cache: HashMap<String, usize> = HashMap::new();
+        let mut skin_jobs: Vec<SkinJob> = Vec::new();
+        let mut skinned_parts: Vec<Src> = Vec::new();
         for i in 0..n {
             let o = &sc.objects[i];
-            let is_static = !moves[i] && !other[i];
+            let rigged = matches!(&o.kind, Kind::Glb { anim: Some(_), .. });
+            let is_static = !moves[i] && !other[i] && !rigged;
             // (malha local, material, chave da malha para reaproveitar)
             let mut parts: Vec<(Rc<MeshData>, usize, String)> = Vec::new();
             match &o.kind {
@@ -285,9 +301,24 @@ impl World {
                         glb_mats.insert(key.clone(), ids);
                     }
                     let ids = &glb_mats[&key];
+                    let ai = match (&o.kind, &g.rig) {
+                        (Kind::Glb { anim: Some(a), .. }, Some(r)) => r.find(a).map(Some),
+                        _ => None,
+                    };
                     for (pi, (md, mi)) in g.prims.iter().enumerate() {
                         let m = mi.and_then(|k| ids.get(k).copied()).unwrap_or(default_mat);
+                        if let (Some(a), Kind::Glb { anim_speed, anim_offset, anim_loop, .. }) = (ai, &o.kind) {
+                            // malha própria deste objeto: os vértices mudam a cada quadro
+                            let mesh = push_mesh(md, &mut all_v, &mut all_i, &mut meshes);
+                            skin_jobs.push(SkinJob { obj: i, glb: g.clone(), prim: pi, first: meshes[mesh].base as u32, anim: a, speed: *anim_speed, offset: *anim_offset, looped: *anim_loop });
+                            skinned_parts.push(Src { mesh, mat: m });
+                            continue;
+                        }
                         parts.push((Rc::new(md.clone()), m, format!("{p}#{pi}#{fl}")));
+                    }
+                    if !skinned_parts.is_empty() {
+                        rend[i] = Rend::Dyn(std::mem::take(&mut skinned_parts));
+                        continue;
                     }
                 }
                 Kind::Text { size, font, align_x, align_y, mat, .. } => {
@@ -370,6 +401,7 @@ impl World {
             flame_obj,
             gpu,
             frame_no: 0,
+            skin_jobs,
             prev_world: Vec::new(),
             prev_cam: crate::scene::Cam { pos: [0.0; 3], target: [0.0; 3], lens: 50.0, clip: [0.02, 400.0], fstop: None, focus: None },
             prev_sig: 0,
@@ -390,7 +422,8 @@ impl World {
         for (k, d) in &f.set {
             let i: usize = k.parse().unwrap_or(usize::MAX);
             if let Some(s) = self.st.get_mut(i) {
-                let Delta { loc, rot, scale, hide, energy, emit_k, body } = d;
+                let Delta { loc, rot, scale, hide, energy, emit_k, body, anim_t } = d;
+                if let Some(v) = anim_t { s.anim_t = Some(*v); }
                 if let Some(v) = loc { s.loc = (*v).into(); }
                 if let Some(v) = rot { s.rot = (*v).into(); }
                 if let Some(v) = scale { s.scale = (*v).into(); }
@@ -441,6 +474,20 @@ impl World {
         self.prev_cam = prev_cam;
         if !render {
             return None;
+        }
+        // esqueletos: pose do quadro (uma vez por quadro, mesmo com borrão de movimento)
+        let tq = f.t.unwrap_or(f.f as f32 / self.sc.fps);
+        for j in &self.skin_jobs {
+            let s = &self.st[j.obj];
+            if s.hide {
+                continue;
+            }
+            if let Some(r) = &j.glb.rig {
+                let at = s.anim_t.unwrap_or(tq * j.speed + j.offset);
+                let g = r.pose(j.anim, at, j.looped);
+                let v = r.skin(j.prim, &g);
+                self.gpu.write_verts(j.first, &v);
+            }
         }
         let n = if mb > 0.0 && !cut { self.sc.post.mb_samples.clamp(2, 32) } else { 1 };
         let t = f.t.unwrap_or(f.f as f32 / self.sc.fps);

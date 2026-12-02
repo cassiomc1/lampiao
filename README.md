@@ -64,4 +64,4 @@ Um vídeo longo de ~4.700 quadros sai em ~20 min no Mac (o Cycles levava ~6 h no
 ## Colab / Linux
 
 Precisa de Vulkan: no Colab L4 instale `libnvidia-gl-<versão do driver>` e `vulkan-tools`/`libvulkan1`
-(o mesmo pacote que o EEVEE exige). `lampiao probe` mostra a GPU encontrada. **Ainda não testado no L4.**
+(o mesmo pacote que o EEVEE exige). `colab/setup.sh` faz tudo (driver Vulkan, Rust, build, `lampiao probe`) a partir de `/content/lp.tgz`. **Ainda não testado no L4** (não dá para abrir uma 2ª L4 enquanto outro render roda).

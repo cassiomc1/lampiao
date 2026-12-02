@@ -1,0 +1,202 @@
+// ---------------------------------------------------------------- passe principal: materiais PBR + luzes com sombra
+@group(1) @binding(0) var t_albedo: texture_2d<f32>;
+@group(1) @binding(1) var t_bump: texture_2d<f32>;
+@group(1) @binding(2) var t_extra: texture_2d<f32>;
+@group(1) @binding(3) var s_rep: sampler;
+
+struct VIn {
+    @location(0) pos: vec3f,
+    @location(1) nrm: vec3f,
+    @location(2) uv: vec2f,
+    @location(3) gen: vec3f,
+    @location(4) opos: vec3f,
+    @location(5) m0: vec4f,
+    @location(6) m1: vec4f,
+    @location(7) m2: vec4f,
+    @location(8) m3: vec4f,
+    @location(9) prm: vec4f,   // id do material, emissão (força; <0 = do material), chama, -
+};
+struct VOut {
+    @builtin(position) clip: vec4f,
+    @location(0) wpos: vec3f,
+    @location(1) nrm: vec3f,
+    @location(2) uv: vec2f,
+    @location(3) gen: vec3f,
+    @location(4) opos: vec3f,
+    @location(5) onrm: vec3f,
+    @location(6) @interpolate(flat) prm: vec4f,
+};
+
+@vertex
+fn vs(v: VIn) -> VOut {
+    let m = mat4x4f(v.m0, v.m1, v.m2, v.m3);
+    let w = m * vec4f(v.pos, 1.0);
+    let a = m[0].xyz; let b = m[1].xyz; let c = m[2].xyz;
+    let cof = mat3x3f(cross(b, c), cross(c, a), cross(a, b));   // inversa-transposta (a menos de escala)
+    var o: VOut;
+    o.clip = fr.view_proj * w;
+    o.wpos = w.xyz;
+    o.nrm = normalize(cof * v.nrm);
+    o.uv = v.uv; o.gen = v.gen; o.opos = v.opos; o.onrm = v.nrm;
+    o.prm = v.prm;
+    return o;
+}
+
+fn ggx(n: vec3f, v: vec3f, l: vec3f, rough: f32, f0: vec3f) -> vec3f {
+    let h = normalize(v + l);
+    let a = max(rough * rough, 0.002);
+    let a2 = a * a;
+    let nh = max(dot(n, h), 0.0); let nv = max(dot(n, v), 1e-4); let nl = max(dot(n, l), 1e-4);
+    let dd = nh * nh * (a2 - 1.0) + 1.0;
+    let D = a2 / (PI * dd * dd);
+    let k = a * 0.5;
+    let G = (nv / (nv * (1.0 - k) + k)) * (nl / (nl * (1.0 - k) + k));
+    let F = f0 + (1.0 - f0) * pow(1.0 - max(dot(h, v), 0.0), 5.0);
+    return D * G * F / (4.0 * nv * nl);
+}
+
+struct Tri { w: vec3f, uvx: vec2f, uvy: vec2f, uvz: vec2f };
+fn tri(p: vec3f, n: vec3f) -> Tri {
+    var w = pow(abs(n), vec3f(4.0));
+    w = w / max(w.x + w.y + w.z, 1e-4);
+    return Tri(w, p.yz, p.xz, p.xy);
+}
+
+struct FOut { @location(0) c: vec4f };
+
+@fragment
+fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
+    let m = mats[u32(i.prm.x)];
+    let sc = m.p0.w;
+    // derivadas calculadas aqui (fluxo uniforme) para amostrar dentro dos ramos
+    let uv = i.uv * sc;
+    let duvx = dpdx(uv); let duvy = dpdy(uv);
+    let op = i.opos * sc;
+    let dopx = dpdx(op); let dopy = dpdy(op);
+    let dpx = dpdx(i.wpos); let dpy = dpdy(i.wpos);
+    let gen_z = i.gen.z;
+
+    var n = normalize(i.nrm);
+    if (!ff) { n = -n; }
+    let v = normalize(fr.cam_pos.xyz - i.wpos);
+
+    var albedo = m.base.rgb;
+    var alpha = m.base.a;
+    var rough = m.p0.x;
+    var metal = m.p0.y;
+    var texc = vec3f(1.0);
+    var height = 0.0;
+    var has_h = false;
+    let box = m.p1.z > 0.5;
+    let tw = tri(op, normalize(i.onrm));
+    if (m.tint.w > 0.5) {
+        var t: vec4f;
+        if (box) {
+            t = textureSampleGrad(t_albedo, s_rep, tw.uvx, dopx.yz, dopy.yz) * tw.w.x
+              + textureSampleGrad(t_albedo, s_rep, tw.uvy, dopx.xz, dopy.xz) * tw.w.y
+              + textureSampleGrad(t_albedo, s_rep, tw.uvz, dopx.xy, dopy.xy) * tw.w.z;
+        } else {
+            t = textureSampleGrad(t_albedo, s_rep, uv, duvx, duvy);
+        }
+        texc = t.rgb;
+        albedo = t.rgb * m.tint.rgb;
+        alpha *= t.a;
+    }
+    if (m.g.x > 0.5 && alpha < 0.5) { discard; }
+    // relevo por textura de altura (ou normal map do GLB)
+    if (m.f.x > 0.5) {
+        if (m.f.y > 0.5) {
+            let tn = textureSampleGrad(t_bump, s_rep, uv, duvx, duvy).xyz * 2.0 - 1.0;
+            let dp1 = dpx; let dp2 = dpy; let du1 = duvx; let du2 = duvy;
+            let dp2perp = cross(dp2, n); let dp1perp = cross(n, dp1);
+            let T = dp2perp * du1.x + dp1perp * du2.x;
+            let B = dp2perp * du1.y + dp1perp * du2.y;
+            let inv = inverseSqrt(max(max(dot(T, T), dot(B, B)), 1e-12));
+            let nn = normalize(mat3x3f(T * inv, -B * inv, n) * vec3f(tn.xy * m.p1.x, max(tn.z, 0.05)));
+            if (all(nn == nn)) { n = nn; }
+        } else {
+            if (box) {
+                height = textureSampleGrad(t_bump, s_rep, tw.uvx, dopx.yz, dopy.yz).r * tw.w.x
+                       + textureSampleGrad(t_bump, s_rep, tw.uvy, dopx.xz, dopy.xz).r * tw.w.y
+                       + textureSampleGrad(t_bump, s_rep, tw.uvz, dopx.xy, dopy.xy).r * tw.w.z;
+            } else {
+                height = textureSampleGrad(t_bump, s_rep, uv, duvx, duvy).r;
+            }
+            has_h = true;
+        }
+    }
+    // reboco procedural: manchas + relevo fino
+    var hk = m.p1.x * 0.0005 / max(sc, 0.1);   // relevo em metros (calibrado contra o Cycles)
+    if (m.p1.w > 0.5) {
+        let nz = fbm(i.opos * 3.0, 6);
+        let c = m.plaster.rgb;
+        albedo = mix(c * 0.62, c, smoothstep(0.35, 0.7, nz));
+        height = fbm(i.opos * 60.0, 2);
+        has_h = true; hk = 0.0006;
+    }
+    // chão molhado: poças lisas e escuras
+    if (m.p1.y > 0.0) {
+        let wn = fbm(i.opos * 0.35, 6);
+        let w = clamp((wn - (0.5 - m.p1.y * 0.2)) / max(0.56 - (0.5 - m.p1.y * 0.2), 1e-3), 0.0, 1.0);
+        rough = mix(0.04, rough, w);
+        albedo = mix(albedo, vec3f(0.02), (1.0 - w) * 0.55);
+    }
+    if (m.f.w > 0.5) {
+        let mr = textureSampleGrad(t_extra, s_rep, uv, duvx, duvy);
+        rough *= mr.g; metal *= mr.b;
+    }
+    let dhx = dpdx(height); let dhy = dpdy(height);   // fluxo uniforme
+    if (has_h) {   // bump de Mikkelsen pelas derivadas de tela
+        let dbx = dhx * hk; let dby = dhy * hk;
+        let r1 = cross(dpy, n); let r2 = cross(n, dpx);
+        let det = dot(dpx, r1);
+        let grad = sign(det) * (dbx * r1 + dby * r2);
+        let nn = normalize(abs(det) * n - grad);
+        if (all(nn == nn)) { n = nn; }
+    }
+    rough = clamp(rough, 0.03, 1.0);
+
+    // emissão
+    var ek = m.emit.w;
+    if (i.prm.y >= 0.0) { ek = i.prm.y; }
+    var emission = m.emit.rgb * ek;
+    if (m.f.z > 0.5) {
+        emission = textureSampleGrad(t_extra, s_rep, uv, duvx, duvy).rgb * ek;
+    }
+    if (m.flame.y > 0.0 && i.prm.z > 0.0) {   // chama pintada: brilho alto × perto do topo do modelo
+        let lum = dot(texc, vec3f(0.2126, 0.7152, 0.0722));
+        let mk = clamp((lum - m.flame.x) / (m.flame.y - m.flame.x), 0.0, 1.0) * clamp((gen_z - m.flame.z) / (m.flame.w - m.flame.z), 0.0, 1.0);
+        emission += texc * mk * i.prm.z;
+    }
+
+    let transm = m.p0.z;
+    let f0 = mix(vec3f(0.04), albedo, metal);
+    let dif = albedo * (1.0 - metal) * (1.0 - transm);
+    var col = vec3f(0.0);
+    let nl_ = u32(fr.res.w);
+    for (var k = 0u; k < nl_; k++) {
+        let l = lights[k];
+        var ld: vec3f;
+        let e = light_irr(l, i.wpos, &ld);
+        let ndl = dot(n, ld);
+        if (ndl <= 0.0 || dot(e, e) < 1e-10) { continue; }
+        let sh = shadow(l, i.wpos, n);
+        col += (dif / PI + ggx(n, v, ld, rough, f0)) * e * ndl * sh;
+    }
+    // céu + indireto aproximado
+    col += dif / PI * (sky_irr(n) + fr.bounce.rgb);
+    let r = reflect(-v, n);
+    let fres = f0 + (1.0 - f0) * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+    let spec_env = mix(sky(r), sky_irr(r) / PI, clamp(rough * 1.3, 0.0, 1.0));
+    col += spec_env * fres * (1.0 - rough * 0.7);
+    col += emission;
+
+    if (transm > 0.0) {      // vidro: transparente, mais opaco quando rugoso (embaçado) e de lado (Fresnel)
+        let fr1 = pow(1.0 - max(dot(n, v), 0.0), 5.0);
+        alpha = clamp(mix(0.06 + rough * 1.15, 1.0, fr1) * alpha, 0.0, 1.0);
+        col += m.base.rgb * rough * (sky_irr(n) + fr.bounce.rgb) * 0.3;
+    }
+    var o: FOut;
+    o.c = vec4f(col, alpha);
+    return o;
+}

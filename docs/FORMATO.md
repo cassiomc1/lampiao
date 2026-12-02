@@ -1,0 +1,92 @@
+# Formato de entrada do lampião
+
+Dois arquivos: `scene.json` (a cena inteira, estado inicial) e `frames.jsonl` (um quadro por linha, só o que muda).
+Unidades e eixos iguais aos do Blender: metros, **Z para cima**, ângulos em **radianos** (Euler XYZ), lente em mm com
+sensor de 36 mm no lado maior da imagem.
+
+```
+lampiao render scene.json frames.jsonl --out <pasta> [--only A-B] [--every N] [--skip-existing] [--threads N]
+lampiao probe          # GPU encontrada
+lampiao spec           # este texto
+```
+
+O programa escreve `<pasta>/fNNNN.jpg` (ou o `out` do quadro) e eventos JSON no stderr, um por linha:
+`{"ev":"load",...}`, `{"ev":"frame","f":..,"ms_per_frame":..}` (a cada 25), `{"ev":"done",...}`, `{"ev":"error","msg":..}`.
+Código de saída 0 = ok.
+
+## scene.json
+
+```json
+{
+  "width": 1280, "height": 720, "ss": 2, "fps": 20, "quality": 93,
+  "world": {"hdr": "/caminho/ceu.hdr", "color": [0.02,0.03,0.05], "dawn_color": [0.55,0.62,0.72]},
+  "post": {"bloom": 0.06, "bloom_threshold": 1.0, "look": "agx_punchy", "bounce": 0.02,
+           "fog_steps": 48, "shadow_res": 1024, "shadow_layers": 32},
+  "materials": { "<nome>": { ...material... } },
+  "objects": [ { ...objeto... } ]
+}
+```
+
+- `ss`: superamostragem (1 ou 2). 2 = renderiza no dobro e reduz (antisserrilhado).
+- `look`: `agx_punchy` (padrão, igual ao Blender "AgX - Punchy") ou `agx`.
+- `bounce`: luz indireta aproximada (o lampião não faz rebatimentos de verdade).
+- `shadow_layers`: orçamento de mapas de sombra por quadro (luz pontual 6, spot/área/sol 1). Menos é mais rápido.
+
+### material
+
+| campo | padrão | o que é |
+|---|---|---|
+| `base` | [0.8,0.8,0.8] | cor base (linear) |
+| `rough`, `metal` | 0.5, 0 | rugosidade, metal |
+| `emit`, `emit_k` | [0,0,0], 0 | cor e força da emissão (força 1 = valor 1 na imagem, como no Blender) |
+| `alpha`, `transm` | 1, 0 | transparência; `transm>0` = vidro (fica mais opaco quanto mais rugoso: embaçado) |
+| `albedo_tex`, `bump_tex`, `emit_tex` | — | caminhos de imagem (relativos ao scene.json ou absolutos) |
+| `tex_scale` | 1 | repetição da textura |
+| `box` | false | projeção caixa (triplanar) nas coordenadas do objeto em vez de UV |
+| `tint` | [1,1,1] | multiplica a textura de cor |
+| `bump` | 0.6 | força do relevo |
+| `wet` | 0 | chão molhado: poças lisas e escuras (0..1) |
+| `plaster` | — | reboco procedural com manchas nesta cor |
+| `alpha_test` | false | recorte pelo alfa da textura (cartões 2D, letras) |
+
+### objeto
+
+Campos comuns: `name`, `kind`, `parent` (índice de outro objeto), `loc`, `rot`, `scale`, `hide`.
+O índice do objeto na lista é o id usado em `frames.jsonl`.
+
+| `kind` | campos |
+|---|---|
+| `empty` | — (grupo / pivô) |
+| `mesh` | `mesh`: `{"prim":"box","size":[x,y,z]}` · `{"prim":"plane","size":[x,y]}` · `{"prim":"cyl","r":..,"r2":..,"h":..,"v":12}` · `{"prim":"sphere","r":..,"segs":24}`; `mat` |
+| `glb` | `path`; `flame`: `[brilho0, brilho1, altura0, altura1]` faz a parte clara e alta da textura virar emissão (chama pintada) com força `emit_k` |
+| `light` | `type` POINT/SPOT/SUN/AREA, `energy` (W, como no Blender), `color`, `size`, `spot` (ângulo total, rad), `blend`, `shadow` |
+| `fog` | caixa de névoa volumétrica: `size`, `dens` [mín, máx], `col`, `aniso`, `noise` |
+| `text` | `body`, `size` (altura em m), `font` (.ttf), `align_x` LEFT/CENTER/RIGHT, `align_y`, `mat` — plano com as letras, de frente para +Z |
+| `grass` | capim (lâminas) num retângulo: `size` [x,y], `count`, `length`, `radius`, `mat`, `seed` |
+| `rain` | chuva: `drops` = lista de `[x, y, z0, altura, velocidade]`; cada gota cai com o tempo do quadro; `mat` |
+
+GLB: Y-up é convertido para Z-up como no importador do Blender; para "apoiar no chão com altura H", use um
+`empty` pai com `scale` e `loc` (o `py/lampiao_real.py` faz isso igual ao `import_asset`).
+
+## frames.jsonl
+
+Uma linha por quadro. Tudo que muda **persiste** nos quadros seguintes.
+
+```json
+{"f": 120, "t": 6.0,
+ "cam": {"pos": [x,y,z], "target": [x,y,z], "lens": 35},
+ "env": {"world": 0.08, "exposure": 1.0, "dawn": 0.0, "env_rot": 2.09},
+ "set": {"17": {"loc": [..], "rot": [..], "hide": false, "energy": 40, "emit_k": 28, "body": "obri"}},
+ "mat": {"m_fresta": {"emit_k": 4.2, "rough": 0.3}},
+ "width": 1080, "height": 1920, "out": "/caminho/capa.jpg", "skip": false}
+```
+
+- `t`: tempo em segundos (chuva); padrão `f / fps`.
+- `env.world`: força do céu; `dawn`: mistura com `dawn_color`; `env_rot`: giro do HDRI (rad); `exposure`: stops.
+- `width`/`height`/`out`: só para este quadro (capas).
+
+## Ponte com os scripts do Blender
+
+`python3 py/rodar.py <cenas_real.py> --out <pasta> -- --mode long|short [--qa] [--capa] [--start N --end N]`
+roda um script de cena escrito para o Blender (API do `real.py`) **sem mudar nada nele**: troca `bpy`, `mathutils`
+e `real` por versões que gravam `scene.json` + `frames.jsonl` e chama o `lampiao render`.

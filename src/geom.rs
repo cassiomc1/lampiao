@@ -1,0 +1,437 @@
+//! Geometria: primitivas iguais às do Blender, importação GLB (Y-up → Z-up como o importador do Blender), capim e texto.
+use glam::{Mat4, Vec2, Vec3};
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Vertex {
+    pub pos: [f32; 3],
+    pub nrm: [f32; 3],
+    pub uv: [f32; 2],
+    /// coordenada "Generated" do Blender (0..1 na caixa do objeto)
+    pub gen: [f32; 3],
+    /// coordenada "Object" (espaço local do objeto, antes de qualquer fusão estática)
+    pub opos: [f32; 3],
+}
+
+#[derive(Clone, Default)]
+pub struct MeshData {
+    pub v: Vec<Vertex>,
+    pub i: Vec<u32>,
+}
+
+impl MeshData {
+    fn push(&mut self, p: Vec3, n: Vec3, uv: Vec2) -> u32 {
+        self.v.push(Vertex { pos: p.into(), nrm: n.into(), uv: uv.into(), gen: [0.0; 3], opos: p.into() });
+        (self.v.len() - 1) as u32
+    }
+    pub fn finish_gen(mut self) -> Self {
+        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for v in &self.v {
+            lo = lo.min(v.pos.into());
+            hi = hi.max(v.pos.into());
+        }
+        let d = (hi - lo).max(Vec3::splat(1e-6));
+        for v in &mut self.v {
+            v.gen = ((Vec3::from(v.pos) - lo) / d).into();
+            v.uv[1] = 1.0 - v.uv[1]; // UV do Blender (origem embaixo) → textura (origem em cima)
+        }
+        self
+    }
+    pub fn transformed(&self, m: &Mat4) -> MeshData {
+        let nm = glam::Mat3::from_mat4(*m).inverse().transpose();
+        let v = self
+            .v
+            .iter()
+            .map(|v| Vertex {
+                pos: m.transform_point3(v.pos.into()).into(),
+                nrm: (nm * Vec3::from(v.nrm)).normalize_or_zero().into(),
+                ..*v
+            })
+            .collect();
+        MeshData { v, i: self.i.clone() }
+    }
+    pub fn append(&mut self, o: &MeshData) {
+        let b = self.v.len() as u32;
+        self.v.extend_from_slice(&o.v);
+        self.i.extend(o.i.iter().map(|x| x + b));
+    }
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for v in &self.v {
+            lo = lo.min(v.pos.into());
+            hi = hi.max(v.pos.into());
+        }
+        (lo, hi)
+    }
+}
+
+pub fn quad(md: &mut MeshData, p: [Vec3; 4], n: Vec3, uv: [Vec2; 4]) {
+    let a = md.push(p[0], n, uv[0]);
+    let b = md.push(p[1], n, uv[1]);
+    let c = md.push(p[2], n, uv[2]);
+    let d = md.push(p[3], n, uv[3]);
+    md.i.extend_from_slice(&[a, b, c, a, c, d]);
+}
+
+const UV4: [Vec2; 4] = [Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(1.0, 1.0), Vec2::new(0.0, 1.0)];
+
+pub fn make_box(s: [f32; 3]) -> MeshData {
+    let h = Vec3::from(s) * 0.5;
+    let mut md = MeshData::default();
+    let faces: [(Vec3, Vec3, Vec3); 6] = [
+        (Vec3::X, Vec3::Y, Vec3::Z),
+        (-Vec3::X, -Vec3::Y, Vec3::Z),
+        (Vec3::Y, -Vec3::X, Vec3::Z),
+        (-Vec3::Y, Vec3::X, Vec3::Z),
+        (Vec3::Z, Vec3::X, Vec3::Y),
+        (-Vec3::Z, Vec3::X, -Vec3::Y),
+    ];
+    for (n, u, v) in faces {
+        let c = n * h;
+        let uu = u * h;
+        let vv = v * h;
+        quad(&mut md, [c - uu - vv, c + uu - vv, c + uu + vv, c - uu + vv], n, UV4);
+    }
+    md.finish_gen()
+}
+
+pub fn make_plane(s: [f32; 2]) -> MeshData {
+    let (x, y) = (s[0] * 0.5, s[1] * 0.5);
+    let mut md = MeshData::default();
+    quad(&mut md, [Vec3::new(-x, -y, 0.0), Vec3::new(x, -y, 0.0), Vec3::new(x, y, 0.0), Vec3::new(-x, y, 0.0)], Vec3::Z, UV4);
+    md.finish_gen()
+}
+
+/// primitive_cone_add do Blender: raio r embaixo (z=-h/2), r2 em cima, com tampas.
+pub fn make_cyl(r: f32, r2: f32, h: f32, v: u32) -> MeshData {
+    let v = v.max(3);
+    let mut md = MeshData::default();
+    let hz = h * 0.5;
+    let slope = (r - r2) / h.max(1e-6);
+    for k in 0..v {
+        let a0 = k as f32 / v as f32 * std::f32::consts::TAU;
+        let a1 = (k + 1) as f32 / v as f32 * std::f32::consts::TAU;
+        let (c0, s0, c1, s1) = (a0.cos(), a0.sin(), a1.cos(), a1.sin());
+        let n0 = Vec3::new(c0, s0, slope).normalize();
+        let n1 = Vec3::new(c1, s1, slope).normalize();
+        let u0 = k as f32 / v as f32;
+        let u1 = (k + 1) as f32 / v as f32;
+        let a = md.push(Vec3::new(c0 * r, s0 * r, -hz), n0, Vec2::new(u0, 0.0));
+        let b = md.push(Vec3::new(c1 * r, s1 * r, -hz), n1, Vec2::new(u1, 0.0));
+        let c = md.push(Vec3::new(c1 * r2, s1 * r2, hz), n1, Vec2::new(u1, 1.0));
+        let d = md.push(Vec3::new(c0 * r2, s0 * r2, hz), n0, Vec2::new(u0, 1.0));
+        md.i.extend_from_slice(&[a, b, c, a, c, d]);
+        for (rr, z, n) in [(r, -hz, -Vec3::Z), (r2, hz, Vec3::Z)] {
+            if rr <= 1e-6 {
+                continue;
+            }
+            let o = md.push(Vec3::new(0.0, 0.0, z), n, Vec2::splat(0.5));
+            let p = md.push(Vec3::new(c0 * rr, s0 * rr, z), n, Vec2::new(0.5 + c0 * 0.5, 0.5 + s0 * 0.5));
+            let q = md.push(Vec3::new(c1 * rr, s1 * rr, z), n, Vec2::new(0.5 + c1 * 0.5, 0.5 + s1 * 0.5));
+            if n.z > 0.0 {
+                md.i.extend_from_slice(&[o, p, q]);
+            } else {
+                md.i.extend_from_slice(&[o, q, p]);
+            }
+        }
+    }
+    md.finish_gen()
+}
+
+pub fn make_sphere(r: f32, segs: u32) -> MeshData {
+    let segs = segs.max(4);
+    let rings = (segs / 2).max(2);
+    let mut md = MeshData::default();
+    for y in 0..=rings {
+        for x in 0..=segs {
+            let u = x as f32 / segs as f32;
+            let v = y as f32 / rings as f32;
+            let th = u * std::f32::consts::TAU;
+            let ph = v * std::f32::consts::PI;
+            let n = Vec3::new(ph.sin() * th.cos(), ph.sin() * th.sin(), -ph.cos());
+            md.push(n * r, n, Vec2::new(u, v));
+        }
+    }
+    let w = segs + 1;
+    for y in 0..rings {
+        for x in 0..segs {
+            let a = y * w + x;
+            md.i.extend_from_slice(&[a, a + 1, a + w + 1, a, a + w + 1, a + w]);
+        }
+    }
+    md.finish_gen()
+}
+
+/// Gota de chuva (cilindro fino de 4 lados) — instanciada.
+pub fn make_drop(r: f32, len: f32) -> MeshData {
+    make_cyl(r, r, len, 4)
+}
+
+/// Capim: lâminas finas espalhadas no plano (equivale ao "hair" de partículas do Blender).
+pub fn make_grass(size: [f32; 2], count: u32, length: f32, radius: f32, seed: u32) -> MeshData {
+    let mut rng = Rng(0x9E3779B9 ^ seed.wrapping_mul(2654435761) ^ 0xABCD);
+    let mut md = MeshData::default();
+    for _ in 0..count {
+        let x = (rng.f() - 0.5) * size[0];
+        let y = (rng.f() - 0.5) * size[1];
+        let len = length * (1.0 - 0.35 * rng.f());
+        let a = rng.f() * std::f32::consts::TAU;
+        let lean = Vec3::new((rng.f() - 0.5) * 0.5, (rng.f() - 0.5) * 0.5, 1.0).normalize();
+        let side = Vec3::new(a.cos(), a.sin(), 0.0) * radius * 0.25; // o raio do hair do Blender é bem mais fino
+        let root = Vec3::new(x, y, 0.0);
+        let mid = root + lean * len * 0.55 + Vec3::new((rng.f() - 0.5) * 0.04, (rng.f() - 0.5) * 0.04, 0.0);
+        let tip = mid + (lean + Vec3::new((rng.f() - 0.5) * 0.6, (rng.f() - 0.5) * 0.6, 0.0)).normalize() * len * 0.45;
+        let n = side.cross(lean).normalize_or_zero();
+        let n = if n.z < 0.0 { -n } else { n };
+        let n = (n + Vec3::Z * 0.6).normalize();
+        let i0 = md.push(root - side, n, Vec2::new(0.0, 0.0));
+        let i1 = md.push(root + side, n, Vec2::new(1.0, 0.0));
+        let i2 = md.push(mid + side * 0.6, n, Vec2::new(1.0, 0.55));
+        let i3 = md.push(mid - side * 0.6, n, Vec2::new(0.0, 0.55));
+        let i4 = md.push(tip, n, Vec2::new(0.5, 1.0));
+        md.i.extend_from_slice(&[i0, i1, i2, i0, i2, i3, i3, i2, i4]);
+    }
+    md.finish_gen()
+}
+
+pub struct Rng(pub u32);
+impl Rng {
+    pub fn f(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        (self.0 >> 8) as f32 / (1u32 << 24) as f32
+    }
+}
+
+// ------------------------------------------------------------------ GLB
+pub struct GlbImage {
+    pub w: u32,
+    pub h: u32,
+    pub rgba: Vec<u8>,
+}
+pub struct GlbMat {
+    pub base: [f32; 4],
+    pub rough: f32,
+    pub metal: f32,
+    pub emit: [f32; 3],
+    pub base_tex: Option<usize>,
+    pub normal_tex: Option<usize>,
+    pub mr_tex: Option<usize>,
+    pub alpha_blend: bool,
+}
+pub struct Glb {
+    /// (malha já em Z-up, índice do material)
+    pub prims: Vec<(MeshData, Option<usize>)>,
+    pub mats: Vec<GlbMat>,
+    pub images: Vec<GlbImage>,
+}
+
+/// glTF Y-up → Blender Z-up: (x, y, z) → (x, -z, y)
+pub fn y_to_z() -> Mat4 {
+    Mat4::from_cols_array(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+}
+
+pub fn load_glb(path: &str) -> anyhow::Result<Glb> {
+    let (doc, bufs, imgs) = gltf::import(path).map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
+    let images = imgs
+        .into_iter()
+        .map(|d| {
+            use gltf::image::Format as F;
+            let n = (d.width * d.height) as usize;
+            let mut rgba = vec![255u8; n * 4];
+            match d.format {
+                F::R8G8B8A8 => rgba.copy_from_slice(&d.pixels),
+                F::R8G8B8 => {
+                    for k in 0..n {
+                        rgba[k * 4..k * 4 + 3].copy_from_slice(&d.pixels[k * 3..k * 3 + 3]);
+                    }
+                }
+                F::R8 => {
+                    for k in 0..n {
+                        let g = d.pixels[k];
+                        rgba[k * 4] = g;
+                        rgba[k * 4 + 1] = g;
+                        rgba[k * 4 + 2] = g;
+                    }
+                }
+                F::R8G8 => {
+                    for k in 0..n {
+                        rgba[k * 4] = d.pixels[k * 2];
+                        rgba[k * 4 + 1] = d.pixels[k * 2 + 1];
+                        rgba[k * 4 + 2] = 0;
+                    }
+                }
+                _ => {}
+            }
+            GlbImage { w: d.width, h: d.height, rgba }
+        })
+        .collect();
+    let mats = doc
+        .materials()
+        .map(|m| {
+            let p = m.pbr_metallic_roughness();
+            GlbMat {
+                base: p.base_color_factor(),
+                rough: p.roughness_factor(),
+                metal: p.metallic_factor(),
+                emit: m.emissive_factor(),
+                base_tex: p.base_color_texture().map(|t| t.texture().source().index()),
+                normal_tex: m.normal_texture().map(|t| t.texture().source().index()),
+                mr_tex: p.metallic_roughness_texture().map(|t| t.texture().source().index()),
+                alpha_blend: m.alpha_mode() == gltf::material::AlphaMode::Blend,
+            }
+        })
+        .collect();
+    let mut prims = Vec::new();
+    let root = y_to_z();
+    let scene = doc.default_scene().or_else(|| doc.scenes().next());
+    fn walk(n: gltf::Node, parent: Mat4, bufs: &[gltf::buffer::Data], out: &mut Vec<(MeshData, Option<usize>)>) {
+        let m = parent * Mat4::from_cols_array_2d(&n.transform().matrix());
+        if let Some(mesh) = n.mesh() {
+            for p in mesh.primitives() {
+                let r = p.reader(|b| Some(&bufs[b.index()]));
+                let pos: Vec<[f32; 3]> = match r.read_positions() {
+                    Some(x) => x.collect(),
+                    None => continue,
+                };
+                let nrm: Vec<[f32; 3]> = r.read_normals().map(|x| x.collect()).unwrap_or_default();
+                let uv: Vec<[f32; 2]> = r.read_tex_coords(0).map(|x| x.into_f32().collect()).unwrap_or_default();
+                let idx: Vec<u32> = r.read_indices().map(|x| x.into_u32().collect()).unwrap_or_else(|| (0..pos.len() as u32).collect());
+                let mut md = MeshData::default();
+                for k in 0..pos.len() {
+                    let p = Vec3::from(pos[k]);
+                    let n = nrm.get(k).map(|x| Vec3::from(*x)).unwrap_or(Vec3::Z);
+                    let t = uv.get(k).map(|x| Vec2::from(*x)).unwrap_or(Vec2::ZERO);
+                    md.push(p, n, t);
+                }
+                md.i = idx;
+                if nrm.is_empty() {
+                    flat_normals(&mut md);
+                }
+                out.push((md.transformed(&m), p.material().index()));
+            }
+        }
+        for c in n.children() {
+            walk(c, m, bufs, out);
+        }
+    }
+    if let Some(s) = scene {
+        for n in s.nodes() {
+            walk(n, root, &bufs, &mut prims);
+        }
+    }
+    // Generated: caixa do modelo inteiro (a máscara da chama usa a altura do modelo)
+    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for (md, _) in &prims {
+        let (a, b) = md.bounds();
+        lo = lo.min(a);
+        hi = hi.max(b);
+    }
+    let d = (hi - lo).max(Vec3::splat(1e-6));
+    for (md, _) in &mut prims {
+        for v in &mut md.v {
+            v.gen = ((Vec3::from(v.pos) - lo) / d).into();
+            v.opos = v.pos;
+        }
+    }
+    Ok(Glb { prims, mats, images })
+}
+
+fn flat_normals(md: &mut MeshData) {
+    let mut acc = vec![Vec3::ZERO; md.v.len()];
+    for t in md.i.chunks(3) {
+        if t.len() < 3 {
+            break;
+        }
+        let (a, b, c) = (Vec3::from(md.v[t[0] as usize].pos), Vec3::from(md.v[t[1] as usize].pos), Vec3::from(md.v[t[2] as usize].pos));
+        let n = (b - a).cross(c - a);
+        for &k in t {
+            acc[k as usize] += n;
+        }
+    }
+    for (v, n) in md.v.iter_mut().zip(acc) {
+        v.nrm = n.normalize_or_zero().into();
+    }
+}
+
+// ------------------------------------------------------------------ texto (letras rasterizadas numa textura sobre um plano)
+pub struct TextImage {
+    pub w: u32,
+    pub h: u32,
+    pub rgba: Vec<u8>,
+    /// tamanho do plano em metros e deslocamento do centro
+    pub size: [f32; 2],
+    pub offset: [f32; 2],
+}
+
+pub fn default_fonts() -> Vec<String> {
+    vec![
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf".into(),
+        "/System/Library/Fonts/Supplemental/Arial.ttf".into(),
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf".into(),
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf".into(),
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf".into(),
+    ]
+}
+
+pub fn render_text(body: &str, size_m: f32, font: Option<&str>, align_x: &str, align_y: &str) -> anyhow::Result<TextImage> {
+    use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
+    let mut cands: Vec<String> = font.map(|f| vec![f.to_string()]).unwrap_or_default();
+    cands.extend(default_fonts());
+    let data = cands
+        .iter()
+        .find_map(|p| std::fs::read(p).ok())
+        .ok_or_else(|| anyhow::anyhow!("nenhuma fonte encontrada (passe \"font\")"))?;
+    let f = FontVec::try_from_vec(data)?;
+    let px = 160.0f32;
+    let sf = f.as_scaled(PxScale::from(px));
+    let pad = 8.0;
+    let mut x = 0.0f32;
+    let mut glyphs = Vec::new();
+    let mut prev = None;
+    for ch in body.chars() {
+        let id = sf.glyph_id(ch);
+        if let Some(p) = prev {
+            x += sf.kern(p, id);
+        }
+        glyphs.push(id.with_scale_and_position(PxScale::from(px), ab_glyph::point(pad + x, pad + sf.ascent())));
+        x += sf.h_advance(id);
+        prev = Some(id);
+    }
+    let w = (x + pad * 2.0).ceil().max(4.0) as u32;
+    let h = (sf.ascent() - sf.descent() + pad * 2.0).ceil() as u32;
+    let mut a = vec![0f32; (w * h) as usize];
+    for g in glyphs {
+        if let Some(o) = f.outline_glyph(g) {
+            let bb = o.px_bounds();
+            o.draw(|gx, gy, c| {
+                let xx = gx as i32 + bb.min.x as i32;
+                let yy = gy as i32 + bb.min.y as i32;
+                if xx >= 0 && yy >= 0 && (xx as u32) < w && (yy as u32) < h {
+                    let k = (yy as u32 * w + xx as u32) as usize;
+                    a[k] = (a[k] + c).min(1.0);
+                }
+            });
+        }
+    }
+    let mut rgba = vec![255u8; (w * h * 4) as usize];
+    for (k, v) in a.iter().enumerate() {
+        rgba[k * 4 + 3] = (v * 255.0) as u8;
+    }
+    // Blender: `size` = altura da fonte (em m) ~ distância ascent-descent ao tamanho px
+    let m_per_px = size_m / (sf.ascent() - sf.descent());
+    let (wm, hm) = (w as f32 * m_per_px, h as f32 * m_per_px);
+    let ox = match align_x {
+        "LEFT" => wm * 0.5 - pad * m_per_px,
+        "RIGHT" => -wm * 0.5 + pad * m_per_px,
+        _ => 0.0,
+    };
+    let base_from_center = (pad + sf.ascent()) * m_per_px - hm * 0.5; // baseline abaixo do centro
+    let oy = match align_y {
+        "CENTER" => 0.0,
+        "TOP" => -hm * 0.5 + pad * m_per_px,
+        _ => base_from_center,
+    };
+    Ok(TextImage { w, h, rgba, size: [wm, hm], offset: [ox, oy] })
+}

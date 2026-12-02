@@ -1,0 +1,618 @@
+//! Cena em execução: estado dos objetos, fusão da geometria estática, materiais na GPU e montagem de cada quadro.
+use crate::geom::{self, MeshData, Vertex};
+use crate::gpu::{Draw, FogU, FrameU, Gpu, GpuMat, Instance, LightU, MatU, MAX_FOGS, MAX_LIGHTS, SHADOW_LAYERS};
+use crate::scene::{Delta, Frame, Kind, Material, Prim, Scene};
+use crate::tex;
+use glam::{EulerRot, Mat4, Quat, Vec3};
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
+
+#[derive(Clone)]
+struct ObjState {
+    loc: Vec3,
+    rot: Vec3,
+    scale: Vec3,
+    hide: bool,
+    energy: f32,
+    emit_k: f32,
+    body: String,
+}
+
+#[derive(Clone, Copy)]
+struct Src {
+    mesh: usize,
+    mat: usize,
+}
+
+enum Rend {
+    None,
+    Dyn(Vec<Src>),
+    Text(HashMap<String, Src>),
+    Rain { src: Src, drops: Vec<[f32; 5]> },
+}
+
+struct Batch {
+    src: Src,
+    rep: usize,
+}
+
+struct MeshRange {
+    first: u32,
+    count: u32,
+    base: i32,
+    center: Vec3,
+}
+
+pub struct World {
+    pub sc: Scene,
+    st: Vec<ObjState>,
+    world: Vec<Mat4>,
+    order: Vec<usize>,
+    rend: Vec<Rend>,
+    batches: Vec<Batch>,
+    meshes: Vec<MeshRange>,
+    pub mats: Vec<MatU>,
+    gmats: Vec<GpuMat>,
+    mat_ix: HashMap<String, usize>,
+    flame_obj: Vec<bool>,
+    cam: crate::scene::Cam,
+    env: [f32; 4],
+    pub gpu: Gpu,
+    frame_no: u32,
+}
+
+fn rgb(c: [f32; 3]) -> [f32; 4] {
+    [c[0], c[1], c[2], 1.0]
+}
+
+fn local(s: &ObjState) -> Mat4 {
+    Mat4::from_scale_rotation_translation(s.scale, Quat::from_euler(EulerRot::ZYX, s.rot.z, s.rot.y, s.rot.x), s.loc)
+}
+
+fn mat_u(m: &Material, has_albedo: bool, has_bump: bool, has_emit_tex: bool) -> MatU {
+    MatU {
+        base: [m.base[0], m.base[1], m.base[2], m.alpha],
+        emit: [m.emit[0], m.emit[1], m.emit[2], m.emit_k],
+        p0: [m.rough, m.metal, m.transm, m.tex_scale],
+        p1: [m.bump, m.wet, if m.box_map { 1.0 } else { 0.0 }, if m.plaster.is_some() { 1.0 } else { 0.0 }],
+        tint: [m.tint[0], m.tint[1], m.tint[2], if has_albedo { 1.0 } else { 0.0 }],
+        plaster: rgb(m.plaster.unwrap_or([0.5; 3])),
+        f: [if has_bump { 1.0 } else { 0.0 }, 0.0, if has_emit_tex { 1.0 } else { 0.0 }, 0.0],
+        flame: [0.0; 4],
+        g: [if m.alpha_test { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+    }
+}
+
+impl World {
+    pub fn load(sc: Scene, frames: &[Frame], base_dir: &std::path::Path) -> anyhow::Result<World> {
+        let t0 = std::time::Instant::now();
+        let gpu = Gpu::new(sc.post.shadow_res)?;
+        let resolve = |p: &str| -> String {
+            let pp = std::path::Path::new(p);
+            if pp.is_absolute() { p.to_string() } else { base_dir.join(pp).to_string_lossy().to_string() }
+        };
+        let n = sc.objects.len();
+        // ---- estado inicial e o que muda ao longo dos quadros
+        let mut st: Vec<ObjState> = sc
+            .objects
+            .iter()
+            .map(|o| {
+                let (energy, emit_k, body) = match &o.kind {
+                    Kind::Light { energy, .. } => (*energy, 0.0, String::new()),
+                    Kind::Glb { emit_k, .. } => (0.0, *emit_k, String::new()),
+                    Kind::Text { body, .. } => (0.0, 0.0, body.clone()),
+                    _ => (0.0, -1.0, String::new()),
+                };
+                ObjState { loc: o.loc.into(), rot: o.rot.into(), scale: o.scale.into(), hide: o.hide, energy, emit_k, body }
+            })
+            .collect();
+        let mut moves = vec![false; n];
+        let mut other = vec![false; n];
+        let mut vis_key: Vec<String> = sc.objects.iter().map(|o| if o.hide { "h".into() } else { "v".into() }).collect();
+        let mut bodies: Vec<Vec<String>> = st.iter().map(|s| vec![s.body.clone()]).collect();
+        for (fi, f) in frames.iter().enumerate() {
+            for (k, d) in &f.set {
+                let i: usize = k.parse().map_err(|_| anyhow::anyhow!("quadro {}: índice de objeto inválido {k}", f.f))?;
+                anyhow::ensure!(i < n, "quadro {}: objeto {i} não existe", f.f);
+                if d.loc.is_some() || d.rot.is_some() || d.scale.is_some() {
+                    moves[i] = true;
+                }
+                if d.energy.is_some() || d.emit_k.is_some() || d.body.is_some() {
+                    other[i] = true;
+                }
+                if let Some(h) = d.hide {
+                    vis_key[i].push_str(&format!("|{fi}{}", if h { 'h' } else { 'v' }));
+                }
+                if let Some(b) = &d.body {
+                    if !bodies[i].contains(b) {
+                        bodies[i].push(b.clone());
+                    }
+                }
+            }
+        }
+        // ordem topológica (pais antes dos filhos) e "mexe" herdado dos pais
+        let mut order = Vec::with_capacity(n);
+        let mut depth = vec![0usize; n];
+        for i in 0..n {
+            let mut d = 0;
+            let mut p = sc.objects[i].parent;
+            while let Some(pi) = p {
+                d += 1;
+                if moves[pi] {
+                    moves[i] = true;
+                }
+                p = sc.objects[pi].parent;
+                anyhow::ensure!(d < 1000, "ciclo de parentesco no objeto {i}");
+            }
+            depth[i] = d;
+            order.push(i);
+        }
+        order.sort_by_key(|&i| depth[i]);
+        let mut world = vec![Mat4::IDENTITY; n];
+        for &i in &order {
+            let l = local(&st[i]);
+            world[i] = match sc.objects[i].parent { Some(p) => world[p] * l, None => l };
+        }
+
+        // ---- materiais
+        let mut cache = tex::Cache::default();
+        let white = Rc::new(tex::solid(&gpu.dev, &gpu.q, [255, 255, 255, 255], true));
+        let flat = Rc::new(tex::solid(&gpu.dev, &gpu.q, [128, 128, 255, 255], false));
+        let mut mats: Vec<MatU> = Vec::new();
+        let mut gmats: Vec<GpuMat> = Vec::new();
+        let mut mat_ix: HashMap<String, usize> = HashMap::new();
+        let mut add_mat = |u: MatU, a: &Rc<tex::Tex>, b: &Rc<tex::Tex>, c: &Rc<tex::Tex>, blend: bool, mats: &mut Vec<MatU>, gmats: &mut Vec<GpuMat>| -> usize {
+            mats.push(u);
+            gmats.push(GpuMat { u, bind: gpu.mat_bind(&a.view, &b.view, &c.view), blend });
+            mats.len() - 1
+        };
+        let mut names: Vec<&String> = sc.materials.keys().collect();
+        names.sort();
+        for name in names {
+            let m = &sc.materials[name];
+            let a = match &m.albedo_tex { Some(p) => cache.get(&gpu.dev, &gpu.q, &resolve(p), true)?, None => white.clone() };
+            let b = match &m.bump_tex { Some(p) => cache.get(&gpu.dev, &gpu.q, &resolve(p), false)?, None => flat.clone() };
+            let c = match &m.emit_tex { Some(p) => cache.get(&gpu.dev, &gpu.q, &resolve(p), true)?, None => white.clone() };
+            let u = mat_u(m, m.albedo_tex.is_some(), m.bump_tex.is_some(), m.emit_tex.is_some());
+            let blend = m.transm > 0.0 || (m.alpha < 1.0 && !m.alpha_test);
+            let id = add_mat(u, &a, &b, &c, blend, &mut mats, &mut gmats);
+            mat_ix.insert(name.clone(), id);
+        }
+        let default_mat = add_mat(mat_u(&serde_json::from_str::<Material>("{}")?, false, false, false), &white, &flat, &white, false, &mut mats, &mut gmats);
+        let mid = |m: &Option<String>| m.as_ref().and_then(|x| mat_ix.get(x).copied()).unwrap_or(default_mat);
+
+        // ---- geometria: estática fundida por (material, visibilidade); dinâmica uma malha por objeto
+        let mut all_v: Vec<Vertex> = Vec::new();
+        let mut all_i: Vec<u32> = Vec::new();
+        let mut meshes: Vec<MeshRange> = Vec::new();
+        let mut push_mesh = |md: &MeshData, all_v: &mut Vec<Vertex>, all_i: &mut Vec<u32>, meshes: &mut Vec<MeshRange>| -> usize {
+            let (lo, hi) = md.bounds();
+            meshes.push(MeshRange { first: all_i.len() as u32, count: md.i.len() as u32, base: all_v.len() as i32, center: (lo + hi) * 0.5 });
+            all_v.extend_from_slice(&md.v);
+            all_i.extend_from_slice(&md.i);
+            meshes.len() - 1
+        };
+        let mut prim_cache: HashMap<String, Rc<MeshData>> = HashMap::new();
+        let mut glb_cache: HashMap<String, Rc<geom::Glb>> = HashMap::new();
+        let mut glb_mats: HashMap<(String, bool), Vec<usize>> = HashMap::new();
+        let mut glb_tex: HashMap<(String, usize, bool), Rc<tex::Tex>> = HashMap::new();
+        let mut buckets: BTreeMap<(usize, String), (MeshData, usize)> = BTreeMap::new();
+        let mut rend: Vec<Rend> = (0..n).map(|_| Rend::None).collect();
+        let mut flame_obj = vec![false; n];
+        let mut dyn_mesh_cache: HashMap<String, usize> = HashMap::new();
+        for i in 0..n {
+            let o = &sc.objects[i];
+            let is_static = !moves[i] && !other[i];
+            // (malha local, material, chave da malha para reaproveitar)
+            let mut parts: Vec<(Rc<MeshData>, usize, String)> = Vec::new();
+            match &o.kind {
+                Kind::Mesh { mesh, mat } => {
+                    let key = format!("{mesh:?}");
+                    let md = prim_cache
+                        .entry(key.clone())
+                        .or_insert_with(|| {
+                            Rc::new(match mesh {
+                                Prim::Box { size } => geom::make_box(*size),
+                                Prim::Plane { size } => geom::make_plane(*size),
+                                Prim::Cyl { r, r2, h, v } => geom::make_cyl(*r, r2.unwrap_or(*r), *h, *v),
+                                Prim::Sphere { r, segs } => geom::make_sphere(*r, *segs),
+                            })
+                        })
+                        .clone();
+                    parts.push((md, mid(mat), key));
+                }
+                Kind::Grass { size, count, length, radius, mat, seed } => {
+                    let md = Rc::new(geom::make_grass(*size, *count, *length, *radius, *seed + i as u32));
+                    parts.push((md, mid(mat), format!("grass{i}")));
+                }
+                Kind::Glb { path, flame, .. } => {
+                    let p = resolve(path);
+                    let g = match glb_cache.get(&p) {
+                        Some(g) => g.clone(),
+                        None => {
+                            let g = Rc::new(geom::load_glb(&p)?);
+                            glb_cache.insert(p.clone(), g.clone());
+                            g
+                        }
+                    };
+                    let fl = flame.is_some();
+                    flame_obj[i] = fl;
+                    let key = (p.clone(), fl);
+                    if !glb_mats.contains_key(&key) {
+                        let mut ids = Vec::new();
+                        for gm in &g.mats {
+                            let mut get = |ix: Option<usize>, srgb: bool, fallback: &Rc<tex::Tex>| -> Rc<tex::Tex> {
+                                match ix {
+                                    Some(k) if k < g.images.len() => glb_tex
+                                        .entry((p.clone(), k, srgb))
+                                        .or_insert_with(|| {
+                                            let im = &g.images[k];
+                                            Rc::new(tex::upload_rgba(&gpu.dev, &gpu.q, im.w, im.h, im.rgba.clone(), srgb, "glb"))
+                                        })
+                                        .clone(),
+                                    _ => fallback.clone(),
+                                }
+                            };
+                            let a = get(gm.base_tex, true, &white);
+                            let b = get(gm.normal_tex, false, &flat);
+                            let c = get(gm.mr_tex, false, &white);
+                            let mut u = MatU {
+                                base: [1.0, 1.0, 1.0, gm.base[3]],
+                                emit: [gm.emit[0], gm.emit[1], gm.emit[2], 1.0],
+                                p0: [gm.rough, gm.metal, 0.0, 1.0],
+                                p1: [1.0, 0.0, 0.0, 0.0],
+                                tint: [gm.base[0], gm.base[1], gm.base[2], if gm.base_tex.is_some() { 1.0 } else { 0.0 }],
+                                plaster: [0.0; 4],
+                                f: [if gm.normal_tex.is_some() { 1.0 } else { 0.0 }, 1.0, 0.0, if gm.mr_tex.is_some() { 1.0 } else { 0.0 }],
+                                flame: flame.unwrap_or([0.0; 4]),
+                                g: [0.0; 4],
+                            };
+                            if gm.base_tex.is_none() {
+                                u.base = [gm.base[0], gm.base[1], gm.base[2], gm.base[3]];
+                            }
+                            ids.push(add_mat(u, &a, &b, &c, gm.alpha_blend, &mut mats, &mut gmats));
+                        }
+                        glb_mats.insert(key.clone(), ids);
+                    }
+                    let ids = &glb_mats[&key];
+                    for (pi, (md, mi)) in g.prims.iter().enumerate() {
+                        let m = mi.and_then(|k| ids.get(k).copied()).unwrap_or(default_mat);
+                        parts.push((Rc::new(md.clone()), m, format!("{p}#{pi}#{fl}")));
+                    }
+                }
+                Kind::Text { size, font, align_x, align_y, mat, .. } => {
+                    let base = mid(mat);
+                    let mut vars = HashMap::new();
+                    for b in &bodies[i] {
+                        if b.is_empty() {
+                            continue;
+                        }
+                        let ti = geom::render_text(b, *size, font.as_deref().map(|f| resolve(f)).as_deref(), align_x, align_y)?;
+                        let t = Rc::new(tex::upload_rgba(&gpu.dev, &gpu.q, ti.w, ti.h, ti.rgba, true, "text"));
+                        let mut u = mats[base];
+                        u.tint = [u.base[0], u.base[1], u.base[2], 1.0];
+                        u.p0[3] = 1.0;
+                        u.p1[2] = 0.0;
+                        u.g[0] = 1.0;
+                        let m = add_mat(u, &t, &flat, &white, false, &mut mats, &mut gmats);
+                        let md = geom::make_plane(ti.size).transformed(&Mat4::from_translation(Vec3::new(ti.offset[0], ti.offset[1], 0.0)));
+                        vars.insert(b.clone(), Src { mesh: push_mesh(&md, &mut all_v, &mut all_i, &mut meshes), mat: m });
+                    }
+                    rend[i] = Rend::Text(vars);
+                    continue;
+                }
+                Kind::Rain { drops, radius, len, mat } => {
+                    let md = geom::make_drop(*radius, *len);
+                    rend[i] = Rend::Rain { src: Src { mesh: push_mesh(&md, &mut all_v, &mut all_i, &mut meshes), mat: mid(mat) }, drops: drops.clone() };
+                    continue;
+                }
+                _ => {}
+            }
+            if parts.is_empty() {
+                continue;
+            }
+            if is_static {
+                for (md, m, _) in parts {
+                    let e = buckets.entry((m, vis_key[i].clone())).or_insert_with(|| (MeshData::default(), i));
+                    e.0.append(&md.transformed(&world[i]));
+                }
+            } else {
+                let mut v = Vec::new();
+                for (md, m, key) in parts {
+                    let mesh = *dyn_mesh_cache.entry(key).or_insert_with(|| push_mesh(&md, &mut all_v, &mut all_i, &mut meshes));
+                    v.push(Src { mesh, mat: m });
+                }
+                rend[i] = Rend::Dyn(v);
+            }
+        }
+        let mut batches = Vec::new();
+        for ((m, _), (md, rep)) in buckets {
+            // divide lotes enormes para o buffer de índices não estourar limites de draw
+            let mesh = push_mesh(&md, &mut all_v, &mut all_i, &mut meshes);
+            batches.push(Batch { src: Src { mesh, mat: m }, rep });
+        }
+        let env = tex::load_env(&gpu.dev, &gpu.q, sc.world.hdr.as_deref().map(|p| resolve(p)).as_deref(), sc.world.color.unwrap_or([0.02, 0.025, 0.035]))?;
+        let mut gpu = gpu;
+        gpu.upload(&all_v, &all_i, &mats, &env);
+        std::mem::forget(env); // as texturas do céu vivem enquanto o programa roda (estão no bind group)
+        eprintln!(
+            "{{\"ev\":\"load\",\"gpu\":{:?},\"objects\":{n},\"static_batches\":{},\"vertices\":{},\"triangles\":{},\"materials\":{},\"ms\":{}}}",
+            gpu.info,
+            batches.len(),
+            all_v.len(),
+            all_i.len() / 3,
+            mats.len(),
+            t0.elapsed().as_millis()
+        );
+        Ok(World {
+            cam: crate::scene::Cam { pos: [0.0, -5.0, 1.6], target: [0.0; 3], lens: 50.0, clip: [0.02, 400.0] },
+            env: [1.0, 0.0, 0.0, 0.0],
+            sc,
+            st,
+            world,
+            order,
+            rend,
+            batches,
+            meshes,
+            mats,
+            gmats,
+            mat_ix,
+            flame_obj,
+            gpu,
+            frame_no: 0,
+        })
+    }
+
+    fn apply(&mut self, f: &Frame) {
+        if let Some(c) = &f.cam {
+            self.cam = c.clone();
+        }
+        if let Some(e) = &f.env {
+            if let Some(v) = e.world { self.env[0] = v; }
+            if let Some(v) = e.dawn { self.env[1] = v; }
+            if let Some(v) = e.env_rot { self.env[2] = v; }
+            if let Some(v) = e.exposure { self.env[3] = v; }
+        }
+        for (k, d) in &f.set {
+            let i: usize = k.parse().unwrap_or(usize::MAX);
+            if let Some(s) = self.st.get_mut(i) {
+                let Delta { loc, rot, scale, hide, energy, emit_k, body } = d;
+                if let Some(v) = loc { s.loc = (*v).into(); }
+                if let Some(v) = rot { s.rot = (*v).into(); }
+                if let Some(v) = scale { s.scale = (*v).into(); }
+                if let Some(v) = hide { s.hide = *v; }
+                if let Some(v) = energy { s.energy = *v; }
+                if let Some(v) = emit_k { s.emit_k = *v; }
+                if let Some(v) = body { s.body = v.clone(); }
+            }
+        }
+        for (name, d) in &f.mat {
+            if let Some(&i) = self.mat_ix.get(name) {
+                let m = &mut self.mats[i];
+                if let Some(v) = d.emit_k { m.emit[3] = v; }
+                if let Some(v) = d.rough { m.p0[0] = v; }
+                if let Some(v) = d.alpha { m.base[3] = v; }
+                if let Some(v) = d.base { m.base[0] = v[0]; m.base[1] = v[1]; m.base[2] = v[2]; }
+            }
+        }
+    }
+
+    /// Aplica as mudanças do quadro e, se `render`, devolve a imagem RGBA (w, h, bytes).
+    pub fn frame(&mut self, f: &Frame, render: bool) -> Option<(u32, u32, Vec<u8>)> {
+        self.apply(f);
+        if !render {
+            return None;
+        }
+        let sc = &self.sc;
+        for &i in &self.order {
+            let l = local(&self.st[i]);
+            self.world[i] = match sc.objects[i].parent { Some(p) => self.world[p] * l, None => l };
+        }
+        let (w, h) = (f.width.unwrap_or(sc.width), f.height.unwrap_or(sc.height));
+        let ss = sc.ss.clamp(1, 2);
+        let t = f.t.unwrap_or(f.f as f32 / sc.fps);
+        // ---- câmera (sensor 36 mm no lado maior, como o Blender em AUTO)
+        let cam = &self.cam;
+        let eye = Vec3::from(cam.pos);
+        let tgt = Vec3::from(cam.target);
+        let aspect = w as f32 / h as f32;
+        let half = (18.0 / cam.lens).atan();
+        let fovy = if w >= h { 2.0 * (half.tan() / aspect).atan() } else { 2.0 * half };
+        let up = if (tgt - eye).normalize_or_zero().z.abs() > 0.999 { Vec3::Y } else { Vec3::Z };
+        let view = Mat4::look_at_rh(eye, tgt, up);
+        let proj = Mat4::perspective_infinite_reverse_rh(fovy, aspect, cam.clip[0].max(0.005));
+        let vp = proj * view;
+        let fwd = (tgt - eye).normalize_or_zero();
+
+        // ---- instâncias e desenhos
+        let mut inst: Vec<Instance> = Vec::new();
+        let mut draws: Vec<Draw> = Vec::new();
+        let ident = Mat4::IDENTITY.to_cols_array_2d();
+        let mut transp: Vec<(f32, Draw)> = Vec::new();
+        let mut push = |src: Src, m: Mat4, prm: [f32; 4], shadow: bool, inst: &mut Vec<Instance>, draws: &mut Vec<Draw>, transp: &mut Vec<(f32, Draw)>, meshes: &[MeshRange], gm: &[GpuMat]| {
+            let mr = &meshes[src.mesh];
+            let k = inst.len() as u32;
+            inst.push(Instance { m: m.to_cols_array_2d(), prm });
+            let d = Draw { first_index: mr.first, index_count: mr.count, base_vertex: mr.base, mat: src.mat, inst: k..k + 1, shadow };
+            if gm[src.mat].blend {
+                transp.push((m.transform_point3(mr.center).distance(eye), d));
+            } else {
+                draws.push(d);
+            }
+        };
+        for b in &self.batches {
+            if self.st[b.rep].hide {
+                continue;
+            }
+            let _ = ident;
+            push(b.src, Mat4::IDENTITY, [b.src.mat as f32, -1.0, 0.0, 0.0], true, &mut inst, &mut draws, &mut transp, &self.meshes, &self.gmats);
+        }
+        for (i, r) in self.rend.iter().enumerate() {
+            let s = &self.st[i];
+            if s.hide {
+                continue;
+            }
+            match r {
+                Rend::Dyn(v) => {
+                    let fl = if self.flame_obj[i] { s.emit_k } else { 0.0 };
+                    let ek = if self.flame_obj[i] { -1.0 } else { s.emit_k };
+                    for src in v {
+                        push(*src, self.world[i], [src.mat as f32, ek, fl, 0.0], true, &mut inst, &mut draws, &mut transp, &self.meshes, &self.gmats);
+                    }
+                }
+                Rend::Text(vars) => {
+                    if let Some(src) = vars.get(&s.body) {
+                        push(*src, self.world[i], [src.mat as f32, -1.0, 0.0, 0.0], true, &mut inst, &mut draws, &mut transp, &self.meshes, &self.gmats);
+                    }
+                }
+                Rend::Rain { src, drops } => {
+                    let mr = &self.meshes[src.mesh];
+                    let k0 = inst.len() as u32;
+                    for d in drops {
+                        let (x, y, z, hh, v) = (d[0], d[1], d[2], d[3].max(0.01), d[4]);
+                        let zz = (z - v * t).rem_euclid(hh);
+                        let m = self.world[i] * Mat4::from_translation(Vec3::new(x + 0.12 * (zz / hh), y, zz));
+                        inst.push(Instance { m: m.to_cols_array_2d(), prm: [src.mat as f32, -1.0, 0.0, 0.0] });
+                    }
+                    let k1 = inst.len() as u32;
+                    draws.push(Draw { first_index: mr.first, index_count: mr.count, base_vertex: mr.base, mat: src.mat, inst: k0..k1, shadow: false });
+                }
+                Rend::None => {}
+            }
+        }
+        transp.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        draws.extend(transp.into_iter().map(|x| x.1));
+
+        // ---- luzes e sombras
+        struct L {
+            u: LightU,
+            kind: u32,
+            imp: f32,
+            shadow: bool,
+            pos: Vec3,
+            dir: Vec3,
+            spot: f32,
+        }
+        let mut ls: Vec<L> = Vec::new();
+        let mut bounce = Vec3::ZERO;
+        for (i, o) in sc.objects.iter().enumerate() {
+            if let Kind::Light { ltype, color, size, spot, blend, shadow, .. } = &o.kind {
+                let s = &self.st[i];
+                if s.hide || s.energy <= 0.0 {
+                    continue;
+                }
+                let wm = self.world[i];
+                let pos = wm.transform_point3(Vec3::ZERO);
+                let dir = wm.transform_vector3(-Vec3::Z).normalize_or_zero();
+                let c = Vec3::from(*color);
+                let (kind, inten) = match ltype.as_str() {
+                    "SUN" => (2u32, c * s.energy),
+                    "SPOT" => (1, c * s.energy / (4.0 * std::f32::consts::PI)),
+                    "AREA" => (3, c * s.energy / (4.0 * std::f32::consts::PI)),
+                    _ => (0, c * s.energy / (4.0 * std::f32::consts::PI)),
+                };
+                let lum = inten.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+                let d2 = (pos - eye).length_squared();
+                let imp = if kind == 2 { 1e9 * lum } else { lum / (d2 + 1.0) };
+                let cos_half = (spot * 0.5).cos();
+                if kind != 2 && d2 < 900.0 {
+                    // luz indireta falsa: proporcional à potência que sai de fato (spot = só a fração do cone)
+                    let frac = if kind == 1 { (1.0 - cos_half) * 0.5 } else if kind == 3 { 0.5 } else { 1.0 };
+                    bounce += inten * frac / (d2 + 4.0);
+                }
+                ls.push(L {
+                    u: LightU {
+                        pos: [pos.x, pos.y, pos.z, kind as f32],
+                        dir: [dir.x, dir.y, dir.z, *size],
+                        col: [inten.x, inten.y, inten.z, -1.0],
+                        spot: [cos_half, (1.0 - cos_half) * blend, 1.0, self.gpu.shadow_res as f32],
+                    },
+                    kind,
+                    imp,
+                    shadow: *shadow,
+                    pos,
+                    dir,
+                    spot: *spot,
+                });
+            }
+        }
+        ls.sort_by(|a, b| b.imp.partial_cmp(&a.imp).unwrap_or(std::cmp::Ordering::Equal));
+        ls.truncate(MAX_LIGHTS);
+        let mut smats: Vec<Mat4> = Vec::new();
+        for l in ls.iter_mut() {
+            if !l.shadow || l.imp <= 0.0 {
+                continue;
+            }
+            let need = if l.kind == 0 { 6 } else { 1 };
+            if smats.len() + need > (sc.post.shadow_layers.min(SHADOW_LAYERS)) as usize {
+                continue;
+            }
+            l.u.col[3] = smats.len() as f32;
+            let upv = |d: Vec3| if d.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
+            match l.kind {
+                0 => {
+                    let p = Mat4::perspective_rh(95f32.to_radians(), 1.0, 0.03, 120.0);
+                    for (d, u) in [(Vec3::X, -Vec3::Z), (-Vec3::X, -Vec3::Z), (Vec3::Y, -Vec3::Z), (-Vec3::Y, -Vec3::Z), (Vec3::Z, Vec3::Y), (-Vec3::Z, Vec3::Y)] {
+                        smats.push(p * Mat4::look_to_rh(l.pos, d, u));
+                    }
+                }
+                1 | 3 => {
+                    let fov = if l.kind == 1 { (l.spot + 0.15).min(2.7) } else { 2.7 };
+                    smats.push(Mat4::perspective_rh(fov, 1.0, 0.03, 150.0) * Mat4::look_to_rh(l.pos, l.dir, upv(l.dir)));
+                }
+                _ => {
+                    let focus = eye + fwd * 18.0;
+                    let r = 30.0;
+                    smats.push(Mat4::orthographic_rh(-r, r, -r, r, 0.1, 300.0) * Mat4::look_to_rh(focus - l.dir * 150.0, l.dir, upv(l.dir)));
+                }
+            }
+        }
+        let lights: Vec<LightU> = ls.iter().map(|l| l.u).collect();
+
+        // ---- névoa: caixas visíveis (AABB no mundo), as mais densas primeiro
+        let mut fogs: Vec<(f32, FogU)> = Vec::new();
+        for (i, o) in sc.objects.iter().enumerate() {
+            if let Kind::Fog { size, dens, col, aniso, noise } = &o.kind {
+                if self.st[i].hide || dens[1] <= 0.0 {
+                    continue;
+                }
+                let h = Vec3::from(*size) * 0.5;
+                let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                for sx in [-1.0, 1.0] {
+                    for sy in [-1.0, 1.0] {
+                        for sz in [-1.0, 1.0] {
+                            let p = self.world[i].transform_point3(h * Vec3::new(sx, sy, sz));
+                            lo = lo.min(p);
+                            hi = hi.max(p);
+                        }
+                    }
+                }
+                fogs.push((dens[1], FogU { lo: [lo.x, lo.y, lo.z, dens[0]], hi: [hi.x, hi.y, hi.z, dens[1]], col: [col[0], col[1], col[2], *aniso], p: [*noise, 0.0, 0.0, 0.0] }));
+            }
+        }
+        fogs.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut fu = [FogU::default(); MAX_FOGS];
+        let nf = fogs.len().min(MAX_FOGS);
+        for k in 0..nf {
+            fu[k] = fogs[k].1;
+        }
+        let dawn = sc.world.dawn_color.unwrap_or([0.55, 0.62, 0.72]);
+        let b = bounce * sc.post.bounce;
+        let fr = FrameU {
+            view_proj: vp.to_cols_array_2d(),
+            inv_view_proj: vp.inverse().to_cols_array_2d(),
+            cam_pos: [eye.x, eye.y, eye.z, t],
+            env: self.env,
+            dawn_col: [dawn[0], dawn[1], dawn[2], sc.post.bloom],
+            res: [(w * ss) as f32, (h * ss) as f32, ss as f32, lights.len() as f32],
+            misc: [nf as f32, sc.post.fog_steps as f32, sc.post.bloom_threshold, (self.frame_no % 64) as f32],
+            bounce: [b.x, b.y, b.z, 0.0],
+            fogs: fu,
+        };
+        self.frame_no += 1;
+        let expo = 2f32.powf(self.env[3]);
+        let punchy = sc.post.look != "agx";
+        let img = self.gpu.render(w, h, ss, &fr, &lights, &smats, &self.mats, &self.gmats, &inst, &draws, (sc.post.bloom, sc.post.bloom_threshold, expo, punchy));
+        Some((w, h, img))
+    }
+}

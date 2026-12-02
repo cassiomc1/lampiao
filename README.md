@@ -38,10 +38,12 @@ python3 py/rodar.py ../ricksclips/fosforo-1/porta-3h/cenas_real.py --out /tmp/po
 
 | cena | lampião (Apple M2 integrado) | Cycles 32 spp + OIDN (NVIDIA L4) |
 |---|---|---|
-| carona-estrada, longo 1280×720, névoa + faróis + chuva | **0,26 s/quadro** | ~5 s/quadro |
-| porta-3h, Short 720×1280 | ~0,4 s/quadro | ~3–5 s/quadro |
+| carona-estrada, longo 1280×720, névoa + faróis + chuva | **0,15 s/quadro** | ~5 s/quadro |
+| carona-estrada, Short 720×1280 | **0,21 s/quadro** | ~3–5 s/quadro |
 
-Um vídeo longo de ~4.700 quadros sai em ~20 min no Mac (o Cycles levava ~6 h no Colab). Sem denoiser.
+(medido em 02/12/2026 com oclusão do céu e sombras macias ligadas; borrão de movimento multiplica pelo nº de sub-quadros)
+
+Um vídeo longo de ~4.700 quadros sai em ~12 min no Mac (o Cycles levava ~6 h no Colab). Sem denoiser.
 
 ## O que ainda NÃO faz
 
@@ -58,7 +60,9 @@ Um vídeo longo de ~4.700 quadros sai em ~20 min no Mac (o Cycles levava ~6 h no
 - No `real.py` o estado de cada quadro é escrito por Python, sem keyframes, então o borrão de movimento do Cycles
   não tem efeito; a ponte deixa `motion_blur` desligado para bater.
 - O quarto do porta-3h no Cycles tem paredes e chão pretos por um artefato (as faces da caixa de névoa coincidem com
-  as paredes); a ponte imita (`fog_border_dark`).
+  as paredes); a ponte imita (`fog_border_dark`). **A conferir:** o piso do posto (carona) também está na face de
+  baixo de uma caixa de névoa e fica preto com a imitação; ainda não há quadro do Cycles desse plano para comparar.
+- Interiores fechados (carro, quarto) não têm iluminação global: o lampião fica um pouco mais escuro nos cantos.
 - O Cycles não usa glare: a ponte deixa `bloom` em 0.
 
 ## Colab / Linux

@@ -180,7 +180,12 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
         let l = lights[k];
         var ld: vec3f;
         let e = light_irr(l, i.wpos, &ld);
-        let ndl = dot(n, ld);
+        var ndl = dot(n, ld);
+        let lt = u32(l.pos.w);
+        if ((lt == 0u || lt == 1u) && l.dir.w > 0.0) {   // luz esférica (raio do Blender): ilumina além do horizonte
+            let sa = min(l.dir.w / max(length(l.pos.xyz - i.wpos), 1e-4), 1.0);
+            if (ndl < sa) { ndl = max(ndl + sa, 0.0) * max(ndl + sa, 0.0) / (4.0 * sa); }
+        }
         if (ndl <= 0.0 || dot(e, e) < 1e-10) { continue; }
         let sh = shadow(l, i.wpos, n);
         col += (dif / PI + ggx(n, v, ld, rough, f0)) * e * ndl * sh;

@@ -21,7 +21,9 @@ Código de saída 0 = ok.
   "width": 1280, "height": 720, "ss": 2, "fps": 20, "quality": 93,
   "world": {"hdr": "/caminho/ceu.hdr", "color": [0.02,0.03,0.05], "dawn_color": [0.55,0.62,0.72]},
   "post": {"bloom": 0.06, "bloom_threshold": 1.0, "look": "agx_punchy", "bounce": 0.02,
-           "fog_steps": 48, "shadow_res": 1024, "shadow_layers": 32},
+           "fog_steps": 48, "shadow_res": 1024, "shadow_layers": 32, "sky_probes": 8,
+           "motion_blur": 0, "mb_samples": 6, "outline": 0, "outline_px": 1.5, "outline_color": [0,0,0],
+           "gravity": 1.0, "fog_border_dark": false},
   "materials": { "<nome>": { ...material... } },
   "objects": [ { ...objeto... } ]
 }
@@ -31,6 +33,14 @@ Código de saída 0 = ok.
 - `look`: `agx_punchy` (padrão, igual ao Blender "AgX - Punchy") ou `agx`.
 - `bounce`: luz indireta aproximada (o lampião não faz rebatimentos de verdade).
 - `shadow_layers`: orçamento de mapas de sombra por quadro (luz pontual 6, spot/área/sol 1). Menos é mais rápido.
+- `sky_probes`: oclusão do céu (mapas de sombra vindos de N direções do céu): interiores deixam de receber o céu. 0 desliga.
+- `motion_blur`: fração do quadro com obturador aberto (0 = desliga; 0.5 como o Blender). Renderiza `mb_samples`
+  sub-quadros interpolando posição/rotação/câmera entre o quadro anterior e o atual; cortes (troca de visibilidade
+  ou salto de câmera) saem sem borrão. Custo ≈ `mb_samples`×.
+- `outline`: contorno de tinta nas silhuetas (limiar relativo de profundidade, ~0.05–0.1; 0 desliga).
+- `gravity`: gravidade da física em múltiplos de 9,81 (0.5 metade, 0.38 Marte, 0.165 Lua).
+- `fog_border_dark`: imita um artefato do Cycles — superfícies exatamente na face de uma caixa de névoa não recebem
+  luz direta (a ponte liga por padrão para bater com os vídeos já feitos).
 
 ### material
 
@@ -48,6 +58,7 @@ Código de saída 0 = ok.
 | `wet` | 0 | chão molhado: poças lisas e escuras (0..1) |
 | `plaster` | — | reboco procedural com manchas nesta cor |
 | `alpha_test` | false | recorte pelo alfa da textura (cartões 2D, letras) |
+| `toon` | 0 | cel/toon: nº de faixas de luz (2–4); 0 = sombreado normal |
 
 ### objeto
 
@@ -58,12 +69,18 @@ O índice do objeto na lista é o id usado em `frames.jsonl`.
 |---|---|
 | `empty` | — (grupo / pivô) |
 | `mesh` | `mesh`: `{"prim":"box","size":[x,y,z]}` · `{"prim":"plane","size":[x,y]}` · `{"prim":"cyl","r":..,"r2":..,"h":..,"v":12}` · `{"prim":"sphere","r":..,"segs":24}`; `mat` |
-| `glb` | `path`; `flame`: `[brilho0, brilho1, altura0, altura1]` faz a parte clara e alta da textura virar emissão (chama pintada) com força `emit_k` |
+| `glb` | `path`; `anim` (nome ou índice da animação do arquivo: esqueleto/skin e animação de nós), `anim_speed` (1), `anim_offset` (s), `anim_loop` (true); `flame`: `[brilho0, brilho1, altura0, altura1]` faz a parte clara e alta da textura virar emissão (chama pintada) com força `emit_k` |
 | `light` | `type` POINT/SPOT/SUN/AREA, `energy` (W, como no Blender), `color`, `size`, `spot` (ângulo total, rad), `blend`, `shadow` |
 | `fog` | caixa de névoa volumétrica: `size`, `dens` [mín, máx], `col`, `aniso`, `noise` |
 | `text` | `body`, `size` (altura em m), `font` (.ttf), `align_x` LEFT/CENTER/RIGHT, `align_y`, `mat` — plano com as letras, de frente para +Z |
 | `grass` | capim (lâminas) num retângulo: `size` [x,y], `count`, `length`, `radius`, `mat`, `seed` |
 | `rain` | chuva: `drops` = lista de `[x, y, z0, altura, velocidade]`; cada gota cai com o tempo do quadro; `mat` |
+
+Física: qualquer objeto sem pai pode ter `"body": {"type": "active"|"passive", "size": [x,y,z] | "radius": r,
+"center": [..], "bounce": 0.35, "friction": 0.5, "mass": 1, "vel": [..], "spin": [..]}`. Sem `size`/`radius` usa a
+primitiva da malha (caixa, plano, esfera, cilindro). A simulação (rapier3d) é pré-calculada no carregamento para
+todos os quadros do `frames.jsonl`, então `--only`/`--every` dão o mesmo resultado. Corpos ativos ignoram `loc`/`rot`
+dos quadros.
 
 GLB: Y-up é convertido para Z-up como no importador do Blender; para "apoiar no chão com altura H", use um
 `empty` pai com `scale` e `loc` (o `py/lampiao_real.py` faz isso igual ao `import_asset`).
@@ -74,9 +91,9 @@ Uma linha por quadro. Tudo que muda **persiste** nos quadros seguintes.
 
 ```json
 {"f": 120, "t": 6.0,
- "cam": {"pos": [x,y,z], "target": [x,y,z], "lens": 35},
+ "cam": {"pos": [x,y,z], "target": [x,y,z], "lens": 35, "fstop": 2.8, "focus": 4.0},
  "env": {"world": 0.08, "exposure": 1.0, "dawn": 0.0, "env_rot": 2.09},
- "set": {"17": {"loc": [..], "rot": [..], "hide": false, "energy": 40, "emit_k": 28, "body": "obri"}},
+ "set": {"17": {"loc": [..], "rot": [..], "hide": false, "energy": 40, "emit_k": 28, "body": "obri", "anim_t": 1.5}},
  "mat": {"m_fresta": {"emit_k": 4.2, "rough": 0.3}},
  "width": 1080, "height": 1920, "out": "/caminho/capa.jpg", "skip": false}
 ```
@@ -84,6 +101,9 @@ Uma linha por quadro. Tudo que muda **persiste** nos quadros seguintes.
 - `t`: tempo em segundos (chuva); padrão `f / fps`.
 - `env.world`: força do céu; `dawn`: mistura com `dawn_color`; `env_rot`: giro do HDRI (rad); `exposure`: stops.
 - `width`/`height`/`out`: só para este quadro (capas).
+- `cam.fstop` liga a profundidade de campo (abertura f/, sensor de 36 mm); `cam.focus` = distância de foco em m
+  (padrão: distância até o `target`, como o foco no alvo do Blender).
+- `anim_t`: tempo da animação de um GLB (s), em vez de `t × anim_speed + anim_offset`.
 
 ## Ponte com os scripts do Blender
 

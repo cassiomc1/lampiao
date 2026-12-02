@@ -26,6 +26,11 @@ python3 py/rodar.py ../ricksclips/fosforo-1/porta-3h/cenas_real.py --out /tmp/po
 | névoa volumétrica | raymarch com espalhamento de Henyey-Greenstein e sombras das luzes (feixe dos faróis) |
 | chuva e capim | instâncias calculadas no próprio lampião (gotas caem com o tempo; lâminas de capim) |
 | texto 3D | letras rasterizadas (TTF) num plano |
+| câmera | profundidade de campo (f/, foco no alvo), borrão de movimento por sub-quadros |
+| estilo | cel/toon por material, contorno de tinta nas silhuetas |
+| personagens | esqueleto/skin glTF e animação de nós (Mixamo, Meshy, Tripo, Roblox R6) |
+| física | corpo rígido pré-calculado (rapier3d): quedas, quiques, rampas, gravidade ajustável |
+| luz | oclusão do céu (interiores escuros), luz esférica com raio (como o Blender) |
 | pós | bloom em cadeia de mips, exposição, AgX (Punchy), superamostragem 2× |
 | saída | JPEG paralelo, `--skip-existing`, `--only A-B`, capas com resolução própria |
 
@@ -38,24 +43,23 @@ python3 py/rodar.py ../ricksclips/fosforo-1/porta-3h/cenas_real.py --out /tmp/po
 
 Um vídeo longo de ~4.700 quadros sai em ~20 min no Mac (o Cycles levava ~6 h no Colab). Sem denoiser.
 
-## O que ainda NÃO faz (o Blender continua necessário para isto)
+## O que ainda NÃO faz
 
-Levantado nos scripts dos outros canais (`blender_studio.py`, Rolou o Dado, Mini Mundi Lab, Nellinha Blox):
-
-- personagens com **esqueleto/armature** e shape keys (avatares do Nellinha Blox);
-- **contorno de tinta** (Solidify/Freestyle) e **cel/toon** (`mat_cel_toon`, `apply_toon_finish`);
-- **profundidade de campo** (DOF) e **borrão de movimento**;
-- **física** de corpo rígido (`physics_drop`);
+- **ponte** para os scripts dos outros canais (`blender_studio.py`: Rolou o Dado, Mini Mundi Lab, Nellinha Blox).
+  O motor já tem o que eles usam (esqueleto, toon, contorno, DOF, física, texto, cartões 2D), mas falta um
+  `py/lampiao_studio.py` que imite aquelas funções, como `py/lampiao_real.py` faz com o `real.py`;
+- rigs montados por código no Blender (o avatar do Nellinha Blox é criado com armature via `bpy.ops`): só GLB com skin;
+- shape keys (morph targets) do glTF;
 - iluminação global de verdade (há só um "bounce" aproximado), cáusticas, subsurface;
 - nós de material arbitrários (só os padrões usados no `real.py`), modificadores (bevel é ignorado).
 
-Placas de texto 3D e cartões 2D (plano + PNG com recorte) já funcionam pelos tipos `text` e `mesh` + `alpha_test`,
-mas as funções do `blender_studio.py` ainda não têm ponte.
+## Diferenças vs. Cycles nos vídeos do fósforo
 
-## Diferenças conhecidas vs. Cycles
-
-- porta-3h, quarto: a luz `b_fill` (ponto 45 W, raio 1 m) clareia as paredes aqui; no Cycles elas ficam quase pretas (a porta continua visível). Causa ainda não achada.
-- chama do fósforo mais branca que no Cycles; sem borrão de movimento.
+- No `real.py` o estado de cada quadro é escrito por Python, sem keyframes, então o borrão de movimento do Cycles
+  não tem efeito; a ponte deixa `motion_blur` desligado para bater.
+- O quarto do porta-3h no Cycles tem paredes e chão pretos por um artefato (as faces da caixa de névoa coincidem com
+  as paredes); a ponte imita (`fog_border_dark`).
+- O Cycles não usa glare: a ponte deixa `bloom` em 0.
 
 ## Colab / Linux
 

@@ -5,7 +5,7 @@ use wgpu::util::DeviceExt;
 
 pub const MAX_LIGHTS: usize = 64;
 pub const MAX_FOGS: usize = 4;
-pub const SHADOW_LAYERS: u32 = 32;
+pub const SHADOW_LAYERS: u32 = 40;
 const BLOOM_LEVELS: u32 = 6;
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;

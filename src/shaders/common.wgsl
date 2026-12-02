@@ -110,7 +110,7 @@ fn shadow(l: Light, p: vec3f, n: vec3f) -> f32 {
     let texel = 1.0 / max(l.spot.w, 1.0);
     let dist = length(p - l.pos.xyz);
     var nb = 0.02 + dist * 0.004;
-    if (u32(l.pos.w) == 2u) { nb = 0.06; }
+    if (u32(l.pos.w) == 2u || u32(l.pos.w) == 4u) { nb = 0.06; }
     let c = smats[layer] * vec4f(p + n * nb, 1.0);
     if (c.w <= 0.0) { return 1.0; }
     let ndc = c.xyz / c.w;
@@ -128,6 +128,7 @@ fn shadow(l: Light, p: vec3f, n: vec3f) -> f32 {
 // irradiância que a luz `l` entrega no ponto p (sem o termo N·L); devolve direção para a luz em ld
 fn light_irr(l: Light, p: vec3f, ld: ptr<function, vec3f>) -> vec3f {
     let t = u32(l.pos.w);
+    if (t == 4u) { *ld = vec3f(0.0, 0.0, 1.0); return vec3f(0.0); }
     if (t == 2u) { *ld = -l.dir.xyz; return l.col.rgb; }
     let d = l.pos.xyz - p;
     let d2 = max(dot(d, d), 1e-4);
@@ -152,4 +153,29 @@ fn shadow1(l: Light, p: vec3f) -> f32 {
     let ndc = c.xyz / c.w;
     if (any(abs(ndc.xy) > vec2f(1.0)) || ndc.z > 1.0 || ndc.z < 0.0) { return 1.0; }
     return textureSampleCompareLevel(shadow_tex, shadow_cmp, vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5), layer, ndc.z - 0.001);
+}
+
+// ponto sobre uma face de alguma caixa de névoa (até 4 mm), dentro do retângulo da face
+fn on_fog_border(p: vec3f) -> bool {
+    let e = 0.004;
+    for (var k = 0u; k < u32(fr.misc.x); k++) {
+        let lo = fr.fogs[k].lo.xyz; let hi = fr.fogs[k].hi.xyz;
+        if (any(p < lo - vec3f(e)) || any(p > hi + vec3f(e))) { continue; }
+        let d = min(abs(p - lo), abs(hi - p));
+        if (min(d.x, min(d.y, d.z)) < e) { return true; }
+    }
+    return false;
+}
+
+// visibilidade do céu (0..1) pelos mapas de oclusão (luzes tipo 4), ponderada pela normal
+fn sky_vis(p: vec3f, n: vec3f) -> f32 {
+    var sw = 0.0; var sv = 0.0;
+    for (var k = 0u; k < u32(fr.res.w); k++) {
+        let l = lights[k];
+        if (u32(l.pos.w) != 4u) { continue; }
+        let w = max(dot(n, -l.dir.xyz), 0.0) + 0.15;
+        sv += w * shadow(l, p, n); sw += w;
+    }
+    if (sw <= 0.0) { return 1.0; }
+    return sv / sw;
 }

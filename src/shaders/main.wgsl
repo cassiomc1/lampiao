@@ -173,7 +173,9 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
     let f0 = mix(vec3f(0.04), albedo, metal);
     let dif = albedo * (1.0 - metal) * (1.0 - transm);
     var col = vec3f(0.0);
-    let nl_ = u32(fr.res.w);
+    var nl_ = u32(fr.res.w);
+    var bnc = fr.bounce.rgb;
+    if (fr.bounce.w > 0.5 && on_fog_border(i.wpos)) { nl_ = 0u; bnc = vec3f(0.0); }
     for (var k = 0u; k < nl_; k++) {
         let l = lights[k];
         var ld: vec3f;
@@ -184,11 +186,12 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
         col += (dif / PI + ggx(n, v, ld, rough, f0)) * e * ndl * sh;
     }
     // céu + indireto aproximado
-    col += dif / PI * (sky_irr(n) + fr.bounce.rgb);
+    let svis = sky_vis(i.wpos, n);
+    col += dif / PI * (sky_irr(n) * svis + bnc);
     let r = reflect(-v, n);
     let fres = f0 + (1.0 - f0) * pow(1.0 - max(dot(n, v), 0.0), 5.0);
     let spec_env = mix(sky(r), sky_irr(r) / PI, clamp(rough * 1.3, 0.0, 1.0));
-    col += spec_env * fres * (1.0 - rough * 0.7);
+    col += spec_env * fres * (1.0 - rough * 0.7) * svis;
     col += emission;
 
     if (transm > 0.0) {      // vidro: transparente, mais opaco quando rugoso (embaçado) e de lado (Fresnel)

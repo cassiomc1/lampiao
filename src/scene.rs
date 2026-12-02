@@ -72,7 +72,14 @@ pub struct Post {
     /// camadas de sombra por quadro (luz pontual usa 6, spot/área/sol 1) — menos = mais rápido
     #[serde(default = "d_shadow_layers")]
     pub shadow_layers: u32,
+    /// imita o Cycles: superfície exatamente na face de uma caixa de névoa não recebe luz direta (artefato do Cycles)
+    #[serde(default)]
+    pub fog_border_dark: bool,
+    /// oclusão do céu: nº de mapas de sombra direcionais vindos do céu (0 = desliga; interiores deixam de pegar céu)
+    #[serde(default = "d_sky_probes")]
+    pub sky_probes: u32,
 }
+fn d_sky_probes() -> u32 { 8 }
 fn d_shadow_layers() -> u32 { 32 }
 fn d_bloom() -> f32 { 0.06 }
 fn d_bloom_th() -> f32 { 1.0 }
@@ -82,7 +89,7 @@ fn d_fog_steps() -> u32 { 48 }
 fn d_shadow_res() -> u32 { 1024 }
 impl Default for Post {
     fn default() -> Self {
-        Post { bloom: d_bloom(), bloom_threshold: d_bloom_th(), look: d_look(), bounce: d_bounce(), fog_steps: d_fog_steps(), shadow_res: d_shadow_res(), shadow_layers: d_shadow_layers() }
+        Post { bloom: d_bloom(), bloom_threshold: d_bloom_th(), look: d_look(), bounce: d_bounce(), fog_steps: d_fog_steps(), shadow_res: d_shadow_res(), shadow_layers: d_shadow_layers(), fog_border_dark: false, sky_probes: d_sky_probes() }
     }
 }
 

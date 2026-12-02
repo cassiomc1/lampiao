@@ -544,7 +544,7 @@ impl World {
                 continue;
             }
             let need = if l.kind == 0 { 6 } else { 1 };
-            if smats.len() + need > (sc.post.shadow_layers.min(SHADOW_LAYERS)) as usize {
+            if smats.len() + need > (sc.post.shadow_layers.min(SHADOW_LAYERS - sc.post.sky_probes.min(12))) as usize {
                 continue;
             }
             l.u.col[3] = smats.len() as f32;
@@ -567,7 +567,27 @@ impl World {
                 }
             }
         }
-        let lights: Vec<LightU> = ls.iter().map(|l| l.u).collect();
+        let mut lights: Vec<LightU> = ls.iter().map(|l| l.u).collect();
+        // ---- oclusão do céu: mapas ortográficos vindos de direções do céu (tipo 4, sem luz própria)
+        let np = sc.post.sky_probes.min(12) as usize;
+        if self.env[0] > 0.0 && np > 0 {
+            let focus = eye + fwd * 6.0;
+            let r = 16.0;
+            for k in 0..np {
+                if smats.len() >= SHADOW_LAYERS as usize || lights.len() >= MAX_LIGHTS {
+                    break;
+                }
+                let hi = k * 3 >= np * 2; // ~1/3 das direções mais altas
+                let (el, n_ring, j) = if hi { (68f32, np - np * 2 / 3, k - np * 2 / 3) } else { (32f32, np * 2 / 3, k) };
+                let az = (j as f32 + if hi { 0.5 } else { 0.0 }) / n_ring.max(1) as f32 * std::f32::consts::TAU;
+                let el = el.to_radians();
+                let sky = Vec3::new(el.cos() * az.cos(), el.cos() * az.sin(), el.sin());
+                let d = -sky;
+                let upv = if d.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
+                lights.push(LightU { pos: [0.0, 0.0, 0.0, 4.0], dir: [d.x, d.y, d.z, 0.5], col: [0.0, 0.0, 0.0, smats.len() as f32], spot: [0.0, 0.0, 0.0, self.gpu.shadow_res as f32] });
+                smats.push(Mat4::orthographic_rh(-r, r, -r, r, 0.1, 300.0) * Mat4::look_to_rh(focus - d * 150.0, d, upv));
+            }
+        }
 
         // ---- névoa: caixas visíveis (AABB no mundo), as mais densas primeiro
         let mut fogs: Vec<(f32, FogU)> = Vec::new();
@@ -606,7 +626,7 @@ impl World {
             dawn_col: [dawn[0], dawn[1], dawn[2], sc.post.bloom],
             res: [(w * ss) as f32, (h * ss) as f32, ss as f32, lights.len() as f32],
             misc: [nf as f32, sc.post.fog_steps as f32, sc.post.bloom_threshold, (self.frame_no % 64) as f32],
-            bounce: [b.x, b.y, b.z, 0.0],
+            bounce: [b.x, b.y, b.z, if sc.post.fog_border_dark { 1.0 } else { 0.0 }],
             fogs: fu,
         };
         self.frame_no += 1;

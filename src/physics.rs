@@ -13,7 +13,7 @@ pub struct Sim {
 
 fn shape(sc: &Scene, i: usize) -> Option<(SharedShape, Isometry<f32>)> {
     let o = &sc.objects[i];
-    let b = o.body.as_ref()?;
+    let b = o.rigid.as_ref()?;
     let s = Vec3::from(o.scale).abs();
     let c = b.center.unwrap_or([0.0; 3]);
     let iso = |rot: Option<UnitQuaternion<f32>>| Isometry::from_parts(Translation3::new(c[0] * s.x, c[1] * s.y, c[2] * s.z), rot.unwrap_or_else(UnitQuaternion::identity));
@@ -41,7 +41,7 @@ fn shape(sc: &Scene, i: usize) -> Option<(SharedShape, Isometry<f32>)> {
 }
 
 pub fn simulate(sc: &Scene, frames: &[Frame]) -> Option<Sim> {
-    let ids: Vec<usize> = (0..sc.objects.len()).filter(|&i| sc.objects[i].body.is_some()).collect();
+    let ids: Vec<usize> = (0..sc.objects.len()).filter(|&i| sc.objects[i].rigid.is_some()).collect();
     if ids.is_empty() {
         return None;
     }
@@ -51,13 +51,13 @@ pub fn simulate(sc: &Scene, frames: &[Frame]) -> Option<Sim> {
     let mut active = Vec::new();
     for &i in &ids {
         let o = &sc.objects[i];
-        let b = o.body.as_ref().unwrap();
+        let b = o.rigid.as_ref().unwrap();
         if o.parent.is_some() {
             eprintln!("{{\"ev\":\"warn\",\"msg\":\"física: objeto {} tem pai; use corpos sem pai\"}}", o.name);
             continue;
         }
         let Some((sh, off)) = shape(sc, i) else {
-            eprintln!("{{\"ev\":\"warn\",\"msg\":\"física: objeto {} sem forma (dê body.size ou body.radius)\"}}", o.name);
+            eprintln!("{{\"ev\":\"warn\",\"msg\":\"física: objeto {} sem forma (dê rigid.size ou rigid.radius)\"}}", o.name);
             continue;
         };
         let q = Quat::from_euler(EulerRot::ZYX, o.rot[2], o.rot[1], o.rot[0]);

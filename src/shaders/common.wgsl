@@ -107,23 +107,60 @@ fn shadow_layer(l: Light, p: vec3f) -> i32 {
 fn shadow(l: Light, p: vec3f, n: vec3f) -> f32 {
     let layer = shadow_layer(l, p);
     if (layer < 0) { return 1.0; }
+    let lt = u32(l.pos.w);
     let texel = 1.0 / max(l.spot.w, 1.0);
     let dist = length(p - l.pos.xyz);
     var nb = 0.02 + dist * 0.004;
-    if (u32(l.pos.w) == 2u || u32(l.pos.w) == 4u) { nb = 0.06; }
-    let c = smats[layer] * vec4f(p + n * nb, 1.0);
+    if (lt == 2u || lt == 4u) { nb = 0.06; }
+    let m = smats[layer];
+    let c = m * vec4f(p + n * nb, 1.0);
     if (c.w <= 0.0) { return 1.0; }
     let ndc = c.xyz / c.w;
     if (any(abs(ndc.xy) > vec2f(1.0)) || ndc.z > 1.0 || ndc.z < 0.0) { return 1.0; }
     let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    let r = clamp(l.dir.w * 6.0, 1.0, 3.0) * texel;
-    var s = 0.0;
-    for (var y = -1; y <= 1; y++) {
-        for (var x = -1; x <= 1; x++) {
-            s += textureSampleCompareLevel(shadow_tex, shadow_cmp, uv + vec2f(f32(x), f32(y)) * r, layer, ndc.z - 0.0004);
+    let R = l.dir.w;
+    if (lt == 2u || lt == 4u || R < 0.04) {
+        let r = clamp(R * 6.0, 1.0, 3.0) * texel;
+        var s = 0.0;
+        for (var y = -1; y <= 1; y++) {
+            for (var x = -1; x <= 1; x++) {
+                s += textureSampleCompareLevel(shadow_tex, shadow_cmp, uv + vec2f(f32(x), f32(y)) * r, layer, ndc.z - 0.0004);
+            }
+        }
+        return s / 9.0;
+    }
+    // PCSS: penumbra pelo tamanho da luz (raio R), como as luzes macias do Cycles
+    let tanhf = 1.0 / max(length(vec3f(m[0].x, m[1].x, m[2].x)), 1e-4);
+    let near = 0.03;
+    var far = 150.0;
+    if (lt == 0u) { far = 120.0; }
+    let zr = c.w;
+    let k = R / (2.0 * tanhf);                       // raio da luz em uv a 1 m
+    let rs = clamp(k / max(zr, 0.05), texel, 60.0 * texel);
+    let rot = fract(52.9829189 * fract(dot(uv * 4096.0, vec2f(0.06711056, 0.00583715)))) * 6.2831853;
+    let cr = cos(rot); let sr = sin(rot);
+    var zb = 0.0; var nbk = 0.0;
+    for (var i = 0; i < 12; i++) {
+        let a = f32(i) * 2.39996323; let rr = sqrt((f32(i) + 0.5) / 12.0);
+        let o = vec2f(cos(a), sin(a)) * rr;
+        let q = uv + vec2f(o.x * cr - o.y * sr, o.x * sr + o.y * cr) * rs;
+        let d = textureLoad(shadow_tex, vec2i(clamp(q, vec2f(0.0), vec2f(0.9999)) * l.spot.w), layer, 0);
+        if (d < ndc.z - 0.0004) {
+            zb += near / max(1.0 - d * (far - near) / far, 1e-5);
+            nbk += 1.0;
         }
     }
-    return s / 9.0;
+    if (nbk < 0.5) { return 1.0; }
+    zb /= nbk;
+    let rf = clamp(k * max(zr - zb, 0.0) / max(zb * zr, 1e-4), texel, 60.0 * texel);
+    var s = 0.0;
+    for (var i = 0; i < 20; i++) {
+        let a = f32(i) * 2.39996323 + 1.0; let rr = sqrt((f32(i) + 0.5) / 20.0);
+        let o = vec2f(cos(a), sin(a)) * rr;
+        let q = uv + vec2f(o.x * cr - o.y * sr, o.x * sr + o.y * cr) * rf;
+        s += textureSampleCompareLevel(shadow_tex, shadow_cmp, q, layer, ndc.z - 0.0004);
+    }
+    return s / 20.0;
 }
 // irradiância que a luz `l` entrega no ponto p (sem o termo N·L); devolve direção para a luz em ld
 fn light_irr(l: Light, p: vec3f, ld: ptr<function, vec3f>) -> vec3f {

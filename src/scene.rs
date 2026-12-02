@@ -273,7 +273,7 @@ pub struct Object {
     pub hide: bool,
     /// corpo rígido (física pré-calculada); só objetos sem pai
     #[serde(default)]
-    pub body: Option<Body>,
+    pub rigid: Option<Body>,
     #[serde(flatten)]
     pub kind: Kind,
 }

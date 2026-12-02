@@ -76,7 +76,7 @@ O índice do objeto na lista é o id usado em `frames.jsonl`.
 | `grass` | capim (lâminas) num retângulo: `size` [x,y], `count`, `length`, `radius`, `mat`, `seed` |
 | `rain` | chuva: `drops` = lista de `[x, y, z0, altura, velocidade]`; cada gota cai com o tempo do quadro; `mat` |
 
-Física: qualquer objeto sem pai pode ter `"body": {"type": "active"|"passive", "size": [x,y,z] | "radius": r,
+Física: qualquer objeto sem pai pode ter `"rigid": {"type": "active"|"passive", "size": [x,y,z] | "radius": r,
 "center": [..], "bounce": 0.35, "friction": 0.5, "mass": 1, "vel": [..], "spin": [..]}`. Sem `size`/`radius` usa a
 primitiva da malha (caixa, plano, esfera, cilindro). A simulação (rapier3d) é pré-calculada no carregamento para
 todos os quadros do `frames.jsonl`, então `--only`/`--every` dão o mesmo resultado. Corpos ativos ignoram `loc`/`rot`

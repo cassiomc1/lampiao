@@ -88,6 +88,9 @@ pub struct Post {
     pub outline: f32,
     #[serde(default = "d_outline_px")]
     pub outline_px: f32,
+    /// gravidade da física em múltiplos de 9,81 m/s² (0.5 = metade, 0.165 = Lua)
+    #[serde(default = "d_one")]
+    pub gravity: f32,
     #[serde(default)]
     pub outline_color: [f32; 3],
 }
@@ -103,7 +106,7 @@ fn d_fog_steps() -> u32 { 48 }
 fn d_shadow_res() -> u32 { 1024 }
 impl Default for Post {
     fn default() -> Self {
-        Post { bloom: d_bloom(), bloom_threshold: d_bloom_th(), look: d_look(), bounce: d_bounce(), fog_steps: d_fog_steps(), shadow_res: d_shadow_res(), shadow_layers: d_shadow_layers(), fog_border_dark: false, sky_probes: d_sky_probes(), motion_blur: 0.0, mb_samples: d_mb_samples(), outline: 0.0, outline_px: d_outline_px(), outline_color: [0.0; 3] }
+        Post { bloom: d_bloom(), bloom_threshold: d_bloom_th(), look: d_look(), bounce: d_bounce(), fog_steps: d_fog_steps(), shadow_res: d_shadow_res(), shadow_layers: d_shadow_layers(), fog_border_dark: false, sky_probes: d_sky_probes(), motion_blur: 0.0, mb_samples: d_mb_samples(), outline: 0.0, outline_px: d_outline_px(), gravity: 1.0, outline_color: [0.0; 3] }
     }
 }
 
@@ -268,9 +271,41 @@ pub struct Object {
     pub scale: [f32; 3],
     #[serde(default)]
     pub hide: bool,
+    /// corpo rígido (física pré-calculada); só objetos sem pai
+    #[serde(default)]
+    pub body: Option<Body>,
     #[serde(flatten)]
     pub kind: Kind,
 }
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct Body {
+    /// "active" (cai/quica) ou "passive" (chão, mesa, rampa)
+    #[serde(rename = "type", default = "d_active")]
+    pub kind: String,
+    /// forma: caixa (tamanho total) ou esfera; sem isso usa a primitiva da malha
+    #[serde(default)]
+    pub size: Option<[f32; 3]>,
+    #[serde(default)]
+    pub radius: Option<f32>,
+    /// centro da forma no espaço do objeto (ex.: [0,0,h/2] para modelos apoiados na base)
+    #[serde(default)]
+    pub center: Option<[f32; 3]>,
+    #[serde(default = "d_bounce_b")]
+    pub bounce: f32,
+    #[serde(default = "d_friction")]
+    pub friction: f32,
+    #[serde(default = "d_one_b")]
+    pub mass: f32,
+    #[serde(default)]
+    pub vel: [f32; 3],
+    #[serde(default)]
+    pub spin: [f32; 3],
+}
+fn d_active() -> String { "active".into() }
+fn d_bounce_b() -> f32 { 0.35 }
+fn d_friction() -> f32 { 0.5 }
+fn d_one_b() -> f32 { 1.0 }
 
 // ------------------------------------------------------------------ quadros
 #[derive(Deserialize, Clone, Debug, Default)]

@@ -72,6 +72,7 @@ pub struct World {
     pub gpu: Gpu,
     frame_no: u32,
     skin_jobs: Vec<SkinJob>,
+    sim: Option<crate::physics::Sim>,
     prev_world: Vec<Mat4>,
     prev_cam: crate::scene::Cam,
     prev_sig: u64,
@@ -151,6 +152,12 @@ impl World {
                         bodies[i].push(b.clone());
                     }
                 }
+            }
+        }
+        let sim = crate::physics::simulate(&sc, frames);
+        if let Some(s) = &sim {
+            for &i in &s.active {
+                moves[i] = true;
             }
         }
         // ordem topológica (pais antes dos filhos) e "mexe" herdado dos pais
@@ -402,6 +409,7 @@ impl World {
             gpu,
             frame_no: 0,
             skin_jobs,
+            sim,
             prev_world: Vec::new(),
             prev_cam: crate::scene::Cam { pos: [0.0; 3], target: [0.0; 3], lens: 50.0, clip: [0.02, 400.0], fstop: None, focus: None },
             prev_sig: 0,
@@ -448,6 +456,12 @@ impl World {
     pub fn frame(&mut self, f: &Frame, render: bool) -> Option<(u32, u32, Vec<u8>)> {
         let prev_cam = self.cam.clone();
         self.apply(f);
+        if let Some(p) = self.sim.as_ref().and_then(|s| s.poses.get(&f.f)) {
+            for &(i, l, r) in p {
+                self.st[i].loc = l;
+                self.st[i].rot = r;
+            }
+        }
         let mb = self.sc.post.motion_blur.clamp(0.0, 1.0);
         if mb > 0.0 {
             self.prev_world.clone_from(&self.world);

@@ -2,6 +2,7 @@
 @group(1) @binding(0) var t_color: texture_2d<f32>;
 @group(1) @binding(1) var t_depth: texture_depth_2d;
 @group(1) @binding(2) var t_fog: texture_2d<f32>;
+@group(1) @binding(3) var screen_smp: sampler;
 
 struct FsOut { @builtin(position) p: vec4f, @location(0) uv: vec2f };
 @vertex
@@ -118,6 +119,6 @@ fn fs(i: FsOut) -> @location(0) vec4f {
     } else {
         col = textureLoad(t_color, pc, 0).rgb;
     }
-    let fg = textureSampleLevel(t_fog, lin, i.uv, 0.0);
+    let fg = textureSampleLevel(t_fog, screen_smp, i.uv, 0.0);
     return vec4f(col * fg.a + fg.rgb, 1.0);
 }

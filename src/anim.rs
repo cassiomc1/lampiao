@@ -4,6 +4,7 @@ use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 
 #[derive(Clone)]
 pub struct NodeRest {
+    pub name: String,
     pub t: Vec3,
     pub r: Quat,
     pub s: Vec3,
@@ -15,6 +16,7 @@ pub enum Path {
     T,
     R,
     S,
+    W,
 }
 
 #[derive(Clone)]
@@ -23,6 +25,8 @@ pub struct Chan {
     pub path: Path,
     pub times: Vec<f32>,
     pub vals: Vec<Vec4>,
+    /// pesos de morph por chave (Path::W)
+    pub wvals: Vec<Vec<f32>>,
     pub step: bool,
 }
 
@@ -47,6 +51,19 @@ pub struct RigPrim {
     pub verts: Vec<Vertex>,
     pub joints: Vec<[u16; 4]>,
     pub weights: Vec<[f32; 4]>,
+    /// deslocamentos de posição/normal de cada morph target
+    pub morph_pos: Vec<Vec<[f32; 3]>>,
+    pub morph_nrm: Vec<Vec<[f32; 3]>>,
+    /// pesos padrão da malha e nomes dos alvos (extras.targetNames, como o exportador do Blender grava)
+    pub morph_default: Vec<f32>,
+    pub morph_names: Vec<String>,
+}
+
+/// Pose extra por quadro: ossos (por nome do nó) e pesos de morph (por nome ou índice).
+#[derive(Default, Clone)]
+pub struct Over {
+    pub bones: std::collections::HashMap<String, (Vec3, Vec3, Option<Vec3>)>,
+    pub morph: std::collections::HashMap<String, f32>,
 }
 
 #[derive(Clone)]
@@ -57,6 +74,23 @@ pub struct Rig {
     pub anims: Vec<Anim>,
     pub prims: Vec<RigPrim>,
     pub root: Mat4,
+}
+
+fn sample_w(c: &Chan, t: f32) -> Vec<f32> {
+    let n = c.times.len();
+    if n == 0 || c.wvals.is_empty() {
+        return Vec::new();
+    }
+    if t <= c.times[0] {
+        return c.wvals[0].clone();
+    }
+    if t >= c.times[n - 1] {
+        return c.wvals[n - 1].clone();
+    }
+    let k = c.times.partition_point(|&x| x <= t).max(1) - 1;
+    let (t0, t1) = (c.times[k], c.times[k + 1]);
+    let u = if c.step || t1 <= t0 { 0.0 } else { (t - t0) / (t1 - t0) };
+    c.wvals[k].iter().zip(&c.wvals[k + 1]).map(|(a, b)| a + (b - a) * u).collect()
 }
 
 fn sample(c: &Chan, t: f32) -> Vec4 {
@@ -92,17 +126,39 @@ impl Rig {
     }
 
     /// Matrizes globais de todos os nós (já com Y-up → Z-up) na animação `a` no tempo t (s, em laço).
-    pub fn pose(&self, a: Option<usize>, t: f32, looped: bool) -> Vec<Mat4> {
+    /// Devolve as matrizes globais e os pesos de morph animados por nó.
+    pub fn pose(&self, a: Option<usize>, t: f32, looped: bool, ov: &Over) -> (Vec<Mat4>, Vec<Option<Vec<f32>>>) {
         let mut trs: Vec<(Vec3, Quat, Vec3)> = self.nodes.iter().map(|n| (n.t, n.r, n.s)).collect();
+        let mut wts: Vec<Option<Vec<f32>>> = vec![None; self.nodes.len()];
         if let Some(an) = a.and_then(|i| self.anims.get(i)) {
             let tt = if an.dur > 0.0 { if looped { t.rem_euclid(an.dur) } else { t.clamp(0.0, an.dur) } } else { 0.0 };
             for c in &an.chans {
+                if c.path == Path::W {
+                    wts[c.node] = Some(sample_w(c, tt));
+                    continue;
+                }
                 let v = sample(c, tt);
                 let e = &mut trs[c.node];
                 match c.path {
                     Path::T => e.0 = v.truncate(),
                     Path::R => e.1 = Quat::from_vec4(v).normalize(),
                     Path::S => e.2 = v.truncate(),
+                    Path::W => {}
+                }
+            }
+        }
+        // pose manual (como o Pose Mode do Blender: relativa ao repouso/animação, no espaço do próprio osso)
+        // ponte Blender→glTF: o eixo do osso vira Y no glTF (mesma convenção), então rot/loc valem direto
+        if !ov.bones.is_empty() {
+            for (i, nd) in self.nodes.iter().enumerate() {
+                if let Some((r, l, sc)) = ov.bones.get(&nd.name) {
+                    let e = &mut trs[i];
+                    let dq = Quat::from_euler(glam::EulerRot::XYZ, r.x, r.y, r.z);
+                    e.0 += e.1 * *l;
+                    e.1 = (e.1 * dq).normalize();
+                    if let Some(s3) = sc {
+                        e.2 *= *s3;
+                    }
                 }
             }
         }
@@ -112,13 +168,49 @@ impl Rig {
             let l = Mat4::from_scale_rotation_translation(s, r, t);
             g[i] = match self.nodes[i].parent { Some(p) => g[p] * l, None => self.root * l };
         }
-        g
+        (g, wts)
+    }
+
+    /// Pesos de morph efetivos da primitiva: padrão da malha ← animação ← pose manual.
+    fn morph_w(&self, p: &RigPrim, anim: Option<&Vec<f32>>, ov: &Over) -> Vec<f32> {
+        let mut w = p.morph_default.clone();
+        w.resize(p.morph_pos.len(), 0.0);
+        if let Some(a) = anim {
+            for (k, v) in a.iter().enumerate().take(w.len()) {
+                w[k] = *v;
+            }
+        }
+        for (name, v) in &ov.morph {
+            let k = p.morph_names.iter().position(|n| n == name).or_else(|| name.parse::<usize>().ok());
+            if let Some(k) = k.filter(|&k| k < w.len()) {
+                w[k] = *v;
+            }
+        }
+        w
     }
 
     /// Vértices da primitiva `pi` na pose dada (posição, normal; UV e "generated" ficam os de repouso).
-    pub fn skin(&self, pi: usize, g: &[Mat4]) -> Vec<Vertex> {
+    pub fn skin(&self, pi: usize, g: &[Mat4], wts: &[Option<Vec<f32>>], ov: &Over) -> Vec<Vertex> {
         let p = &self.prims[pi];
         let mut out = p.verts.clone();
+        if !p.morph_pos.is_empty() {
+            let w = self.morph_w(p, wts.get(p.node).and_then(|x| x.as_ref()), ov);
+            for (k, &wk) in w.iter().enumerate() {
+                if wk.abs() < 1e-5 {
+                    continue;
+                }
+                let dp = &p.morph_pos[k];
+                let dn = p.morph_nrm.get(k);
+                for (vi, v) in out.iter_mut().enumerate() {
+                    if let Some(d) = dp.get(vi) {
+                        v.pos = (Vec3::from(v.pos) + Vec3::from(*d) * wk).into();
+                    }
+                    if let Some(d) = dn.and_then(|x| x.get(vi)) {
+                        v.nrm = (Vec3::from(v.nrm) + Vec3::from(*d) * wk).into();
+                    }
+                }
+            }
+        }
         match p.skin.and_then(|s| self.skins.get(s)) {
             Some(sk) => {
                 // glTF: o nó da malha com skin é ignorado; vale só o esqueleto (que já inclui a raiz Y→Z)
@@ -163,14 +255,15 @@ impl Rig {
 }
 
 pub fn load(doc: &gltf::Document, bufs: &[gltf::buffer::Data], root: Mat4) -> Option<Rig> {
-    if doc.animations().count() == 0 && doc.skins().count() == 0 {
+    let has_morph = doc.meshes().any(|m| m.primitives().any(|p| p.morph_targets().count() > 0));
+    if doc.animations().count() == 0 && doc.skins().count() == 0 && !has_morph {
         return None;
     }
     let mut nodes: Vec<NodeRest> = doc
         .nodes()
         .map(|n| {
             let (t, r, s) = n.transform().decomposed();
-            NodeRest { t: t.into(), r: Quat::from_array(r), s: s.into(), parent: None }
+            NodeRest { name: n.name().unwrap_or("").to_string(), t: t.into(), r: Quat::from_array(r), s: s.into(), parent: None }
         })
         .collect();
     for n in doc.nodes() {
@@ -219,13 +312,34 @@ pub fn load(doc: &gltf::Document, bufs: &[gltf::buffer::Data], root: Mat4) -> Op
                     None => continue,
                 };
                 use gltf::animation::util::ReadOutputs as O;
+                let interp = ch.sampler().interpolation();
                 let (path, mut vals): (Path, Vec<Vec4>) = match r.read_outputs() {
                     Some(O::Translations(x)) => (Path::T, x.map(|v| Vec3::from(v).extend(0.0)).collect()),
                     Some(O::Scales(x)) => (Path::S, x.map(|v| Vec3::from(v).extend(0.0)).collect()),
                     Some(O::Rotations(x)) => (Path::R, x.into_f32().map(Vec4::from).collect()),
+                    Some(O::MorphTargetWeights(x)) => {
+                        let flat: Vec<f32> = x.into_f32().collect();
+                        let nk = times.len().max(1);
+                        let mut per = flat.len() / nk;
+                        let cubic = interp == gltf::animation::Interpolation::CubicSpline;
+                        if cubic {
+                            per /= 3;
+                        }
+                        if per == 0 {
+                            continue;
+                        }
+                        let wv: Vec<Vec<f32>> = (0..nk)
+                            .map(|k| {
+                                let b = if cubic { (3 * k + 1) * per } else { k * per };
+                                flat.get(b..b + per).map(|s| s.to_vec()).unwrap_or_else(|| vec![0.0; per])
+                            })
+                            .collect();
+                        dur = dur.max(*times.last().unwrap_or(&0.0));
+                        chans.push(Chan { node: ch.target().node().index(), path: Path::W, times, vals: Vec::new(), wvals: wv, step: interp == gltf::animation::Interpolation::Step });
+                        continue;
+                    }
                     _ => continue,
                 };
-                let interp = ch.sampler().interpolation();
                 if interp == gltf::animation::Interpolation::CubicSpline && vals.len() == times.len() * 3 {
                     vals = vals.chunks(3).map(|c| c[1]).collect();
                 }
@@ -233,7 +347,7 @@ pub fn load(doc: &gltf::Document, bufs: &[gltf::buffer::Data], root: Mat4) -> Op
                     continue;
                 }
                 dur = dur.max(*times.last().unwrap_or(&0.0));
-                chans.push(Chan { node: ch.target().node().index(), path, times, vals, step: interp == gltf::animation::Interpolation::Step });
+                chans.push(Chan { node: ch.target().node().index(), path, times, vals, wvals: Vec::new(), step: interp == gltf::animation::Interpolation::Step });
             }
             Anim { name: a.name().map(String::from).unwrap_or_else(|| format!("{ai}")), chans, dur }
         })

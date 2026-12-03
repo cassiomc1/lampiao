@@ -51,6 +51,9 @@ pub struct World {
     /// cor do "amanhecer" misturada ao HDRI pelo parâmetro `dawn` do quadro
     #[serde(default)]
     pub dawn_color: Option<[f32; 3]>,
+    /// cor de fundo vista só pela câmera (Light Path "Is Camera Ray" do Blender); o HDRI continua iluminando
+    #[serde(default)]
+    pub cam_color: Option<[f32; 3]>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -150,6 +153,9 @@ pub struct Material {
     /// cel/toon: nº de faixas de luz (0 = sombreado normal)
     #[serde(default)]
     pub toon: u32,
+    /// só emissão (como um material só com Emission no Blender): sem luz, sem reflexo
+    #[serde(default)]
+    pub unlit: bool,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -256,6 +262,8 @@ pub enum Prim {
         #[serde(default = "d_segs")]
         segs: u32,
     },
+    /// malha bruta (ponte do Blender): u32 nv, u32 ni, nv×(pos3, nrm3, uv2) f32, ni×u32 — little-endian
+    Raw { path: String },
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -354,6 +362,8 @@ pub struct Env {
     pub exposure: Option<f32>,
     pub dawn: Option<f32>,
     pub env_rot: Option<f32>,
+    /// troca a cor de fundo só-câmera neste quadro
+    pub cam_color: Option<[f32; 3]>,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -367,6 +377,19 @@ pub struct Delta {
     pub body: Option<String>,
     /// tempo da animação do GLB (s), em vez do automático
     pub anim_t: Option<f32>,
+    /// pose de ossos/nós do GLB por nome: rotação (Euler XYZ, rad) e deslocamento somados ao repouso, como o Pose Mode
+    pub bones: Option<std::collections::HashMap<String, BonePose>>,
+    /// pesos de shape keys (morph targets) por nome ou índice
+    pub morph: Option<std::collections::HashMap<String, f32>>,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct BonePose {
+    #[serde(default)]
+    pub rot: [f32; 3],
+    #[serde(default)]
+    pub loc: [f32; 3],
+    pub scale: Option<[f32; 3]>,
 }
 
 fn d_one() -> f32 { 1.0 }

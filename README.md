@@ -5,7 +5,9 @@ sem interface gráfica, entrada em JSON, saída em JPEG + eventos JSON. Substitu
 realista do canal *O Último Fósforo*.
 
 - **Entrada:** `scene.json` (cena) + `frames.jsonl` (um quadro por linha, só o que muda). Formato: [`docs/FORMATO.md`](docs/FORMATO.md) ou `lampiao spec`.
-- **Ponte:** `py/rodar.py` roda os `cenas_real.py` escritos para o Blender **sem alterá-los**, trocando `bpy`/`mathutils`/`real`.
+- **Ponte do fósforo:** `py/rodar.py` roda os `cenas_real.py` escritos para o Blender **sem alterá-los**, trocando `bpy`/`mathutils`/`real`.
+- **Ponte universal:** `py/lampiao_blender.py` roda qualquer script de cena (blender_studio: Rolou o Dado, Roll the What If,
+  Mini Mundi Lab, Nellinha Blox) no Blender headless e exporta o estado de cada quadro em vez de renderizar.
 - **Agentes:** veja [`AGENTS.md`](AGENTS.md).
 
 ```bash
@@ -28,10 +30,10 @@ python3 py/rodar.py ../ricksclips/fosforo-1/porta-3h/cenas_real.py --out /tmp/po
 | texto 3D | letras rasterizadas (TTF) num plano |
 | câmera | profundidade de campo (f/, foco no alvo), borrão de movimento por sub-quadros |
 | estilo | cel/toon por material, contorno de tinta nas silhuetas |
-| personagens | esqueleto/skin glTF e animação de nós (Mixamo, Meshy, Tripo, Roblox R6) |
+| personagens | esqueleto/skin glTF, animação de nós, shape keys (morph targets) e pose de ossos por quadro (rigs montados por código no Blender) |
 | física | corpo rígido pré-calculado (rapier3d): quedas, quiques, rampas, gravidade ajustável |
 | luz | oclusão do céu (interiores escuros), luz esférica com raio (como o Blender) |
-| pós | bloom em cadeia de mips, exposição, AgX (Punchy), superamostragem 2× |
+| pós | bloom em cadeia de mips, exposição, AgX por LUT 3D tirada do OCIO do Blender (base, Punchy, contrastes, Standard), superamostragem 2× |
 | saída | JPEG paralelo, `--skip-existing`, `--only A-B`, capas com resolução própria |
 
 ## Velocidade (medida)
@@ -40,6 +42,9 @@ python3 py/rodar.py ../ricksclips/fosforo-1/porta-3h/cenas_real.py --out /tmp/po
 |---|---|---|
 | carona-estrada, longo 1280×720, névoa + faróis + chuva | **0,15 s/quadro** | ~5 s/quadro |
 | carona-estrada, Short 720×1280 | **0,21 s/quadro** | ~3–5 s/quadro |
+| carona-estrada, longo, com borrão de movimento (5 sub-quadros) | ~1 s/quadro | — |
+| gravidade (Rolou o Dado), Short, via ponte universal | **0,13 s/quadro** | EEVEE |
+| Nellinha Blox (rig por código), Short, via ponte universal | **0,11 s/quadro** | EEVEE |
 
 (medido em 02/12/2026 com oclusão do céu e sombras macias ligadas; borrão de movimento multiplica pelo nº de sub-quadros)
 
@@ -47,21 +52,23 @@ Um vídeo longo de ~4.700 quadros sai em ~12 min no Mac (o Cycles levava ~6 h no
 
 ## O que ainda NÃO faz
 
-- **ponte** para os scripts dos outros canais (`blender_studio.py`: Rolou o Dado, Mini Mundi Lab, Nellinha Blox).
-  O motor já tem o que eles usam (esqueleto, toon, contorno, DOF, física, texto, cartões 2D), mas falta um
-  `py/lampiao_studio.py` que imite aquelas funções, como `py/lampiao_real.py` faz com o `real.py`;
-- rigs montados por código no Blender (o avatar do Nellinha Blox é criado com armature via `bpy.ops`): só GLB com skin;
-- shape keys (morph targets) do glTF;
 - iluminação global de verdade (há só um "bounce" aproximado), cáusticas, subsurface;
+- na ponte universal: modificadores animados (exceto armature/shape keys) saem congelados; texturas procedurais
+  (ruído, madeira do `mat_master_stylized`) viram cor média; texto 3D que muda por quadro;
 - nós de material arbitrários (só os padrões usados no `real.py`), modificadores (bevel é ignorado).
 
 ## Diferenças vs. Cycles nos vídeos do fósforo
 
+- Calibrado contra o Cycles (02/12): ponto, esfera grande, área e sol batem a ±2 níveis de 8 bits; a curva AgX é a do
+  OCIO do Blender. Spot: a borda do cone sai ~10 níveis mais clara que no Cycles.
 - No `real.py` o estado de cada quadro é escrito por Python, sem keyframes, então o borrão de movimento do Cycles
-  não tem efeito; a ponte deixa `motion_blur` desligado para bater.
-- O quarto do porta-3h no Cycles tem paredes e chão pretos por um artefato (as faces da caixa de névoa coincidem com
-  as paredes); a ponte imita (`fog_border_dark`). **A conferir:** o piso do posto (carona) também está na face de
-  baixo de uma caixa de névoa e fica preto com a imitação; ainda não há quadro do Cycles desse plano para comparar.
+  não tinha efeito; aqui ele sai de verdade (obturador 0,4, como o `real.py` pede).
+- O quarto do porta-3h e o piso do posto (carona) no Cycles ficam pretos por um artefato (as faces da caixa de névoa
+  coincidem com as superfícies); a ponte imita (`fog_border_dark`) — conferido com quadro do Cycles nos dois.
+- Mão com o fósforo: a luz da ponta fica dentro da casca da chama; no Cycles a esfera de 1,2 cm "vaza" por ela. Aqui o
+  mapa de sombra ignora o que está dentro do raio da luz e as sombras macias (PCSS) valem para qualquer raio.
+  Ainda fica um pouco mais escura que no Cycles (falta o rebote de GI no polegar).
+- Teto da cobertura do posto e cantos de interiores: mais escuros que no Cycles (sem GI).
 - Interiores fechados (carro, quarto) não têm iluminação global: o lampião fica um pouco mais escuro nos cantos.
 - O Cycles não usa glare: a ponte deixa `bloom` em 0.
 

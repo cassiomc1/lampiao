@@ -32,6 +32,7 @@ fn shape(sc: &Scene, i: usize) -> Option<(SharedShape, Isometry<f32>)> {
             (SharedShape::cuboid(size[0] * s.x / 2.0, size[1] * s.y / 2.0, t), Isometry::translation(0.0, 0.0, -t))
         }
         Prim::Sphere { r, .. } => (SharedShape::ball(r * s.max_element()), iso(None)),
+        Prim::Raw { .. } => return None,
         Prim::Cyl { r, r2, h, .. } => {
             // cilindro do rapier é em Y; o nosso é em Z
             let rr = r.max(r2.unwrap_or(*r)) * s.x.max(s.y);

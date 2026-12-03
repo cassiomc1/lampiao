@@ -114,7 +114,7 @@ fn fs(i: FsOut) -> @location(0) vec4f {
     let d = textureLoad(t_depth, pc, 0);
     var col: vec3f;
     if (d <= 0.0) {
-        col = sky(ray_at(i.uv, d).rd);
+        col = select(sky(ray_at(i.uv, d).rd), fr.cam_bg.rgb, fr.cam_bg.w > 0.5);
     } else {
         col = textureLoad(t_color, pc, 0).rgb;
     }

@@ -314,7 +314,21 @@ pub fn load_glb(path: &str) -> anyhow::Result<Glb> {
                 let joints: Vec<[u16; 4]> = r.read_joints(0).map(|x| x.into_u16().collect()).unwrap_or_default();
                 let weights: Vec<[f32; 4]> = r.read_weights(0).map(|x| x.into_f32().collect()).unwrap_or_default();
                 let skin = if joints.len() == md.v.len() && weights.len() == md.v.len() { n.skin().map(|s| s.index()) } else { None };
-                rp.push(crate::anim::RigPrim { node: n.index(), skin, verts: md.v.clone(), joints, weights });
+                let mut morph_pos = Vec::new();
+                let mut morph_nrm = Vec::new();
+                for (tp, tn, _) in r.read_morph_targets() {
+                    morph_pos.push(tp.map(|x| x.collect()).unwrap_or_default());
+                    morph_nrm.push(tn.map(|x| x.collect()).unwrap_or_default());
+                }
+                let morph_default: Vec<f32> = mesh.weights().map(|w| w.to_vec()).unwrap_or_default();
+                let morph_names: Vec<String> = mesh
+                    .extras()
+                    .as_ref()
+                    .and_then(|e| serde_json::from_str::<serde_json::Value>(e.get()).ok())
+                    .and_then(|v| v.get("targetNames").cloned())
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                rp.push(crate::anim::RigPrim { node: n.index(), skin, verts: md.v.clone(), joints, weights, morph_pos, morph_nrm, morph_default, morph_names });
                 out.push((md.transformed(&m), p.material().index()));
             }
         }
@@ -451,4 +465,29 @@ pub fn render_text(body: &str, size_m: f32, font: Option<&str>, align_x: &str, a
         _ => base_from_center,
     };
     Ok(TextImage { w, h, rgba, size: [wm, hm], offset: [ox, oy] })
+}
+
+/// Malha bruta exportada pela ponte do Blender (ver Prim::Raw).
+pub fn load_raw(path: &str) -> anyhow::Result<MeshData> {
+    let b = std::fs::read(path)?;
+    anyhow::ensure!(b.len() >= 8, "arquivo curto");
+    let u = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+    let f = |o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+    let (nv, ni) = (u(0) as usize, u(4) as usize);
+    anyhow::ensure!(b.len() >= 8 + nv * 32 + ni * 4, "tamanho não bate");
+    let mut md = MeshData::default();
+    for k in 0..nv {
+        let o = 8 + k * 32;
+        md.push(Vec3::new(f(o), f(o + 4), f(o + 8)), Vec3::new(f(o + 12), f(o + 16), f(o + 20)), Vec2::new(f(o + 24), f(o + 28)));
+    }
+    let o = 8 + nv * 32;
+    md.i = (0..ni).map(|k| u(o + k * 4)).collect();
+    // "generated" (caixa 0..1), como as primitivas
+    let (lo, hi) = md.bounds();
+    let d = (hi - lo).max(Vec3::splat(1e-6));
+    for v in &mut md.v {
+        v.gen = ((Vec3::from(v.pos) - lo) / d).into();
+        v.opos = v.pos;
+    }
+    Ok(md)
 }

@@ -73,6 +73,9 @@ fn render(a: &[String]) -> anyhow::Result<()> {
             let job = rx.lock().unwrap().recv();
             let Ok((path, w, h, rgba)) = job else { break };
             let rgb: Vec<u8> = rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+            if let Some(d) = std::path::Path::new(&path).parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
             let tmp = format!("{path}.tmp");
             let ok = std::fs::File::create(&tmp).map_err(anyhow::Error::from).and_then(|f| {
                 let mut bw = std::io::BufWriter::new(f);

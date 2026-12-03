@@ -35,8 +35,8 @@ def main():
         return
     binp = opt('--bin') or os.environ.get('LAMPIAO_BIN') or os.path.join(AQUI, '..', 'target', 'release', 'lampiao')
     cmd = [binp, 'render', os.path.join(out, 'scene.json'), os.path.join(out, 'frames.jsonl'), '--out', frames_dir]
-    if '--qa' not in theirs and '--capa' not in theirs:
-        cmd.append('--skip-existing')
+    print('[lampiao] re-render: regravando os quadros selecionados, sem retomada automática. '
+          '--skip-existing só no binário, após validar que os inputs e o render não mudaram.', flush=True)
     sys.exit(subprocess.call(cmd))
 
 

@@ -120,6 +120,7 @@ struct Targets {
     fog_tex: wgpu::Texture,
     fx_bind: wgpu::BindGroup,
     post_binds: Vec<wgpu::BindGroup>, // 0: pré-filtro (fog_out), 1..: reduções, depois ampliações, último: tonemap
+    tone_no_bloom_bind: wgpu::BindGroup,
 }
 
 pub struct Gpu {
@@ -144,7 +145,8 @@ pub struct Gpu {
     p_up: wgpu::RenderPipeline,
     p_tone: wgpu::RenderPipeline,
     pub s_rep: wgpu::Sampler,
-    s_lin: wgpu::Sampler,
+    s_env: wgpu::Sampler,
+    s_screen: wgpu::Sampler,
     s_cmp: wgpu::Sampler,
     frame_buf: wgpu::Buffer,
     lights_buf: wgpu::Buffer,
@@ -193,6 +195,38 @@ fn buf_entry(b: u32, vis: wgpu::ShaderStages, ty: wgpu::BufferBindingType, dynam
 }
 fn samp_entry(b: u32, ty: wgpu::SamplerBindingType) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry { binding: b, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(ty), count: None }
+}
+
+fn screen_sampler_desc() -> wgpu::SamplerDescriptor<'static> {
+    wgpu::SamplerDescriptor {
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    }
+}
+
+fn env_sampler_desc() -> wgpu::SamplerDescriptor<'static> {
+    wgpu::SamplerDescriptor { address_mode_u: wgpu::AddressMode::Repeat, ..screen_sampler_desc() }
+}
+
+fn post_uniforms(iw: u32, ih: u32, bloom_sizes: &[(u32, u32)], post: (f32, f32, f32, f32)) -> Vec<PostU> {
+    let levels = bloom_sizes.len();
+    let mut posts = Vec::with_capacity(if post.0 == 0.0 { 1 } else { levels * 2 });
+    if post.0 != 0.0 {
+        posts.push(PostU { texel: [1.0 / iw as f32, 1.0 / ih as f32, 0.0, 0.0], prm: [0.0, post.1, post.0, post.2], ..Default::default() });
+        for l in 1..levels {
+            let (sw, sh) = bloom_sizes[l - 1];
+            posts.push(PostU { texel: [1.0 / sw as f32, 1.0 / sh as f32, 0.0, 0.0], prm: [1.0, 0.0, 0.0, 0.0], ..Default::default() });
+        }
+        for l in (1..levels).rev() {
+            let (sw, sh) = bloom_sizes[l];
+            posts.push(PostU { texel: [1.0 / sw as f32, 1.0 / sh as f32, 0.0, 0.0], prm: [2.0, 0.0, 0.0, 0.0], ..Default::default() });
+        }
+    }
+    posts.push(PostU { texel: [0.0; 4], prm: [3.0, post.3, post.0, post.2], ..Default::default() });
+    posts
 }
 
 impl Gpu {
@@ -267,6 +301,7 @@ impl Gpu {
                     count: None,
                 },
                 tex_entry(2, wgpu::ShaderStages::FRAGMENT, true),
+                samp_entry(3, wgpu::SamplerBindingType::Filtering),
             ],
         });
         let bgl_post = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -398,13 +433,8 @@ impl Gpu {
             anisotropy_clamp: 8,
             ..Default::default()
         });
-        let s_lin = dev.create_sampler(&wgpu::SamplerDescriptor {
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
+        let s_env = dev.create_sampler(&env_sampler_desc());
+        let s_screen = dev.create_sampler(&screen_sampler_desc());
         let s_cmp = dev.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -506,7 +536,8 @@ impl Gpu {
             p_up,
             p_tone,
             s_rep,
-            s_lin,
+            s_env,
+            s_screen,
             s_cmp,
             frame_buf,
             lights_buf,
@@ -568,7 +599,7 @@ impl Gpu {
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.s_cmp) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&env.radiance.view) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&env.irradiance.view) },
-                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&self.s_lin) },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&self.s_env) },
                 wgpu::BindGroupEntry { binding: 8, resource: mb.as_entire_binding() },
             ],
         }));
@@ -627,6 +658,7 @@ impl Gpu {
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&hdr) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&depth) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(fogv) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.s_screen) },
                 ],
             })
         };
@@ -637,7 +669,7 @@ impl Gpu {
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&fog_out) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&depth) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.s_lin) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.s_screen) },
                 wgpu::BindGroupEntry { binding: 3, resource: self.fx_buf.as_entire_binding() },
             ],
         });
@@ -648,7 +680,7 @@ impl Gpu {
                 layout: &self.bgl_post,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(src) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.s_lin) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.s_screen) },
                     wgpu::BindGroupEntry {
                         binding: 2,
                         resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.post_buf, offset: 0, size: wgpu::BufferSize::new(256) }),
@@ -667,6 +699,9 @@ impl Gpu {
             post_binds.push(pb(&bloom_views[l], &self.dummy));
         }
         post_binds.push(pb(&fog_out, &bloom_views[0]));
+        // Sem bloom, não ligar mips antigos/não escritos (nem forçar sua inicialização pelo wgpu).
+        // O shader não lê esse binding; fog_out já foi escrito neste quadro.
+        let tone_no_bloom_bind = pb(&fog_out, &fog_out);
         self.targets = Some(Targets {
             w,
             h,
@@ -690,6 +725,7 @@ impl Gpu {
             fog_tex,
             fx_bind,
             post_binds,
+            tone_no_bloom_bind,
         });
     }
 
@@ -743,21 +779,7 @@ impl Gpu {
             q.write_buffer(ib, 0, bytemuck::cast_slice(inst));
         }
         let t = self.targets.as_ref().unwrap();
-        // parâmetros do pós por passe
-        let levels = t.bloom_views.len();
-        let mut posts: Vec<PostU> = Vec::new();
         let (iw, ih) = (w * ss, h * ss);
-        posts.push(PostU { texel: [1.0 / iw as f32, 1.0 / ih as f32, 0.0, 0.0], prm: [0.0, post.1, post.0, post.2], ..Default::default() });
-        for l in 1..levels {
-            let (sw, sh) = t.bloom_sizes[l - 1];
-            posts.push(PostU { texel: [1.0 / sw as f32, 1.0 / sh as f32, 0.0, 0.0], prm: [1.0, 0.0, 0.0, 0.0], ..Default::default() });
-        }
-        for l in (1..levels).rev() {
-            let (sw, sh) = t.bloom_sizes[l];
-            posts.push(PostU { texel: [1.0 / sw as f32, 1.0 / sh as f32, 0.0, 0.0], prm: [2.0, 0.0, 0.0, 0.0], ..Default::default() });
-        }
-        posts.push(PostU { texel: [0.0; 4], prm: [3.0, post.3, post.0, post.2], ..Default::default() });
-        q.write_buffer(&self.post_buf, 0, bytemuck::cast_slice(&posts));
         let mut fxw = *fxu;
         fxw.prm[0] = 1.0 / sub.1.max(1) as f32;
         fxw.res = [iw as f32, ih as f32, 1.0 / iw as f32, 1.0 / ih as f32];
@@ -884,8 +906,10 @@ impl Gpu {
             full_pass(&mut enc, &t.fx_view, &self.p_fx, &t.fx_bind, true);
             enc.copy_texture_to_texture(t.fx_tex.as_image_copy(), t.fog_tex.as_image_copy(), ext);
         }
-        // 4) bloom
-        let mut k = 0usize;
+        // 4) bloom: só preparar/enviar os parâmetros do pós no último sub-quadro.
+        let posts = post_uniforms(iw, ih, &t.bloom_sizes, post);
+        let bloom_passes = posts.len() - 1;
+        q.write_buffer(&self.post_buf, 0, bytemuck::cast_slice(&posts));
         let pass = |enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, pipe: &wgpu::RenderPipeline, bind: &wgpu::BindGroup, off: u32, clear: bool| {
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("post"),
@@ -902,18 +926,23 @@ impl Gpu {
             rp.set_bind_group(0, bind, &[off]);
             rp.draw(0..3, 0..1);
         };
-        pass(&mut enc, &t.bloom_views[0], &self.p_down, &t.post_binds[0], 0, true);
-        k += 1;
-        for l in 1..levels {
-            pass(&mut enc, &t.bloom_views[l], &self.p_down, &t.post_binds[k], (k * 256) as u32, true);
+        if bloom_passes != 0 {
+            let levels = t.bloom_views.len();
+            let mut k = 0usize;
+            pass(&mut enc, &t.bloom_views[0], &self.p_down, &t.post_binds[0], 0, true);
             k += 1;
+            for l in 1..levels {
+                pass(&mut enc, &t.bloom_views[l], &self.p_down, &t.post_binds[k], (k * 256) as u32, true);
+                k += 1;
+            }
+            for l in (1..levels).rev() {
+                pass(&mut enc, &t.bloom_views[l - 1], &self.p_up, &t.post_binds[k], (k * 256) as u32, false);
+                k += 1;
+            }
         }
-        for l in (1..levels).rev() {
-            pass(&mut enc, &t.bloom_views[l - 1], &self.p_up, &t.post_binds[k], (k * 256) as u32, false);
-            k += 1;
-        }
-        // 5) tonemap
-        pass(&mut enc, &t.out_view, &self.p_tone, &t.post_binds[k], (k * 256) as u32, true);
+        // 5) tonemap: offset zero e nenhum binding de bloom quando desativado.
+        let tone_bind = if bloom_passes == 0 { &t.tone_no_bloom_bind } else { t.post_binds.last().unwrap() };
+        pass(&mut enc, &t.out_view, &self.p_tone, tone_bind, (bloom_passes * 256) as u32, true);
         enc.copy_texture_to_buffer(
             wgpu::ImageCopyTexture { texture: &t.out, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             wgpu::ImageCopyBuffer { buffer: &t.readback, layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(t.padded), rows_per_image: Some(h) } },
@@ -933,5 +962,114 @@ impl Gpu {
         t.readback.unmap();
         let _ = &self.shadow_tex;
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wgpu::naga;
+
+    const SIZES: [(u32, u32); 6] = [(960, 540), (480, 270), (240, 135), (120, 67), (60, 33), (30, 16)];
+
+    #[test]
+    fn zero_bloom_only_uploads_tonemap_even_after_enabled_frame() {
+        assert_eq!(std::mem::size_of::<PostU>(), 256);
+        for strength in [0.0, 0.06, 0.0, -0.0, 0.06, 0.0] {
+            let posts = post_uniforms(3840, 2160, &SIZES, (strength, 1.0, 2.0, 5.0));
+            let bloom_passes = posts.len() - 1;
+            assert_eq!(bloom_passes, if strength == 0.0 { 0 } else { 11 });
+            assert_eq!(posts[bloom_passes].prm, [3.0, 5.0, strength, 2.0]);
+            assert_eq!(posts[bloom_passes].texel, [0.0; 4]);
+        }
+    }
+
+    #[test]
+    fn enabled_bloom_preserves_pass_order_texels_and_exposure() {
+        for levels in 1..=SIZES.len() {
+            let posts = post_uniforms(3840, 2160, &SIZES[..levels], (0.06, 1.25, 2.0, 5.0));
+            assert_eq!(posts.len(), 2 * levels);
+            assert_eq!(posts[0].texel, [1.0 / 3840.0, 1.0 / 2160.0, 0.0, 0.0]);
+            assert_eq!(posts[0].prm, [0.0, 1.25, 0.06, 2.0]);
+            for l in 1..levels {
+                let (w, h) = SIZES[l - 1];
+                assert_eq!(posts[l].texel, [1.0 / w as f32, 1.0 / h as f32, 0.0, 0.0]);
+                assert_eq!(posts[l].prm, [1.0, 0.0, 0.0, 0.0]);
+                let (w, h) = SIZES[l];
+                let up = &posts[2 * levels - 1 - l];
+                assert_eq!(up.texel, [1.0 / w as f32, 1.0 / h as f32, 0.0, 0.0]);
+                assert_eq!(up.prm, [2.0, 0.0, 0.0, 0.0]);
+            }
+            assert_eq!(posts.last().unwrap().prm, [3.0, 5.0, 0.06, 2.0]);
+        }
+    }
+
+    #[test]
+    fn screen_clamps_while_equirectangular_environment_wraps_only_u() {
+        let screen = screen_sampler_desc();
+        let env = env_sampler_desc();
+        assert_eq!(screen.address_mode_u, wgpu::AddressMode::ClampToEdge);
+        assert_eq!(env.address_mode_u, wgpu::AddressMode::Repeat);
+        for sampler in [screen, env] {
+            assert_eq!(sampler.address_mode_v, wgpu::AddressMode::ClampToEdge);
+            assert_eq!(sampler.address_mode_w, wgpu::AddressMode::ClampToEdge);
+            assert_eq!(sampler.mag_filter, wgpu::FilterMode::Linear);
+            assert_eq!(sampler.min_filter, wgpu::FilterMode::Linear);
+        }
+    }
+
+    fn validate_shader(source: &str) -> naga::Module {
+        let module = naga::front::wgsl::parse_str(source).expect("WGSL parse");
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+            .validate(&module).expect("WGSL validation");
+        module
+    }
+
+    #[test]
+    fn tonemap_samples_bloom_only_inside_nonzero_strength_branch() {
+        use naga::{BinaryOperator, Expression as E, Literal, Statement as S};
+        let module = validate_shader(include_str!("shaders/post.wgsl"));
+        let tone = &module.entry_points.iter().find(|e| e.name == "fs_tone").unwrap().function;
+        let global = |name: &str| module.global_variables.iter().find(|(_, v)| v.name.as_deref() == Some(name)).unwrap().0;
+        let samples: Vec<_> = tone.expressions.iter().filter_map(|(handle, expr)| match expr {
+            E::ImageSample { image, .. } if matches!(tone.expressions[*image], E::GlobalVariable(g) if g == global("bloom")) => Some(handle),
+            _ => None,
+        }).collect();
+        assert_eq!(samples.len(), 1);
+        let emits_sample = |block: &naga::Block| block.iter().any(|s| matches!(s, S::Emit(r) if r.clone().any(|h| h == samples[0])));
+        assert!(!emits_sample(&tone.body), "bloom must not be sampled unconditionally");
+        let (condition, reject) = tone.body.iter().find_map(|s| match s {
+            S::If { condition, accept, reject } if emits_sample(accept) => Some((*condition, reject)),
+            _ => None,
+        }).expect("bloom sample guarded by if");
+        assert!(reject.is_empty());
+        let E::Binary { op: BinaryOperator::NotEqual, left, right } = tone.expressions[condition] else { panic!("nonzero guard") };
+        assert!(matches!(tone.expressions[right], E::Literal(Literal::F32(0.0))));
+        let E::Load { pointer } = tone.expressions[left] else { panic!("uniform strength") };
+        let E::AccessIndex { base, index: 2 } = tone.expressions[pointer] else { panic!("prm.z") };
+        let E::AccessIndex { base, index: 1 } = tone.expressions[base] else { panic!("pp.prm") };
+        assert!(matches!(tone.expressions[base], E::GlobalVariable(g) if g == global("pp")));
+    }
+
+    #[test]
+    fn fog_and_environment_use_separate_sampler_bindings() {
+        let module = validate_shader(&format!("{}\n{}", include_str!("shaders/common.wgsl"), include_str!("shaders/fog.wgsl")));
+        let mut checked = 0;
+        for function in module.functions.iter().map(|(_, f)| f).chain(module.entry_points.iter().map(|e| &e.function)) {
+            for (_, expr) in function.expressions.iter() {
+                if let naga::Expression::ImageSample { image, sampler, .. } = expr {
+                    let naga::Expression::GlobalVariable(image) = function.expressions[*image] else { continue };
+                    let expected = match module.global_variables[image].name.as_deref() {
+                        Some("t_fog") => naga::ResourceBinding { group: 1, binding: 3 },
+                        Some("env_tex" | "irr_tex") => naga::ResourceBinding { group: 0, binding: 7 },
+                        _ => continue,
+                    };
+                    let naga::Expression::GlobalVariable(sampler) = function.expressions[*sampler] else { panic!("sampler binding") };
+                    assert_eq!(module.global_variables[sampler].binding, Some(expected));
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, 3);
     }
 }

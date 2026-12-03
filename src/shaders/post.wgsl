@@ -88,7 +88,9 @@ fn agx(c: vec3f, punchy: bool) -> vec3f {
 @fragment
 fn fs_tone(i: FsOut) -> @location(0) vec4f {
     var c = textureSampleLevel(src, smp, i.uv, 0.).rgb * pp.prm.w;
-    c += textureSampleLevel(bloom, smp, i.uv, 0.).rgb * pp.prm.z;
+    if (pp.prm.z != 0.0) {
+        c += textureSampleLevel(bloom, smp, i.uv, 0.).rgb * pp.prm.z;
+    }
     // LUT 3D exata do Blender (shaper log2 em [-12.47393, 6.5]); a fórmula agx() fica como referência
     let n = f32(textureDimensions(lut).x);
     let u = clamp((log2(max(c, vec3f(1e-10))) + 12.47393) / (6.5 + 12.47393), vec3f(0.0), vec3f(1.0));

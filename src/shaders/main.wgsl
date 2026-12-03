@@ -59,8 +59,16 @@ struct Tri { w: vec3f, uvx: vec2f, uvy: vec2f, uvz: vec2f };
 fn tri(p: vec3f, n: vec3f) -> Tri {
     var w = pow(abs(n), vec3f(4.0));
     w = w / max(w.x + w.y + w.z, 1e-4);
-    return Tri(w, p.yz, p.xz, p.xy);
+    let sg = bsign(n);
+    return Tri(w, bx(p, sg), by(p, sg), bz(p, sg));
 }
+// projeção BOX do Blender: X→(y,z), Y→(x,z), Z→(y,x), espelhada pelo lado da normal; v da imagem para cima
+fn bsign(n: vec3f) -> vec3f {
+    return vec3f(select(1.0, -1.0, n.x < 0.0), select(1.0, -1.0, n.y > 0.0), select(1.0, -1.0, n.z > 0.0));
+}
+fn bx(p: vec3f, s: vec3f) -> vec2f { return vec2f(s.x * p.y, -p.z); }
+fn by(p: vec3f, s: vec3f) -> vec2f { return vec2f(s.y * p.x, -p.z); }
+fn bz(p: vec3f, s: vec3f) -> vec2f { return vec2f(s.z * p.y, -p.x); }
 
 struct FOut { @location(0) c: vec4f };
 
@@ -89,12 +97,16 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
     var has_h = false;
     let box = m.p1.z > 0.5;
     let tw = tri(op, normalize(i.onrm));
+    let bs = bsign(normalize(i.onrm));
+    let gxx = bx(dopx, bs); let gxy = bx(dopy, bs);
+    let gyx = by(dopx, bs); let gyy = by(dopy, bs);
+    let gzx = bz(dopx, bs); let gzy = bz(dopy, bs);
     if (m.tint.w > 0.5) {
         var t: vec4f;
         if (box) {
-            t = textureSampleGrad(t_albedo, s_rep, tw.uvx, dopx.yz, dopy.yz) * tw.w.x
-              + textureSampleGrad(t_albedo, s_rep, tw.uvy, dopx.xz, dopy.xz) * tw.w.y
-              + textureSampleGrad(t_albedo, s_rep, tw.uvz, dopx.xy, dopy.xy) * tw.w.z;
+            t = textureSampleGrad(t_albedo, s_rep, tw.uvx, gxx, gxy) * tw.w.x
+              + textureSampleGrad(t_albedo, s_rep, tw.uvy, gyx, gyy) * tw.w.y
+              + textureSampleGrad(t_albedo, s_rep, tw.uvz, gzx, gzy) * tw.w.z;
         } else {
             t = textureSampleGrad(t_albedo, s_rep, uv, duvx, duvy);
         }
@@ -116,9 +128,9 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
             if (all(nn == nn)) { n = nn; }
         } else {
             if (box) {
-                height = textureSampleGrad(t_bump, s_rep, tw.uvx, dopx.yz, dopy.yz).r * tw.w.x
-                       + textureSampleGrad(t_bump, s_rep, tw.uvy, dopx.xz, dopy.xz).r * tw.w.y
-                       + textureSampleGrad(t_bump, s_rep, tw.uvz, dopx.xy, dopy.xy).r * tw.w.z;
+                height = textureSampleGrad(t_bump, s_rep, tw.uvx, gxx, gxy).r * tw.w.x
+                       + textureSampleGrad(t_bump, s_rep, tw.uvy, gyx, gyy).r * tw.w.y
+                       + textureSampleGrad(t_bump, s_rep, tw.uvz, gzx, gzy).r * tw.w.z;
             } else {
                 height = textureSampleGrad(t_bump, s_rep, uv, duvx, duvy).r;
             }
@@ -170,6 +182,11 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
     }
 
     let transm = m.p0.z;
+    if (m.g.z > 0.5) {   // só emissão
+        var ou: FOut;
+        ou.c = vec4f(emission, alpha);
+        return ou;
+    }
     let f0 = mix(vec3f(0.04), albedo, metal);
     let dif = albedo * (1.0 - metal) * (1.0 - transm);
     var col = vec3f(0.0);
@@ -182,8 +199,10 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
         let e = light_irr(l, i.wpos, &ld);
         var ndl = dot(n, ld);
         let lt = u32(l.pos.w);
-        if ((lt == 0u || lt == 1u) && l.dir.w > 0.0) {   // luz esférica (raio do Blender): ilumina além do horizonte
-            let sa = min(l.dir.w / max(length(l.pos.xyz - i.wpos), 1e-4), 1.0);
+        if ((lt <= 1u || lt == 3u) && l.dir.w > 0.0) {   // luz esférica / área (tamanho do Blender): ilumina além do horizonte
+            var rl = l.dir.w;
+            if (lt == 3u) { rl = rl * 0.5642; }   // área: disco de mesma área (lado/√π)
+            let sa = min(rl / max(length(l.pos.xyz - i.wpos), 1e-4), 1.0);
             if (ndl < sa) { ndl = max(ndl + sa, 0.0) * max(ndl + sa, 0.0) / (4.0 * sa); }
         }
         if (ndl <= 0.0 || dot(e, e) < 1e-10) { continue; }

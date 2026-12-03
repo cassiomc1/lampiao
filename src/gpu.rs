@@ -60,6 +60,7 @@ pub struct FrameU {
     pub res: [f32; 4],
     pub misc: [f32; 4],
     pub bounce: [f32; 4],
+    pub cam_bg: [f32; 4],
     pub fogs: [FogU; MAX_FOGS],
 }
 
@@ -163,6 +164,7 @@ pub struct Gpu {
     inst_cap: usize,
     targets: Option<Targets>,
     dummy: wgpu::TextureView,
+    agx_lut: wgpu::TextureView,
 }
 
 fn vlayout() -> [wgpu::VertexBufferLayout<'static>; 2] {
@@ -274,6 +276,12 @@ impl Gpu {
                 samp_entry(1, wgpu::SamplerBindingType::Filtering),
                 buf_entry(2, wgpu::ShaderStages::FRAGMENT, B::Uniform, true),
                 tex_entry(3, wgpu::ShaderStages::FRAGMENT, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false },
+                    count: None,
+                },
             ],
         });
         let bgl_fx = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -451,7 +459,31 @@ impl Gpu {
                 view_formats: &[],
             })
             .create_view(&Default::default());
+        // LUT 3D do AgX tirada do OCIO do Blender (tools/gerar_lut_agx.py): z 0..N-1 base, N..2N-1 Punchy
+        let agx_lut = {
+            const N: u32 = 33;
+            const K: u32 = 7; // looks (ordem em world.rs::look_index)
+            let raw: &[u8] = include_bytes!("../assets/agx_lut.bin");
+            let t = dev.create_texture(&wgpu::TextureDescriptor {
+                label: Some("agx_lut"),
+                size: wgpu::Extent3d { width: N, height: N, depth_or_array_layers: K * N },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            q.write_texture(
+                wgpu::ImageCopyTexture { texture: &t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                raw,
+                wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(N * 8), rows_per_image: Some(N) },
+                wgpu::Extent3d { width: N, height: N, depth_or_array_layers: K * N },
+            );
+            t.create_view(&Default::default())
+        };
         Ok(Gpu {
+            agx_lut,
             dummy,
             dev,
             q,
@@ -622,6 +654,7 @@ impl Gpu {
                         resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.post_buf, offset: 0, size: wgpu::BufferSize::new(256) }),
                     },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(bl) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&self.agx_lut) },
                 ],
             })
         };
@@ -674,7 +707,7 @@ impl Gpu {
         gmats: &[GpuMat],
         inst: &[Instance],
         draws: &[Draw],
-        post: (f32, f32, f32, bool), // bloom, limiar, exposição (fator), punchy
+        post: (f32, f32, f32, f32), // bloom, limiar, exposição (fator), índice do look na LUT
         fxu: &FxU,
         sub: (u32, u32), // sub-quadro (índice, total) do borrão de movimento
     ) -> Vec<u8> {
@@ -723,7 +756,7 @@ impl Gpu {
             let (sw, sh) = t.bloom_sizes[l];
             posts.push(PostU { texel: [1.0 / sw as f32, 1.0 / sh as f32, 0.0, 0.0], prm: [2.0, 0.0, 0.0, 0.0], ..Default::default() });
         }
-        posts.push(PostU { texel: [0.0; 4], prm: [3.0, if post.3 { 1.0 } else { 0.0 }, post.0, post.2], ..Default::default() });
+        posts.push(PostU { texel: [0.0; 4], prm: [3.0, post.3, post.0, post.2], ..Default::default() });
         q.write_buffer(&self.post_buf, 0, bytemuck::cast_slice(&posts));
         let mut fxw = *fxu;
         fxw.prm[0] = 1.0 / sub.1.max(1) as f32;

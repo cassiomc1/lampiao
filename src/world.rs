@@ -17,6 +17,7 @@ struct ObjState {
     emit_k: f32,
     body: String,
     anim_t: Option<f32>,
+    pose: crate::anim::Over,
 }
 
 struct SkinJob {
@@ -69,6 +70,7 @@ pub struct World {
     flame_obj: Vec<bool>,
     cam: crate::scene::Cam,
     env: [f32; 4],
+    cam_bg: [f32; 4],
     pub gpu: Gpu,
     frame_no: u32,
     skin_jobs: Vec<SkinJob>,
@@ -103,7 +105,7 @@ fn mat_u(m: &Material, has_albedo: bool, has_bump: bool, has_emit_tex: bool) -> 
         plaster: rgb(m.plaster.unwrap_or([0.5; 3])),
         f: [if has_bump { 1.0 } else { 0.0 }, 0.0, if has_emit_tex { 1.0 } else { 0.0 }, 0.0],
         flame: [0.0; 4],
-        g: [if m.alpha_test { 1.0 } else { 0.0 }, m.toon as f32, 0.0, 0.0],
+        g: [if m.alpha_test { 1.0 } else { 0.0 }, m.toon as f32, if m.unlit { 1.0 } else { 0.0 }, 0.0],
     }
 }
 
@@ -127,11 +129,12 @@ impl World {
                     Kind::Text { body, .. } => (0.0, 0.0, body.clone()),
                     _ => (0.0, -1.0, String::new()),
                 };
-                ObjState { loc: o.loc.into(), rot: o.rot.into(), scale: o.scale.into(), hide: o.hide, energy, emit_k, body, anim_t: None }
+                ObjState { loc: o.loc.into(), rot: o.rot.into(), scale: o.scale.into(), hide: o.hide, energy, emit_k, body, anim_t: None, pose: Default::default() }
             })
             .collect();
         let mut moves = vec![false; n];
         let mut other = vec![false; n];
+        let mut posed = vec![false; n];   // GLB com pose de ossos/morph em algum quadro: skinning por quadro
         let mut vis_key: Vec<String> = sc.objects.iter().map(|o| if o.hide { "h".into() } else { "v".into() }).collect();
         let mut bodies: Vec<Vec<String>> = st.iter().map(|s| vec![s.body.clone()]).collect();
         for (fi, f) in frames.iter().enumerate() {
@@ -143,6 +146,9 @@ impl World {
                 }
                 if d.energy.is_some() || d.emit_k.is_some() || d.body.is_some() {
                     other[i] = true;
+                }
+                if d.bones.is_some() || d.morph.is_some() {
+                    posed[i] = true;
                 }
                 if let Some(h) = d.hide {
                     vis_key[i].push_str(&format!("|{fi}{}", if h { 'h' } else { 'v' }));
@@ -234,7 +240,7 @@ impl World {
         let mut skinned_parts: Vec<Src> = Vec::new();
         for i in 0..n {
             let o = &sc.objects[i];
-            let rigged = matches!(&o.kind, Kind::Glb { anim: Some(_), .. });
+            let rigged = matches!(&o.kind, Kind::Glb { anim: Some(_), .. }) || posed[i];
             let is_static = !moves[i] && !other[i] && !rigged;
             // (malha local, material, chave da malha para reaproveitar)
             let mut parts: Vec<(Rc<MeshData>, usize, String)> = Vec::new();
@@ -249,6 +255,10 @@ impl World {
                                 Prim::Plane { size } => geom::make_plane(*size),
                                 Prim::Cyl { r, r2, h, v } => geom::make_cyl(*r, r2.unwrap_or(*r), *h, *v),
                                 Prim::Sphere { r, segs } => geom::make_sphere(*r, *segs),
+                                Prim::Raw { path } => geom::load_raw(&resolve(path)).unwrap_or_else(|e| {
+                                    eprintln!("{{\"ev\":\"warn\",\"msg\":\"malha {path}: {e}\"}}");
+                                    MeshData::default()
+                                }),
                             })
                         })
                         .clone();
@@ -309,7 +319,10 @@ impl World {
                     }
                     let ids = &glb_mats[&key];
                     let ai = match (&o.kind, &g.rig) {
-                        (Kind::Glb { anim: Some(a), .. }, Some(r)) => r.find(a).map(Some),
+                        (Kind::Glb { anim: Some(a), .. }, Some(r)) => r.find(a).map(Some).or(if posed[i] { Some(None) } else { None }),
+                        (_, Some(_)) if posed[i] => Some(None),
+                        // shape keys com peso padrão ≠ 0: precisa do caminho com morph mesmo sem pose
+                        (_, Some(r)) if r.prims.iter().any(|p| !p.morph_pos.is_empty() && p.morph_default.iter().any(|w| *w != 0.0)) => Some(None),
                         _ => None,
                     };
                     for (pi, (md, mi)) in g.prims.iter().enumerate() {
@@ -395,6 +408,7 @@ impl World {
         Ok(World {
             cam: crate::scene::Cam { pos: [0.0, -5.0, 1.6], target: [0.0; 3], lens: 50.0, clip: [0.02, 400.0], fstop: None, focus: None },
             env: [1.0, 0.0, 0.0, 0.0],
+            cam_bg: match sc.world.cam_color { Some(c) => [c[0], c[1], c[2], 1.0], None => [0.0; 4] },
             sc,
             st,
             world,
@@ -426,12 +440,23 @@ impl World {
             if let Some(v) = e.dawn { self.env[1] = v; }
             if let Some(v) = e.env_rot { self.env[2] = v; }
             if let Some(v) = e.exposure { self.env[3] = v; }
+            if let Some(c) = e.cam_color { self.cam_bg = [c[0], c[1], c[2], 1.0]; }
         }
         for (k, d) in &f.set {
             let i: usize = k.parse().unwrap_or(usize::MAX);
             if let Some(s) = self.st.get_mut(i) {
-                let Delta { loc, rot, scale, hide, energy, emit_k, body, anim_t } = d;
+                let Delta { loc, rot, scale, hide, energy, emit_k, body, anim_t, bones, morph } = d;
                 if let Some(v) = anim_t { s.anim_t = Some(*v); }
+                if let Some(b) = bones {
+                    for (k, p) in b {
+                        s.pose.bones.insert(k.clone(), (Vec3::from(p.rot), Vec3::from(p.loc), p.scale.map(Vec3::from)));
+                    }
+                }
+                if let Some(m) = morph {
+                    for (k, v) in m {
+                        s.pose.morph.insert(k.clone(), *v);
+                    }
+                }
                 if let Some(v) = loc { s.loc = (*v).into(); }
                 if let Some(v) = rot { s.rot = (*v).into(); }
                 if let Some(v) = scale { s.scale = (*v).into(); }
@@ -498,8 +523,8 @@ impl World {
             }
             if let Some(r) = &j.glb.rig {
                 let at = s.anim_t.unwrap_or(tq * j.speed + j.offset);
-                let g = r.pose(j.anim, at, j.looped);
-                let v = r.skin(j.prim, &g);
+                let (g, w) = r.pose(j.anim, at, j.looped, &s.pose);
+                let v = r.skin(j.prim, &g, &w, &s.pose);
                 self.gpu.write_verts(j.first, &v);
             }
         }
@@ -624,7 +649,7 @@ impl World {
                 let (kind, inten) = match ltype.as_str() {
                     "SUN" => (2u32, c * s.energy),
                     "SPOT" => (1, c * s.energy / (4.0 * std::f32::consts::PI)),
-                    "AREA" => (3, c * s.energy / (4.0 * std::f32::consts::PI)),
+                    "AREA" => (3, c * s.energy / std::f32::consts::PI), // emissor lambertiano: I = P/π
                     _ => (0, c * s.energy / (4.0 * std::f32::consts::PI)),
                 };
                 let lum = inten.dot(Vec3::new(0.2126, 0.7152, 0.0722));
@@ -633,7 +658,7 @@ impl World {
                 let cos_half = (spot * 0.5).cos();
                 if kind != 2 && d2 < 900.0 {
                     // luz indireta falsa: proporcional à potência que sai de fato (spot = só a fração do cone)
-                    let frac = if kind == 1 { (1.0 - cos_half) * 0.5 } else if kind == 3 { 0.5 } else { 1.0 };
+                    let frac = if kind == 1 { (1.0 - cos_half) * 0.5 } else if kind == 3 { 0.125 } else { 1.0 };
                     bounce += inten * frac / (d2 + 4.0);
                 }
                 ls.push(L {
@@ -667,14 +692,14 @@ impl World {
             let upv = |d: Vec3| if d.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
             match l.kind {
                 0 => {
-                    let p = Mat4::perspective_rh(95f32.to_radians(), 1.0, 0.03, 120.0);
+                    let p = Mat4::perspective_rh(95f32.to_radians(), 1.0, shadow_near(l.u.dir[3]), 120.0);
                     for (d, u) in [(Vec3::X, -Vec3::Z), (-Vec3::X, -Vec3::Z), (Vec3::Y, -Vec3::Z), (-Vec3::Y, -Vec3::Z), (Vec3::Z, Vec3::Y), (-Vec3::Z, Vec3::Y)] {
                         smats.push(p * Mat4::look_to_rh(l.pos, d, u));
                     }
                 }
                 1 | 3 => {
                     let fov = if l.kind == 1 { (l.spot + 0.15).min(2.7) } else { 2.7 };
-                    smats.push(Mat4::perspective_rh(fov, 1.0, 0.03, 150.0) * Mat4::look_to_rh(l.pos, l.dir, upv(l.dir)));
+                    smats.push(Mat4::perspective_rh(fov, 1.0, shadow_near(l.u.dir[3]), 150.0) * Mat4::look_to_rh(l.pos, l.dir, upv(l.dir)));
                 }
                 _ => {
                     let focus = eye + fwd * 18.0;
@@ -743,11 +768,12 @@ impl World {
             res: [(w * ss) as f32, (h * ss) as f32, ss as f32, lights.len() as f32],
             misc: [nf as f32, sc.post.fog_steps as f32, sc.post.bloom_threshold, (self.frame_no % 64) as f32],
             bounce: [b.x, b.y, b.z, if sc.post.fog_border_dark { 1.0 } else { 0.0 }],
+            cam_bg: self.cam_bg,
             fogs: fu,
         };
         self.frame_no += 1;
         let expo = 2f32.powf(self.env[3]);
-        let punchy = sc.post.look != "agx";
+        let punchy = look_index(&sc.post.look);
         let lens = cam.lens;
         let near = cam.clip[0].max(0.005);
         let mut fxu = crate::gpu::FxU::default();
@@ -766,5 +792,24 @@ impl World {
             return None;
         }
         Some((w, h, img))
+    }
+}
+
+/// near do mapa de sombra = raio da luz (mín. 4 mm, máx. 5 cm): o que fica dentro da esfera da luz não faz sombra,
+/// como no Cycles, onde a esfera de raio R "vaza" por cascas finas (a chama em volta da luz da ponta do fósforo).
+pub fn shadow_near(r: f32) -> f32 {
+    r.clamp(0.004, 0.05)
+}
+
+/// Índice do look na LUT do AgX (tools/gerar_lut_agx.py: LOOKS).
+pub fn look_index(l: &str) -> f32 {
+    match l {
+        "agx" | "agx_base" => 0.0,
+        "agx_medium_high_contrast" => 2.0,
+        "agx_high_contrast" => 3.0,
+        "agx_medium_low_contrast" => 4.0,
+        "agx_low_contrast" => 5.0,
+        "standard" => 6.0,
+        _ => 1.0, // agx_punchy (padrão)
     }
 }

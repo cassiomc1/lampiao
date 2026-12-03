@@ -324,7 +324,11 @@ def _export_scene(path, rx, ry, ss):
     sc = dict(version=1, width=rx, height=ry, ss=ss, fps=FPS, quality=93,
               world=dict(hdr=os.path.abspath(G['hdr']), color=[0.02, 0.03, 0.05], dawn_color=[0.55, 0.62, 0.72]),
               materials=mats, objects=objs,
-              post=dict(bloom=float(os.environ.get('LAMPIAO_BLOOM', 0.0)), bounce=float(os.environ.get('LAMPIAO_BOUNCE', 0.02)), fog_border_dark=os.environ.get('LAMPIAO_FOG_BORDA', '1') == '1'))
+              post=dict(bloom=float(os.environ.get('LAMPIAO_BLOOM', 0.0)), bounce=float(os.environ.get('LAMPIAO_BOUNCE', 0.02)), fog_border_dark=os.environ.get('LAMPIAO_FOG_BORDA', '1') == '1',
+                        # real.py pede motion_blur_shutter 0.4 fora do QA (no Cycles não tinha efeito: sem keyframes);
+                        # aqui o borrão sai de verdade, interpolando o estado entre quadros. LAMPIAO_MB=0 desliga.
+                        motion_blur=0.0 if (QA or CAPA) else float(os.environ.get('LAMPIAO_MB', 0.4)),
+                        mb_samples=int(os.environ.get('LAMPIAO_MB_N', 5))))
     json.dump(sc, open(path, 'w'), separators=(',', ':'))
 
 

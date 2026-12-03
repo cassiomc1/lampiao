@@ -14,6 +14,7 @@ struct Frame {
     res: vec4f,       // largura, altura (interna), ss, nº de luzes
     misc: vec4f,      // nº de névoas, passos da névoa, limiar do bloom, índice do quadro
     bounce: vec4f,    // irradiância indireta aproximada (rgb)
+    cam_bg: vec4f,    // fundo só-câmera (rgb), w liga
     fogs: array<Fog, 4>,
 };
 struct Light {
@@ -119,7 +120,7 @@ fn shadow(l: Light, p: vec3f, n: vec3f) -> f32 {
     if (any(abs(ndc.xy) > vec2f(1.0)) || ndc.z > 1.0 || ndc.z < 0.0) { return 1.0; }
     let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
     let R = l.dir.w;
-    if (lt == 2u || lt == 4u || R < 0.04) {
+    if (lt == 2u || lt == 4u || R < 0.002) {
         let r = clamp(R * 6.0, 1.0, 3.0) * texel;
         var s = 0.0;
         for (var y = -1; y <= 1; y++) {
@@ -131,7 +132,7 @@ fn shadow(l: Light, p: vec3f, n: vec3f) -> f32 {
     }
     // PCSS: penumbra pelo tamanho da luz (raio R), como as luzes macias do Cycles
     let tanhf = 1.0 / max(length(vec3f(m[0].x, m[1].x, m[2].x)), 1e-4);
-    let near = 0.03;
+    let near = clamp(R, 0.004, 0.05);   // = shadow_near() do world.rs
     var far = 150.0;
     if (lt == 0u) { far = 120.0; }
     let zr = c.w;
@@ -171,7 +172,10 @@ fn light_irr(l: Light, p: vec3f, ld: ptr<function, vec3f>) -> vec3f {
     let d2 = max(dot(d, d), 1e-4);
     let L = d * inverseSqrt(d2);
     *ld = L;
-    var k = 1.0 / d2;
+    // queda "soft falloff" do Blender 4+: 1/(d²+r²) (esfera/disco de raio r); área = disco de mesma área
+    var rr = l.dir.w * l.dir.w;
+    if (t == 3u) { rr = rr / 3.14159265; }
+    var k = 1.0 / (d2 + rr);
     if (t == 1u) {
         let ca = dot(-L, l.dir.xyz);
         k *= smoothstep(0.0, 1.0, (ca - l.spot.x) / max(l.spot.y, 1e-4));

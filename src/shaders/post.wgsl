@@ -4,6 +4,7 @@ struct P { texel: vec4f, prm: vec4f };   // texel da fonte (xy), prm: x modo(0 p
 @group(0) @binding(1) var smp: sampler;
 @group(0) @binding(2) var<uniform> pp: P;
 @group(0) @binding(3) var bloom: texture_2d<f32>;
+@group(0) @binding(4) var lut: texture_3d<f32>;   // AgX do OCIO do Blender: N×N×(K·N), uma fatia por look
 
 struct FsOut { @builtin(position) p: vec4f, @location(0) uv: vec2f };
 @vertex
@@ -88,6 +89,11 @@ fn agx(c: vec3f, punchy: bool) -> vec3f {
 fn fs_tone(i: FsOut) -> @location(0) vec4f {
     var c = textureSampleLevel(src, smp, i.uv, 0.).rgb * pp.prm.w;
     c += textureSampleLevel(bloom, smp, i.uv, 0.).rgb * pp.prm.z;
-    let o = agx(c, pp.prm.y > 0.5);
+    // LUT 3D exata do Blender (shaper log2 em [-12.47393, 6.5]); a fórmula agx() fica como referência
+    let n = f32(textureDimensions(lut).x);
+    let u = clamp((log2(max(c, vec3f(1e-10))) + 12.47393) / (6.5 + 12.47393), vec3f(0.0), vec3f(1.0));
+    let tc = (u * (n - 1.0) + 0.5) / n;
+    let nz = f32(textureDimensions(lut).z);
+    let o = textureSampleLevel(lut, smp, vec3f(tc.xy, (tc.z * n + pp.prm.y * n) / nz), 0.0).rgb;
     return vec4f(o, 1.0);
 }

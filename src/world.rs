@@ -25,6 +25,8 @@ struct SkinJob {
     glb: Rc<geom::Glb>,
     prim: usize,
     first: u32,
+    /// malha desta parte (para a caixa acompanhar a pose)
+    mesh: usize,
     anim: Option<usize>,
     speed: f32,
     offset: f32,
@@ -54,6 +56,8 @@ struct MeshRange {
     count: u32,
     base: i32,
     center: Vec3,
+    lo: Vec3,
+    hi: Vec3,
 }
 
 pub struct World {
@@ -223,7 +227,7 @@ impl World {
         let mut meshes: Vec<MeshRange> = Vec::new();
         let mut push_mesh = |md: &MeshData, all_v: &mut Vec<Vertex>, all_i: &mut Vec<u32>, meshes: &mut Vec<MeshRange>| -> usize {
             let (lo, hi) = md.bounds();
-            meshes.push(MeshRange { first: all_i.len() as u32, count: md.i.len() as u32, base: all_v.len() as i32, center: (lo + hi) * 0.5 });
+            meshes.push(MeshRange { first: all_i.len() as u32, count: md.i.len() as u32, base: all_v.len() as i32, center: (lo + hi) * 0.5, lo, hi });
             all_v.extend_from_slice(&md.v);
             all_i.extend_from_slice(&md.i);
             meshes.len() - 1
@@ -330,7 +334,7 @@ impl World {
                         if let (Some(a), Kind::Glb { anim_speed, anim_offset, anim_loop, .. }) = (ai, &o.kind) {
                             // malha própria deste objeto: os vértices mudam a cada quadro
                             let mesh = push_mesh(md, &mut all_v, &mut all_i, &mut meshes);
-                            skin_jobs.push(SkinJob { obj: i, glb: g.clone(), prim: pi, first: meshes[mesh].base as u32, anim: a, speed: *anim_speed, offset: *anim_offset, looped: *anim_loop });
+                            skin_jobs.push(SkinJob { obj: i, glb: g.clone(), prim: pi, first: meshes[mesh].base as u32, mesh, anim: a, speed: *anim_speed, offset: *anim_offset, looped: *anim_loop });
                             skinned_parts.push(Src { mesh, mat: m });
                             continue;
                         }
@@ -525,6 +529,18 @@ impl World {
                 let at = s.anim_t.unwrap_or(tq * j.speed + j.offset);
                 let (g, w) = r.pose(j.anim, at, j.looped, &s.pose);
                 let v = r.skin(j.prim, &g, &w, &s.pose);
+                // a caixa do desenho passa a ser a da pose: é ela que deixa cortar o personagem das
+                // camadas de sombra que não o enxergam (a caixa do arquivo é a da pose de repouso)
+                let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                for x in &v {
+                    let p = Vec3::from(x.pos);
+                    lo = lo.min(p);
+                    hi = hi.max(p);
+                }
+                if lo.x <= hi.x {
+                    self.meshes[j.mesh].lo = lo;
+                    self.meshes[j.mesh].hi = hi;
+                }
                 self.gpu.write_verts(j.first, &v);
             }
         }
@@ -574,7 +590,8 @@ impl World {
             let mr = &meshes[src.mesh];
             let k = inst.len() as u32;
             inst.push(Instance { m: m.to_cols_array_2d(), prm });
-            let d = Draw { first_index: mr.first, index_count: mr.count, base_vertex: mr.base, mat: src.mat, inst: k..k + 1, shadow };
+            let (lo, hi) = caixa_no_mundo(mr.lo, mr.hi, &m);
+            let d = Draw { first_index: mr.first, index_count: mr.count, base_vertex: mr.base, mat: src.mat, inst: k..k + 1, shadow, lo, hi };
             if gm[src.mat].blend {
                 transp.push((m.transform_point3(mr.center).distance(eye), d));
             } else {
@@ -616,7 +633,8 @@ impl World {
                         inst.push(Instance { m: m.to_cols_array_2d(), prm: [src.mat as f32, -1.0, 0.0, 0.0] });
                     }
                     let k1 = inst.len() as u32;
-                    draws.push(Draw { first_index: mr.first, index_count: mr.count, base_vertex: mr.base, mat: src.mat, inst: k0..k1, shadow: false });
+                    // gota não lança sombra: a caixa guardada é só a da malha
+                    draws.push(Draw { first_index: mr.first, index_count: mr.count, base_vertex: mr.base, mat: src.mat, inst: k0..k1, shadow: false, lo: mr.lo, hi: mr.hi });
                 }
                 Rend::None => {}
             }
@@ -730,6 +748,21 @@ impl World {
             }
         }
 
+        // ---- cada camada de sombra só redesenha o que a sua projeção pode enxergar. Com luz pontual
+        // (6 faces) e `sky_probes` a cena inteira é redesenhada dezenas de vezes por quadro, e o que está
+        // fora do mapa não apareceria nele de jeito nenhum.
+        let mut shadow_draws: Vec<Vec<Draw>> = Vec::with_capacity(smats.len());
+        for m in &smats {
+            let planos = planos_de_recorte(m);
+            let mut lista = Vec::new();
+            for d in &draws {
+                if d.shadow && !self.gmats[d.mat].blend && !caixa_fora(&planos, d.lo, d.hi) {
+                    lista.push(d.clone());
+                }
+            }
+            shadow_draws.push(lista);
+        }
+
         // ---- névoa: caixas visíveis (AABB no mundo), as mais densas primeiro
         let mut fogs: Vec<(f32, FogU)> = Vec::new();
         for (i, o) in sc.objects.iter().enumerate() {
@@ -787,7 +820,7 @@ impl World {
             let scale = (fl / n.max(0.1)) * fl / (zf - fl) * px_per_m;
             fxu.dof = [zf, scale, 24.0 * ss as f32, 1.0];
         }
-        let img = self.gpu.render(w, h, ss, &fr, &lights, &smats, &self.mats, &self.gmats, &inst, &draws, (sc.post.bloom, sc.post.bloom_threshold, expo, punchy), &fxu, sub);
+        let img = self.gpu.render(w, h, ss, &fr, &lights, &smats, &self.mats, &self.gmats, &inst, &draws, &shadow_draws, (sc.post.bloom, sc.post.bloom_threshold, expo, punchy), &fxu, sub);
         if sub.0 + 1 < sub.1 {
             return None;
         }
@@ -811,5 +844,83 @@ pub fn look_index(l: &str) -> f32 {
         "agx_low_contrast" => 5.0,
         "standard" => 6.0,
         _ => 1.0, // agx_punchy (padrão)
+    }
+}
+
+/// Planos do volume de recorte de uma matriz mundo→clip, na forma `n·p + d >= 0` para o que está dentro.
+/// Vale para os mapas de sombra e para a câmera: o lampião usa profundidade 0..1 (reversa infinita na
+/// câmera: perto em z = w, longe em z = 0), então `0 <= z <= w`.
+fn planos_de_recorte(m: &Mat4) -> [glam::Vec4; 6] {
+    let linha = |i: usize| glam::Vec4::new(m.col(0)[i], m.col(1)[i], m.col(2)[i], m.col(3)[i]);
+    let (r0, r1, r2, r3) = (linha(0), linha(1), linha(2), linha(3));
+    [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2]
+}
+
+/// `true` só quando a caixa está inteiramente fora do volume — aí nada dela pode aparecer.
+fn caixa_fora(planos: &[glam::Vec4; 6], lo: Vec3, hi: Vec3) -> bool {
+    for p in planos {
+        // canto mais adiantado no sentido do plano: se ele ficou para trás, a caixa toda ficou
+        let q = Vec3::new(if p.x >= 0.0 { hi.x } else { lo.x }, if p.y >= 0.0 { hi.y } else { lo.y }, if p.z >= 0.0 { hi.z } else { lo.z });
+        if p.x * q.x + p.y * q.y + p.z * q.z + p.w < -1e-6 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Caixa alinhada aos eixos da malha depois da matriz do objeto: 8 cantos transformados, o que continua
+/// conservador com rotação (a caixa cresce em vez de cortar).
+fn caixa_no_mundo(lo: Vec3, hi: Vec3, m: &Mat4) -> (Vec3, Vec3) {
+    let (mut a, mut b) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for i in 0..8 {
+        let p = Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
+        let w = m.transform_point3(p);
+        a = a.min(w);
+        b = b.max(w);
+    }
+    (a, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Câmera como em `draw`: reversa infinita, 50 mm.
+    fn camera(eye: Vec3, tgt: Vec3) -> Mat4 {
+        Mat4::perspective_infinite_reverse_rh(0.8, 1.5, 0.02) * Mat4::look_at_rh(eye, tgt, Vec3::Z)
+    }
+
+    #[test]
+    fn caixa_atras_da_camera_e_descartada() {
+        let planos = planos_de_recorte(&camera(Vec3::new(0.0, 0.0, 1.6), Vec3::new(0.0, 1.0, 1.6)));
+        assert!(!caixa_fora(&planos, Vec3::new(-0.5, 3.0, 1.0), Vec3::new(0.5, 4.0, 2.2)), "à frente tem que ficar");
+        assert!(caixa_fora(&planos, Vec3::new(-0.5, -3.0, 1.0), Vec3::new(0.5, -2.0, 2.2)), "atrás tem que sair");
+        assert!(caixa_fora(&planos, Vec3::new(50.0, 3.0, 1.0), Vec3::new(51.0, 4.0, 2.2)), "lado tem que sair");
+        assert!(!caixa_fora(&planos, Vec3::splat(-10.0), Vec3::splat(10.0)), "caixa que contém a câmera fica");
+    }
+
+    #[test]
+    fn mapa_de_sombra_ortografico_descarta_o_que_esta_fora() {
+        // sol: caixa de ±30 em volta do foco, olho 150 atrás da direção da luz
+        let m = Mat4::orthographic_rh(-30.0, 30.0, -30.0, 30.0, 0.1, 300.0) * Mat4::look_to_rh(Vec3::new(0.0, 0.0, 150.0), -Vec3::Z, Vec3::Y);
+        let planos = planos_de_recorte(&m);
+        assert!(!caixa_fora(&planos, Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0)));
+        assert!(caixa_fora(&planos, Vec3::new(100.0, -1.0, -1.0), Vec3::new(101.0, 1.0, 1.0)), "fora do quadro");
+        assert!(caixa_fora(&planos, Vec3::new(-1.0, -1.0, -400.0), Vec3::new(1.0, 1.0, -401.0)), "além do plano distante");
+    }
+
+    #[test]
+    fn caixa_no_mundo_cobre_os_cantos_girados() {
+        let (lo, hi) = (Vec3::new(-1.0, -2.0, -3.0), Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(caixa_no_mundo(lo, hi, &Mat4::IDENTITY), (lo, hi));
+        let t = Vec3::new(10.0, 0.0, 0.0);
+        assert_eq!(caixa_no_mundo(lo, hi, &Mat4::from_translation(t)), (lo + t, hi + t));
+        let m = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_4);
+        let (a, b) = caixa_no_mundo(lo, hi, &m);
+        for i in 0..8 {
+            let p = Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
+            let w = m.transform_point3(p);
+            assert!(w.cmpge(a).all() && w.cmple(b).all(), "canto {i} ficou fora da caixa");
+        }
     }
 }

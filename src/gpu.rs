@@ -73,6 +73,7 @@ struct PostU {
 }
 
 /// Um desenho: faixa de índices da malha + material + faixa de instâncias.
+#[derive(Clone)]
 pub struct Draw {
     pub first_index: u32,
     pub index_count: u32,
@@ -80,6 +81,9 @@ pub struct Draw {
     pub mat: usize,
     pub inst: std::ops::Range<u32>,
     pub shadow: bool,
+    /// caixa do desenho no mundo: cada camada de sombra descarta o que a sua projeção não enxerga
+    pub lo: glam::Vec3,
+    pub hi: glam::Vec3,
 }
 
 pub struct GpuMat {
@@ -743,6 +747,7 @@ impl Gpu {
         gmats: &[GpuMat],
         inst: &[Instance],
         draws: &[Draw],
+        shadow_draws: &[Vec<Draw>], // uma lista por camada de sombra, já cortada pelo volume da luz
         post: (f32, f32, f32, f32), // bloom, limiar, exposição (fator), índice do look na LUT
         fxu: &FxU,
         sub: (u32, u32), // sub-quadro (índice, total) do borrão de movimento
@@ -788,8 +793,8 @@ impl Gpu {
         let mut enc = self.dev.create_command_encoder(&Default::default());
         let vb = self.vb.as_ref().unwrap();
         let ixb = self.ib.as_ref().unwrap();
-        // 1) sombras
-        for (layer, _) in shadow_mats.iter().enumerate() {
+        // 1) sombras (a lista de cada camada já vem cortada pelo volume dela)
+        for (layer, lista) in shadow_draws.iter().enumerate() {
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow"),
                 color_attachments: &[],
@@ -806,7 +811,7 @@ impl Gpu {
             rp.set_vertex_buffer(0, vb.slice(..));
             rp.set_vertex_buffer(1, ib.slice(..));
             rp.set_index_buffer(ixb.slice(..), wgpu::IndexFormat::Uint32);
-            for d in draws.iter().filter(|d| d.shadow && !gmats[d.mat].blend) {
+            for d in lista {
                 rp.draw_indexed(d.first_index..d.first_index + d.index_count, d.base_vertex, d.inst.clone());
             }
         }

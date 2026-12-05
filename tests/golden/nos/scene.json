@@ -1,0 +1,271 @@
+{
+ "width": 320,
+ "height": 180,
+ "ss": 2,
+ "world": {
+  "color": [
+   0.15,
+   0.18,
+   0.22
+  ]
+ },
+ "materials": {
+  "chao": {
+   "base": [
+    0.5,
+    0.5,
+    0.5
+   ],
+   "rough": 0.8,
+   "nodes": {
+    "b": {
+     "type": "brick",
+     "scale": 4,
+     "color1": [
+      0.55,
+      0.2,
+      0.1
+     ],
+     "color2": [
+      0.7,
+      0.35,
+      0.2
+     ],
+     "mortar": [
+      0.8,
+      0.8,
+      0.75
+     ]
+    }
+   },
+   "out": {
+    "base": "b",
+    "height": "b.fac"
+   },
+   "bump_dist": 0.01
+  },
+  "ferrugem": {
+   "nodes": {
+    "n": {
+     "type": "noise",
+     "scale": 6,
+     "detail": 5
+    },
+    "m": {
+     "type": "map_range",
+     "value": "n",
+     "from_min": 0.45,
+     "from_max": 0.6
+    },
+    "c": {
+     "type": "mix",
+     "fac": "m",
+     "a": [
+      0.6,
+      0.6,
+      0.62
+     ],
+     "b": [
+      0.35,
+      0.12,
+      0.04
+     ]
+    },
+    "r": {
+     "type": "math",
+     "op": "multiply_add",
+     "a": "m",
+     "b": 0.6,
+     "c": 0.25
+    },
+    "k": {
+     "type": "math",
+     "op": "subtract",
+     "a": 1,
+     "b": "m"
+    }
+   },
+   "out": {
+    "base": "c",
+    "metal": "k",
+    "rough": "r",
+    "height": "n"
+   },
+   "bump_dist": 0.004
+  },
+  "celulas": {
+   "nodes": {
+    "v": {
+     "type": "voronoi",
+     "scale": 5
+    },
+    "e": {
+     "type": "voronoi",
+     "scale": 5,
+     "feature": "edge"
+    },
+    "w": {
+     "type": "map_range",
+     "value": "e",
+     "from_max": 0.06
+    },
+    "x": {
+     "type": "mix",
+     "mode": "multiply",
+     "fac": 1,
+     "a": "v.color",
+     "b": "w"
+    }
+   },
+   "out": {
+    "base": "x",
+    "rough": 0.35
+   }
+  },
+  "brilho": {
+   "nodes": {
+    "t": {
+     "type": "time"
+    },
+    "co": {
+     "type": "coord"
+    },
+    "s": {
+     "type": "separate",
+     "vector": "co.generated"
+    },
+    "m": {
+     "type": "math",
+     "op": "multiply_add",
+     "a": "t",
+     "b": 2,
+     "c": "s.z"
+    },
+    "w": {
+     "type": "math",
+     "op": "sine",
+     "a": "m"
+    },
+    "r": {
+     "type": "ramp",
+     "fac": "w",
+     "stops": [
+      [
+       0,
+       [
+        0,
+        0,
+        0
+       ]
+      ],
+      [
+       1,
+       [
+        0.2,
+        1,
+        0.6
+       ]
+      ]
+     ]
+    },
+    "f": {
+     "type": "fresnel"
+    },
+    "a": {
+     "type": "map_range",
+     "value": "f",
+     "from_max": 0.3,
+     "to_min": 0.5,
+     "to_max": 1
+    }
+   },
+   "out": {
+    "emit": "r",
+    "base": [
+     0.05,
+     0.05,
+     0.05
+    ],
+    "alpha": "a"
+   }
+  }
+ },
+ "objects": [
+  {
+   "name": "chao",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "plane",
+    "size": [
+     14,
+     14
+    ]
+   },
+   "mat": "chao"
+  },
+  {
+   "name": "sol",
+   "kind": "light",
+   "type": "SUN",
+   "energy": 3.5,
+   "size": 0.05,
+   "rot": [
+    0.9,
+    0.2,
+    0.6
+   ]
+  },
+  {
+   "name": "esfera",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "sphere",
+    "r": 0.7
+   },
+   "loc": [
+    -1,
+    0,
+    0.7
+   ],
+   "mat": "ferrugem"
+  },
+  {
+   "name": "caixa",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "box",
+    "size": [
+     1,
+     1,
+     1
+    ]
+   },
+   "loc": [
+    1,
+    0.3,
+    0.5
+   ],
+   "rot": [
+    0,
+    0,
+    0.4
+   ],
+   "mat": "celulas"
+  },
+  {
+   "name": "tubo",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "cyl",
+    "r": 0.25,
+    "h": 1.0
+   },
+   "loc": [
+    -0.3,
+    -1.7,
+    0.5
+   ],
+   "mat": "brilho"
+  }
+ ]
+}

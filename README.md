@@ -5,7 +5,7 @@ the command is another, and the result are images + JSON events on stderr. No gr
 windowed program — replaces Blender/Cycles where there is no human hand in the loop (frames, videos, variations and batch
 checks), with its own deterministic format: the same file gives the same image.
 
-![lampião hero render](hero_out/f0001.jpg)
+![lampião hero render](docs/hero.png)
 
 - **Input:** `scene.json` (full scene) + `frames.jsonl` (one line per frame, only what changes; changes persist).
   Full format in [`docs/FORMATO.md`](docs/FORMATO.md) or `lampiao spec` — meters, Z up, radians, lens in mm.

@@ -133,7 +133,7 @@ claude mcp add lampiao -- /path/to/lampiao/target/release/lampiao mcp
 ## Roadmap to Blender + Cycles
 
 The plan to cover what Blender and Cycles do, without interface and without external program, is in
-[`docs/ROTEIRO.md`](docs/ROTEIRO.md).
+[`docs/ROTEIRO.md`](docs/ROTEIRO.md); the phased implementation plan is in [`docs/PLANO.md`](docs/PLANO.md).
 
 ## From a Blender scene (optional)
 

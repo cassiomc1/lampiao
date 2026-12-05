@@ -44,6 +44,9 @@ one enters by option.
 
 ## Proposed order
 
+The detailed implementation plan (format, approach, size and milestones for every row above) is in
+[`PLANO.md`](PLANO.md).
+
 1. ~~AOVs to file + relief/normal map in `path`~~ (done).
 2. ~~Material node graph in JSON (unlocks procedural textures that today become average color in the bridge).~~ (done).
 3. Basic modifiers (bevel, subdivision, array, mirror, solidify, boolean).

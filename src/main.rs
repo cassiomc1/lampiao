@@ -5,6 +5,7 @@ mod physics;
 mod geom;
 mod gpu;
 mod scene;
+mod snapshot;
 mod tex;
 mod world;
 
@@ -19,6 +20,8 @@ const USO: &str = "lampiao — render 3D headless (wgpu: Metal/Vulkan) para agen
 
 uso:
   lampiao render <scene.json> <frames.jsonl> --out <pasta> [--only A-B] [--every N] [--skip-existing] [--threads N]
+  lampiao snapshot <snapshot.json|-> --out <img.jpg|img.png> [--width N] [--height N] [--samples N] [--quality N]
+                      renderiza um RemoteSceneSnapshot do DuMalEngine (substitui o backend blender_cycles)
   lampiao spec        imprime o formato de entrada (para o agente ler)
   lampiao probe       mostra a GPU encontrada (JSON)
 
@@ -35,6 +38,7 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let r = match a.get(1).map(|s| s.as_str()) {
         Some("render") => render(&a),
+        Some("snapshot") => render_snapshot(&a),
         Some("spec") => {
             println!("{}", include_str!("../docs/FORMATO.md"));
             Ok(())
@@ -173,6 +177,52 @@ fn render(a: &[String]) -> anyhow::Result<()> {
     let el = t0.elapsed().as_secs_f64();
     eprintln!("{{\"ev\":\"done\",\"frames\":{done},\"s\":{el:.2},\"ms_per_frame\":{:.1}}}", if done > 0 { el * 1000.0 / done as f64 } else { 0.0 });
     Ok(())
+}
+
+/// Um quadro do DuMalEngine (`RemoteSceneSnapshot` em JSON, arquivo ou `-` = stdin) → imagem (JPEG ou PNG).
+/// O céu vira um HDRI temporário; tudo o que o backend do Blender fazia numa chamada de processo de segundos
+/// sai aqui em milissegundos, sem Python.
+fn render_snapshot(a: &[String]) -> anyhow::Result<()> {
+    let src = a.get(2).ok_or_else(|| anyhow::anyhow!("falta o snapshot.json (ou - para stdin)"))?;
+    let out = arg(a, "--out").ok_or_else(|| anyhow::anyhow!("falta --out"))?;
+    let num = |k: &str, d: u32| arg(a, k).and_then(|s| s.parse::<u32>().ok()).unwrap_or(d);
+    let def = snapshot::Opts::default();
+    let opts = snapshot::Opts {
+        width: num("--width", def.width).clamp(64, 3840),
+        height: num("--height", def.height).clamp(64, 2160),
+        samples: num("--samples", def.samples).clamp(1, 256),
+        quality: num("--quality", def.quality as u32).clamp(20, 100) as u8,
+    };
+    let txt = if src == "-" {
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)?;
+        s
+    } else {
+        std::fs::read_to_string(src).with_context(|| format!("ler {src}"))?
+    };
+    let snap: snapshot::Snapshot = serde_json::from_str(&txt).context("snapshot inválido")?;
+
+    let hdr = std::env::temp_dir().join(format!("lampiao-ceu-{}.hdr", std::process::id()));
+    let hdr_s = hdr.to_string_lossy().to_string();
+    snapshot::escrever_ceu(&hdr_s, &snap).context("gravar o céu")?;
+    let result = (|| -> anyhow::Result<()> {
+        let (sc, frame) = snapshot::convert(&snap, &opts, &hdr_s)?;
+        let t0 = std::time::Instant::now();
+        let mut w = world::World::load(sc, std::slice::from_ref(&frame), std::path::Path::new("."))?;
+        let (fw, fh, rgba) = w.frame(&frame, true).ok_or_else(|| anyhow::anyhow!("o quadro não foi renderizado"))?;
+        if out.to_ascii_lowercase().ends_with(".png") {
+            if let Some(d) = std::path::Path::new(&out).parent().filter(|d| !d.as_os_str().is_empty()) {
+                std::fs::create_dir_all(d).context("criar pasta de saída")?;
+            }
+            image::save_buffer(&out, &rgba, fw, fh, image::ExtendedColorType::Rgba8).with_context(|| format!("PNG {out}"))?;
+        } else {
+            write_jpeg(&out, fw, fh, &rgba, opts.quality)?;
+        }
+        eprintln!("{{\"ev\":\"done\",\"frames\":1,\"out\":{out:?},\"width\":{fw},\"height\":{fh},\"ms\":{}}}", t0.elapsed().as_millis());
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&hdr);
+    result
 }
 
 #[cfg(test)]

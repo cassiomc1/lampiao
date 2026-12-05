@@ -9,6 +9,9 @@ realista do canal *O Último Fósforo*.
 - **Ponte universal:** `py/lampiao_blender.py` roda qualquer script de cena (blender_studio: Rolou o Dado, Roll the What If,
   Mini Mundi Lab, Nellinha Blox) no Blender headless e exporta o estado de cada quadro em vez de renderizar.
 - **Agentes:** veja [`AGENTS.md`](AGENTS.md).
+- **DuMalEngine:** `lampiao snapshot snapshot.json --out quadro.png [--width N --height N --samples N]` renderiza direto o
+  `RemoteSceneSnapshot` do DuMalEngine (Three.js, Y para cima) e substitui o backend `blender_cycles` do `colab-renderer`
+  (que abria o Blender a cada quadro). Aceita `-` para ler o JSON do stdin. Código em `src/snapshot.rs`.
 
 ```bash
 cargo build --release

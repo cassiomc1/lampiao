@@ -13,6 +13,9 @@ Lampião has no interface: everything is input file → command → output files
    In `load`, `ms` includes node graph compilation + GPU shader compile (notice scenes with many graph materials).
 4. Check results by images (contact sheet with ffmpeg `tile`), not just by exit code.
 
+As an MCP server: `lampiao mcp` (stdio) exposes `spec`, `probe`, `render` and `snapshot` with the same options; use
+absolute paths.
+
 Tips:
 - Quick test: `--qa` on bridge (3 frames per chapter) or `--only A-B` / `--every N` on render.
 - Faster: `post.fog_steps` 24–32, `post.shadow_layers` 8–16, `ss` 1.

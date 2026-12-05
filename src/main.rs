@@ -5,6 +5,7 @@ mod physics;
 mod nodes;
 mod pt;
 mod geom;
+mod mcp;
 mod gpu;
 mod scene;
 mod snapshot;
@@ -26,6 +27,7 @@ uso:
                       renderiza um RemoteSceneSnapshot do DuMalEngine (substitui o backend blender_cycles)
   lampiao spec        imprime o formato de entrada (para o agente ler)
   lampiao probe       mostra a GPU encontrada (JSON)
+  lampiao mcp         servidor MCP por stdio (ferramentas spec, probe, render, snapshot)
 
 render regrava os quadros selecionados por padrão. --skip-existing é retomada explícita:
 use somente após validar que cena, quadros e parâmetros do render não mudaram.
@@ -47,6 +49,7 @@ fn main() {
             Ok(())
         }
         Some("probe") => gpu::Gpu::new(256, &nodes::empty()).map(|g| println!("{{\"gpu\":{:?}}}", g.info)),
+        Some("mcp") => mcp::run(),
         _ => {
             eprintln!("{USO}");
             std::process::exit(2)

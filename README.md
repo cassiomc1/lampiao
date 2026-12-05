@@ -1,5 +1,8 @@
 # lampião
 
+**Status: Beta** — core rendering works (raster + path tracing, material node graphs, AOVs, MCP server).  
+Some Blender/Cycles features are still being implemented (see [`docs/ROTEIRO.md`](docs/ROTEIRO.md)).
+
 Headless 3D renderer in Rust (wgpu: Metal on Mac, Vulkan on Linux/Colab) for **agents**: the scene is a file,
 the command is another, and the result are images + JSON events on stderr. No graphical interface, no `.blend` and no
 windowed program — replaces Blender/Cycles where there is no human hand in the loop (frames, videos, variations and batch

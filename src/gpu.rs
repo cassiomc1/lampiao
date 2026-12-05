@@ -61,6 +61,8 @@ pub struct FrameU {
     pub misc: [f32; 4],
     pub bounce: [f32; 4],
     pub cam_bg: [f32; 4],
+    /// x: film transparente (Cycles: Film > Transparent)
+    pub flags: [f32; 4],
     pub fogs: [FogU; MAX_FOGS],
 }
 
@@ -81,6 +83,8 @@ pub struct Draw {
     pub mat: usize,
     pub inst: std::ops::Range<u32>,
     pub shadow: bool,
+    /// visível à câmera (Cycles: Object > Visibility > Camera); fora dela continua fazendo sombra
+    pub cam: bool,
     /// caixa do desenho no mundo: cada camada de sombra descarta o que a sua projeção não enxerga
     pub lo: glam::Vec3,
     pub hi: glam::Vec3,
@@ -107,6 +111,9 @@ struct Targets {
     ss: u32,
     depth: wgpu::TextureView,
     hdr: wgpu::TextureView,
+    gi_view: wgpu::TextureView,
+    gi_bind: wgpu::BindGroup,
+    gi_add_bind: wgpu::BindGroup,
     fog_out: wgpu::TextureView,
     bloom_views: Vec<wgpu::TextureView>,
     bloom_sizes: Vec<(u32, u32)>,
@@ -137,9 +144,14 @@ pub struct Gpu {
     bgl_post: wgpu::BindGroupLayout,
     bgl_shadow: wgpu::BindGroupLayout,
     bgl_fx: wgpu::BindGroupLayout,
+    bgl_gi: wgpu::BindGroupLayout,
+    bgl_gi_out: wgpu::BindGroupLayout,
     p_acc: wgpu::RenderPipeline,
     p_fx: wgpu::RenderPipeline,
+    p_gi: wgpu::RenderPipeline,
+    p_gi_add: wgpu::RenderPipeline,
     fx_buf: wgpu::Buffer,
+    gi_buf: wgpu::Buffer,
     p_opaque: wgpu::RenderPipeline,
     p_blend: wgpu::RenderPipeline,
     p_shadow: wgpu::RenderPipeline,
@@ -163,7 +175,7 @@ pub struct Gpu {
     shadow_array_view: wgpu::TextureView,
     pub shadow_res: u32,
     frame_bind: Option<wgpu::BindGroup>,
-    shadow_bind: wgpu::BindGroup,
+    shadow_bind: Option<wgpu::BindGroup>,
     vb: Option<wgpu::Buffer>,
     ib: Option<wgpu::Buffer>,
     inst_buf: Option<wgpu::Buffer>,
@@ -339,13 +351,40 @@ impl Gpu {
         });
         let bgl_shadow = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow"),
-            entries: &[buf_entry(0, wgpu::ShaderStages::VERTEX, B::Uniform, true)],
+            entries: &[
+                buf_entry(0, wgpu::ShaderStages::VERTEX, B::Uniform, true),
+                buf_entry(1, wgpu::ShaderStages::FRAGMENT, B::Storage { read_only: true }, false),
+            ],
+        });
+        // iluminação global por tela: cor + profundidade internas → irradiância indireta (meia resolução)
+        let bgl_gi = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("gi"),
+            entries: &[
+                tex_entry(0, wgpu::ShaderStages::FRAGMENT, true),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                samp_entry(2, wgpu::SamplerBindingType::Filtering),
+            ],
+        });
+        let bgl_gi_out = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("gi_out"),
+            entries: &[
+                tex_entry(0, wgpu::ShaderStages::FRAGMENT, true),
+                samp_entry(1, wgpu::SamplerBindingType::Filtering),
+                buf_entry(2, wgpu::ShaderStages::FRAGMENT, B::Uniform, false),
+            ],
         });
 
         let pl_main = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&bgl_frame, &bgl_mat], push_constant_ranges: &[] });
         let pl_fog = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&bgl_frame, &bgl_fog], push_constant_ranges: &[] });
         let pl_post = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&bgl_post], push_constant_ranges: &[] });
-        let pl_shadow = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&bgl_shadow], push_constant_ranges: &[] });
+        let pl_shadow = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&bgl_shadow, &bgl_mat], push_constant_ranges: &[] });
+        let pl_gi = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&bgl_frame, &bgl_gi], push_constant_ranges: &[] });
+        let pl_gi_out = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&bgl_gi_out], push_constant_ranges: &[] });
 
         let prim = wgpu::PrimitiveState { cull_mode: None, ..Default::default() };
         let mk_main = |blend: bool| {
@@ -391,7 +430,13 @@ impl Gpu {
                 bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
             }),
             multisample: Default::default(),
-            fragment: None,
+            // recorte pelo alfa da textura (folhas, grades, cartões): sombra vazada como no Cycles
+            fragment: Some(wgpu::FragmentState {
+                module: &sm_shadow,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
             multiview: None,
             cache: None,
         });
@@ -426,6 +471,21 @@ impl Gpu {
         let pl_fx = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&bgl_fx], push_constant_ranges: &[] });
         let p_acc = full(&sm_fx, &pl_fx, "fs_acc", HDR, Some(add));
         let p_fx = full(&sm_fx, &pl_fx, "fs_fx", HDR, None);
+        // iluminação global de um rebatimento por tela (SSGI): não mexe no alfa do destino
+        let add_a = wgpu::BlendState {
+            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+            alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+        };
+        let sm_gi = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("gi"),
+            source: wgpu::ShaderSource::Wgsl(format!("{common}\n{}", include_str!("shaders/gi.wgsl")).into()),
+        });
+        let p_gi = full(&sm_gi, &pl_gi, "fs", HDR, None);
+        let sm_gi_add = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("gi_add"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/gi_add.wgsl").into()),
+        });
+        let p_gi_add = full(&sm_gi_add, &pl_gi_out, "fs_add", HDR, Some(add_a));
 
         let s_rep = dev.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -452,6 +512,7 @@ impl Gpu {
         let lvp_buf = ub(256 * SHADOW_LAYERS as u64, wgpu::BufferUsages::UNIFORM);
         let post_buf = ub(256 * 32, wgpu::BufferUsages::UNIFORM);
         let fx_buf = ub(std::mem::size_of::<FxU>() as u64, wgpu::BufferUsages::UNIFORM);
+        let gi_buf = ub(16, wgpu::BufferUsages::UNIFORM);
         let shadow_tex = dev.create_texture(&wgpu::TextureDescriptor {
             label: Some("shadows"),
             size: wgpu::Extent3d { width: shadow_res, height: shadow_res, depth_or_array_layers: SHADOW_LAYERS },
@@ -473,14 +534,6 @@ impl Gpu {
             })
             .collect();
         let shadow_array_view = shadow_tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
-        let shadow_bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &bgl_shadow,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &lvp_buf, offset: 0, size: wgpu::BufferSize::new(64) }),
-            }],
-        });
         let dummy = dev
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("dummy"),
@@ -528,9 +581,14 @@ impl Gpu {
             bgl_post,
             bgl_shadow,
             bgl_fx,
+            bgl_gi,
+            bgl_gi_out,
             p_acc,
             p_fx,
+            p_gi,
+            p_gi_add,
             fx_buf,
+            gi_buf,
             p_opaque,
             p_blend,
             p_shadow,
@@ -554,7 +612,7 @@ impl Gpu {
             shadow_array_view,
             shadow_res,
             frame_bind: None,
-            shadow_bind,
+            shadow_bind: None,
             vb: None,
             ib: None,
             inst_buf: None,
@@ -607,6 +665,17 @@ impl Gpu {
                 wgpu::BindGroupEntry { binding: 8, resource: mb.as_entire_binding() },
             ],
         }));
+        self.shadow_bind = Some(self.dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow"),
+            layout: &self.bgl_shadow,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.lvp_buf, offset: 0, size: wgpu::BufferSize::new(64) }),
+                },
+                wgpu::BindGroupEntry { binding: 1, resource: mb.as_entire_binding() },
+            ],
+        }));
         self.mats_buf = Some(mb);
     }
 
@@ -631,6 +700,8 @@ impl Gpu {
         };
         let depth = mk("depth", iw, ih, DEPTH, 1, wgpu::TextureUsages::empty()).create_view(&Default::default());
         let hdr = mk("hdr", iw, ih, HDR, 1, wgpu::TextureUsages::empty()).create_view(&Default::default());
+        let gi_tex = mk("gi", (iw / 2).max(1), (ih / 2).max(1), HDR, 1, wgpu::TextureUsages::empty());
+        let gi_view = gi_tex.create_view(&Default::default());
         let fog_tex = mk("fog_out", iw, ih, HDR, 1, wgpu::TextureUsages::COPY_DST);
         let fog_out = fog_tex.create_view(&Default::default());
         let accum = mk("accum", iw, ih, HDR, 1, wgpu::TextureUsages::COPY_SRC);
@@ -706,12 +777,33 @@ impl Gpu {
         // Sem bloom, não ligar mips antigos/não escritos (nem forçar sua inicialização pelo wgpu).
         // O shader não lê esse binding; fog_out já foi escrito neste quadro.
         let tone_no_bloom_bind = pb(&fog_out, &fog_out);
+        let gi_bind = self.dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("gi"),
+            layout: &self.bgl_gi,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&hdr) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&depth) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.s_screen) },
+            ],
+        });
+        let gi_add_bind = self.dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("gi_add"),
+            layout: &self.bgl_gi_out,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&gi_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.s_screen) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.gi_buf.as_entire_binding() },
+            ],
+        });
         self.targets = Some(Targets {
             w,
             h,
             ss,
             depth,
             hdr,
+            gi_view,
+            gi_bind,
+            gi_add_bind,
             fog_out,
             bloom_views,
             bloom_sizes,
@@ -749,6 +841,7 @@ impl Gpu {
         draws: &[Draw],
         shadow_draws: &[Vec<Draw>], // uma lista por camada de sombra, já cortada pelo volume da luz
         post: (f32, f32, f32, f32), // bloom, limiar, exposição (fator), índice do look na LUT
+        gi: f32,                    // iluminação global por tela (0 = desliga)
         fxu: &FxU,
         sub: (u32, u32), // sub-quadro (índice, total) do borrão de movimento
     ) -> Vec<u8> {
@@ -807,11 +900,12 @@ impl Gpu {
                 occlusion_query_set: None,
             });
             rp.set_pipeline(&self.p_shadow);
-            rp.set_bind_group(0, &self.shadow_bind, &[(layer * 256) as u32]);
+            rp.set_bind_group(0, self.shadow_bind.as_ref().unwrap(), &[(layer * 256) as u32]);
             rp.set_vertex_buffer(0, vb.slice(..));
             rp.set_vertex_buffer(1, ib.slice(..));
             rp.set_index_buffer(ixb.slice(..), wgpu::IndexFormat::Uint32);
             for d in lista {
+                rp.set_bind_group(1, &gmats[d.mat].bind, &[]);
                 rp.draw_indexed(d.first_index..d.first_index + d.index_count, d.base_vertex, d.inst.clone());
             }
         }
@@ -838,11 +932,46 @@ impl Gpu {
             rp.set_index_buffer(ixb.slice(..), wgpu::IndexFormat::Uint32);
             for pass_blend in [false, true] {
                 rp.set_pipeline(if pass_blend { &self.p_blend } else { &self.p_opaque });
-                for d in draws.iter().filter(|d| gmats[d.mat].blend == pass_blend) {
+                for d in draws.iter().filter(|d| d.cam && gmats[d.mat].blend == pass_blend) {
                     rp.set_bind_group(1, &gmats[d.mat].bind, &[]);
                     rp.draw_indexed(d.first_index..d.first_index + d.index_count, d.base_vertex, d.inst.clone());
                 }
             }
+        }
+        // 2b) iluminação global de um rebatimento (SSGI, como o "bounce" do Cycles): amostra a cor já iluminada
+        // do que a geometria reflete em volta, em metade da resolução, e soma no HDR antes da névoa
+        if gi > 0.0 {
+            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("gi"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.gi_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            rp.set_pipeline(&self.p_gi);
+            rp.set_bind_group(0, self.frame_bind.as_ref().unwrap(), &[]);
+            rp.set_bind_group(1, &t.gi_bind, &[]);
+            rp.draw(0..3, 0..1);
+            drop(rp);
+            q.write_buffer(&self.gi_buf, 0, bytemuck::bytes_of(&[gi, 0.0, 0.0, 0.0]));
+            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("gi_add"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.hdr,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            rp.set_pipeline(&self.p_gi_add);
+            rp.set_bind_group(0, &t.gi_add_bind, &[]);
+            rp.draw(0..3, 0..1);
         }
         // 3a) névoa em resolução de saída
         {
@@ -1028,6 +1157,30 @@ mod tests {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
             .validate(&module).expect("WGSL validation");
         module
+    }
+
+    #[test]
+    fn frame_uniform_tem_512_bytes_com_as_bandeiras() {
+        assert_eq!(std::mem::size_of::<FrameU>(), 512);
+        assert_eq!(std::mem::size_of::<MatU>(), 144);
+    }
+
+    #[test]
+    fn nuevos_shaders_valem_e_o_frame_leva_flags_antes_das_nuvens() {
+        for src in [
+            format!("{}\n{}", include_str!("shaders/common.wgsl"), include_str!("shaders/main.wgsl")),
+            format!("{}\n{}", include_str!("shaders/common.wgsl"), include_str!("shaders/gi.wgsl")),
+            include_str!("shaders/gi_add.wgsl").to_string(),
+            include_str!("shaders/shadow.wgsl").to_string(),
+        ] {
+            validate_shader(&src);
+        }
+        let module = validate_shader(&format!("{}\n{}", include_str!("shaders/common.wgsl"), include_str!("shaders/main.wgsl")));
+        let frame = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("Frame")).expect("Frame").1;
+        let naga::TypeInner::Struct { members, .. } = &frame.inner else { panic!("Frame é struct") };
+        let names: Vec<&str> = members.iter().map(|m| m.name.as_deref().unwrap_or("")).collect();
+        assert_eq!(names.len() - 2, names.iter().position(|n| *n == "flags").expect("flags"));
+        assert_eq!(*names.last().unwrap(), "fogs");
     }
 
     #[test]

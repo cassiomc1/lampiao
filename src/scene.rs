@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 fn one() -> f32 { 1.0 }
 fn ones3() -> [f32; 3] { [1.0, 1.0, 1.0] }
+fn u_one3() -> [u32; 3] { [1, 1, 1] }
 fn white() -> [f32; 3] { [0.8, 0.8, 0.8] }
 fn d_rough() -> f32 { 0.5 }
 fn d_ss() -> u32 { 2 }
@@ -19,6 +20,7 @@ fn d_segs() -> u32 { 24 }
 fn d_noise() -> f32 { 0.08 }
 fn d_len() -> f32 { 0.3 }
 fn d_rad() -> f32 { 0.012 }
+fn d_sss_radius() -> f32 { 0.01 }
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct Scene {
@@ -68,6 +70,12 @@ pub struct Post {
     /// luz indireta aproximada (substitui os rebatimentos do Cycles): fração da luz direta média espalhada como ambiente
     #[serde(default = "d_bounce")]
     pub bounce: f32,
+    /// iluminação global de um rebatimento por tela (SSGI, como o "bounce" do Cycles): força 0..1 (0 = desliga)
+    #[serde(default)]
+    pub gi: f32,
+    /// film transparente (Cycles: Film > Transparent): o fundo do PNG sai com alfa 0
+    #[serde(default)]
+    pub transparent: bool,
     #[serde(default = "d_fog_steps")]
     pub fog_steps: u32,
     #[serde(default = "d_shadow_res")]
@@ -109,7 +117,7 @@ fn d_fog_steps() -> u32 { 48 }
 fn d_shadow_res() -> u32 { 1024 }
 impl Default for Post {
     fn default() -> Self {
-        Post { bloom: d_bloom(), bloom_threshold: d_bloom_th(), look: d_look(), bounce: d_bounce(), fog_steps: d_fog_steps(), shadow_res: d_shadow_res(), shadow_layers: d_shadow_layers(), fog_border_dark: false, sky_probes: d_sky_probes(), motion_blur: 0.0, mb_samples: d_mb_samples(), outline: 0.0, outline_px: d_outline_px(), gravity: 1.0, outline_color: [0.0; 3] }
+        Post { bloom: d_bloom(), bloom_threshold: d_bloom_th(), look: d_look(), bounce: d_bounce(), gi: 0.0, transparent: false, fog_steps: d_fog_steps(), shadow_res: d_shadow_res(), shadow_layers: d_shadow_layers(), fog_border_dark: false, sky_probes: d_sky_probes(), motion_blur: 0.0, mb_samples: d_mb_samples(), outline: 0.0, outline_px: d_outline_px(), gravity: 1.0, outline_color: [0.0; 3] }
     }
 }
 
@@ -156,6 +164,12 @@ pub struct Material {
     /// só emissão (como um material só com Emission no Blender): sem luz, sem reflexo
     #[serde(default)]
     pub unlit: bool,
+    /// subsurface (Cycles: Subsurface Weight): luz que entra na pele/cera e sai manchada — 0..1
+    #[serde(default)]
+    pub sss: f32,
+    /// raio de difusão do subsurface em metros (Cycles: Subsurface Radius × Scale; pele ~0.01, cera ~0.02)
+    #[serde(default = "d_sss_radius")]
+    pub sss_radius: f32,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -236,6 +250,26 @@ pub enum Kind {
         len: f32,
         mat: Option<String>,
     },
+    /// instância de outro objeto, como o Alt+D / a coleção instanciada do Blender: a malha é uma só e as cópias
+    /// são matrizes na GPU (florestas, multidões, grades)
+    Instance {
+        /// objeto de origem: índice de um objeto anterior na lista (sem animação de esqueleto)
+        of: usize,
+        /// grade de cópias [nx, ny, nz], centrada na origem deste objeto
+        #[serde(default = "u_one3")]
+        grid: [u32; 3],
+        /// distância entre as cópias (m)
+        #[serde(default = "ones3")]
+        spacing: [f32; 3],
+        /// deslocamento aleatório de cada cópia (m), como o Randomize do Blender
+        #[serde(default)]
+        jitter: f32,
+        /// giro aleatório de cada cópia em Z (rad)
+        #[serde(default)]
+        spin: f32,
+        #[serde(default)]
+        seed: u32,
+    },
 }
 fn yes() -> bool { true }
 fn d_tsize() -> f32 { 0.2 }
@@ -282,8 +316,37 @@ pub struct Object {
     /// corpo rígido (física pré-calculada); só objetos sem pai
     #[serde(default)]
     pub rigid: Option<Body>,
+    /// visibilidade aos raios (Cycles: Object > Visibility), para os dois lados: câmera/sombra e o que o objeto recebe
+    #[serde(default)]
+    pub vis: Vis,
     #[serde(flatten)]
     pub kind: Kind,
+}
+
+/// Visibilidade aos raios (Cycles: Object Properties > Visibility).
+/// `cam` desligado = o objeto não aparece na câmera (mas continua fazendo sombra); `shadow` desligado = não faz sombra;
+/// `diffuse`/`glossy` desligados = o objeto não recebe luz difusa/especular (só céu e emissão, como no Cycles).
+#[derive(Deserialize, Clone, Debug)]
+pub struct Vis {
+    #[serde(default = "d_true")]
+    pub cam: bool,
+    #[serde(default = "d_true")]
+    pub shadow: bool,
+    #[serde(default = "d_true")]
+    pub diffuse: bool,
+    #[serde(default = "d_true")]
+    pub glossy: bool,
+}
+impl Default for Vis {
+    fn default() -> Self {
+        Vis { cam: true, shadow: true, diffuse: true, glossy: true }
+    }
+}
+impl Vis {
+    /// bits levados à GPU no `prm.w` da instância: 1 = sem difusa, 2 = sem brilho
+    pub fn bits(&self) -> f32 {
+        (if self.diffuse { 0.0 } else { 1.0 }) + (if self.glossy { 0.0 } else { 2.0 })
+    }
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -414,4 +477,49 @@ pub fn load_frames(path: &str) -> anyhow::Result<Vec<Frame>> {
         v.push(serde_json::from_str::<Frame>(l).map_err(|e| anyhow::anyhow!("frames linha {}: {}", i + 1, e))?);
     }
     Ok(v)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subsurface_visibilidade_e_instancias_sao_lidos() {
+        let s: Scene = serde_json::from_str(
+            r#"{"width": 64, "height": 64, "objects": [{"name": "a", "kind": "mesh", "mesh": {"prim": "box", "size": [1, 1, 1]}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(s.post.gi, 0.0);
+        assert!(!s.post.transparent);
+        assert_eq!(s.objects[0].vis.bits(), 0.0);
+        assert!(s.objects[0].vis.cam && s.objects[0].vis.shadow && s.objects[0].vis.diffuse && s.objects[0].vis.glossy);
+        let m: Material = serde_json::from_str("{}").unwrap();
+        assert_eq!(m.sss, 0.0);
+        assert_eq!(m.sss_radius, 0.01);
+
+        let s: Scene = serde_json::from_str(
+            r#"{"width": 64, "height": 64,
+                "post": {"gi": 0.4, "transparent": true},
+                "materials": {"pele": {"base": [1, 0.8, 0.7], "sss": 0.6, "sss_radius": 0.02}},
+                "objects": [
+                    {"name": "a", "kind": "mesh", "mesh": {"prim": "sphere", "r": 1}, "mat": "pele"},
+                    {"name": "b", "kind": "instance", "of": 0, "grid": [2, 2, 1], "spacing": [1.5, 1.5, 0],
+                     "jitter": 0.1, "spin": 0.3, "seed": 4, "vis": {"shadow": false, "diffuse": false}}
+                ]}"#,
+        )
+        .unwrap();
+        assert_eq!(s.post.gi, 0.4);
+        assert!(s.post.transparent);
+        assert_eq!(s.materials["pele"].sss, 0.6);
+        assert_eq!(s.materials["pele"].sss_radius, 0.02);
+        assert!(!s.objects[1].vis.shadow);
+        assert_eq!(s.objects[1].vis.bits(), 1.0);
+        match &s.objects[1].kind {
+            Kind::Instance { of, grid, spacing, jitter, spin, seed } => {
+                assert_eq!((*of, *grid, *spacing, *jitter, *spin, *seed), (0, [2, 2, 1], [1.5, 1.5, 0.0], 0.1, 0.3, 4));
+            }
+            _ => panic!("kind instance"),
+        }
+    }
 }

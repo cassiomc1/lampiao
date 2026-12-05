@@ -39,7 +39,9 @@ fn coc(z: f32) -> f32 {
 @fragment
 fn fs_fx(i: FsOut) -> @location(0) vec4f {
     let pc = vec2i(i.p.xy);
-    var col = textureLoad(src, pc, 0).rgb;
+    let sp = textureLoad(src, pc, 0);
+    var col = sp.rgb;
+    let alpha = sp.a;
     let zc = zlin(pc);
     if (fx.dof.w > 0.5) {
         let cc = coc(zc);
@@ -71,5 +73,5 @@ fn fs_fx(i: FsOut) -> @location(0) vec4f {
         }
         col = mix(col, fx.ink.rgb, smoothstep(fx.prm.w, fx.prm.w * 1.6, e));
     }
-    return vec4f(col, 1.0);
+    return vec4f(col, alpha);
 }

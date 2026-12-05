@@ -187,6 +187,13 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
         ou.c = vec4f(emission, alpha);
         return ou;
     }
+    // subsurface (Cycles: Subsurface Weight/Radius): a luz atravessa a pele/cera e sai manchada do outro lado
+    let sss = m.g.w;
+    let wrap = sss * clamp(m.plaster.w * 25.0, 0.0, 0.9);
+    // visibilidade aos raios por objeto (Cycles: Object > Visibility): difusa/brilho desligados
+    let vb = u32(i.prm.w + 0.5);
+    let vdf = select(1.0, 0.0, (vb & 1u) != 0u);
+    let vgl = select(1.0, 0.0, (vb & 2u) != 0u);
     let f0 = mix(vec3f(0.04), albedo, metal);
     let dif = albedo * (1.0 - metal) * (1.0 - transm);
     var col = vec3f(0.0);
@@ -205,30 +212,38 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
             let sa = min(rl / max(length(l.pos.xyz - i.wpos), 1e-4), 1.0);
             if (ndl < sa) { ndl = max(ndl + sa, 0.0) * max(ndl + sa, 0.0) / (4.0 * sa); }
         }
-        if (ndl <= 0.0 || dot(e, e) < 1e-10) { continue; }
+        if (ndl <= 0.0 && wrap <= 0.0) { continue; }
+        if (dot(e, e) < 1e-10) { continue; }
+        var nd = ndl;
+        if (sss > 0.0) { nd = clamp((ndl + wrap) / (1.0 + wrap), 0.0, 1.0); }
         let sh = shadow(l, i.wpos, n);
-        var lit = ndl * sh;
+        let lit = nd * sh;
+        let spec = select(vec3f(0.0), ggx(n, v, ld, rough, f0), ndl > 0.0);
         if (m.g.y > 0.5) {   // cel/toon: luz em faixas, brilho em mancha
             let nb = m.g.y;
-            lit = min(floor(lit * nb + 0.5) / nb + 0.0001, 1.0);
-            col += dif / PI * e * lit + step(0.5, length(ggx(n, v, ld, rough, f0))) * e * 0.05 * sh;
+            let lq = min(floor(lit * nb + 0.5) / nb + 0.0001, 1.0);
+            col += dif * vdf / PI * e * lq + step(0.5, length(spec)) * e * 0.05 * sh * vgl;
             continue;
         }
-        col += (dif / PI + ggx(n, v, ld, rough, f0)) * e * lit;
+        col += (dif * vdf / PI + spec * vgl) * e * lit;
+        if (sss > 0.0) {   // subsurface: parte da luz sai pelo lado de trás (aproximação do SSS do Cycles)
+            let back = pow(clamp(dot(-ld, v), 0.0, 1.0), mix(8.0, 2.0, sss));
+            col += dif * vdf / PI * e * sh * back * sss * 0.5;
+        }
     }
     // céu + indireto aproximado
     let svis = sky_vis(i.wpos, n);
-    col += dif / PI * (sky_irr(n) * svis + bnc);
+    col += dif * vdf / PI * (sky_irr(n) * svis + bnc);
     let r = reflect(-v, n);
     let fres = f0 + (1.0 - f0) * pow(1.0 - max(dot(n, v), 0.0), 5.0);
     let spec_env = mix(sky(r), sky_irr(r) / PI, clamp(rough * 1.3, 0.0, 1.0));
-    col += spec_env * fres * (1.0 - rough * 0.7) * svis;
+    col += spec_env * fres * (1.0 - rough * 0.7) * svis * vgl;
     col += emission;
 
     if (transm > 0.0) {      // vidro: transparente, mais opaco quando rugoso (embaçado) e de lado (Fresnel)
         let fr1 = pow(1.0 - max(dot(n, v), 0.0), 5.0);
         alpha = clamp(mix(0.06 + rough * 1.15, 1.0, fr1) * alpha, 0.0, 1.0);
-        col += m.base.rgb * rough * (sky_irr(n) + fr.bounce.rgb) * 0.3;
+        col += m.base.rgb * rough * (sky_irr(n) + fr.bounce.rgb) * 0.3 * vdf;
     }
     var o: FOut;
     o.c = vec4f(col, alpha);

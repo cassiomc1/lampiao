@@ -11,6 +11,23 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-05 — 0.2 mesh core** (branch `malha`):
+  - 🟡 0.2 `src/mesh.rs`: polygon mesh stored Blender-style (welded positions, n-gon faces over a corner array) with
+    per-corner UV/normal, per-edge crease/bevel weight/sharp/seam, per-face material + smooth flag, per-vertex
+    "generated" coordinate and vertex groups; `topo()` derives edges, twin corners (half-edge adjacency), boundary and
+    non-manifold edges. `from_meshdata` welds by exact position, rebuilds quads from `quad()`'s triangle pairs and
+    reads back flat faces, sharp edges and UV seams from the split normals/UVs; `to_meshdata` triangulates (fan when
+    convex, ear clipping otherwise) and splits vertices by UV/normal. `recompute_normals` does flat/smooth, sharp edges
+    and auto-smooth by angle (corner-angle weighted); faces with a repeated vertex (UV-sphere pole slivers) don't link
+    their neighbours and take the vertex average. The round trip gives back the same triangles bit for bit (unit tests
+    on every primitive and on an off-centre raw mesh; golden suite byte-identical with `LAMPIAO_MESH_ROUNDTRIP=1`,
+    which routes primitives, raw meshes and grass through the core, and failing in every scene when the round trip is
+    sabotaged).
+    Not done: GLB through the core (skin and shape keys index the original vertices, so they need remapping);
+    merge by distance — exact welding leaves the UV sphere's and cylinder's seam open (`cos 2π ≠ 1` in f32), the top
+    pole as 33 near-identical vertices (`sin π ≠ 0`) and the bottom pole split by `+0`/`−0`; nothing consumes the core
+    yet — modifiers (phase 1) will.
+
 - **2026-12-05 — Phase 0 started** (branch `fase0`):
   - ✅ 0.1 golden suite: 9 scenes in `tests/golden/` (basic, node graphs, fog/rain/grass, toon/outline/SSS/GI/PNG
     alpha, instances + rigid bodies, motion blur, curves, path Cornell box with all AOVs, path node graphs), runner in
@@ -55,7 +72,7 @@ Newest first. Each entry names the plan items it moves; tables below carry a ✅
 | # | item | approach | size |
 |---|---|---|---|
 | 0.1 ✅ | **Golden suite** | `tests/golden/<scene>/` (one per feature) + `cargo test --release --test golden -- --ignored`: raster frames compared by hash, path by PSNR ≥ 40 dB against stored PNGs; contact sheet on failure. Runs locally (GPU needed); CI runs it on lavapipe (Vulkan CPU) at low res. | M |
-| 0.2 | **Polygon mesh core** (`src/mesh/`) | Today a mesh is a triangle soup with split vertices (`MeshData`). Add a half-edge mesh with n-gons, welded positions and per-corner attributes (UV, normal), per-edge attributes (crease, bevel weight, sharp, seam), per-vertex groups (weights) and per-face material index. Conversions: primitives/GLB/raw → half-edge (weld by position + attribute equality) and half-edge → `MeshData` (triangulate, split by sharp/seam, auto-smooth by angle). Everything in phases 1, 5 and 7 builds on this. | L |
+| 0.2 🟡 | **Polygon mesh core** (`src/mesh.rs`) | Today a mesh is a triangle soup with split vertices (`MeshData`). Add a half-edge mesh with n-gons, welded positions and per-corner attributes (UV, normal), per-edge attributes (crease, bevel weight, sharp, seam), per-vertex groups (weights) and per-face material index. Conversions: primitives/GLB/raw → half-edge (weld by position + attribute equality) and half-edge → `MeshData` (triangulate, split by sharp/seam, auto-smooth by angle). Everything in phases 1, 5 and 7 builds on this. | L |
 | 0.3 🟡 | **Animatable values** | One mechanism for "a number that changes over time": every numeric field in `frames.jsonl` can also be a key list `{"keys": [[t, v, "bezier"|"linear"|"constant", handles…]]}` in `scene.json`. Same evaluator used by F-Curves (phase 2) and by graph inputs (so node values stop being load-time constants). | M |
 | 0.4 | **Float image pipeline** | Passes and beauty kept as `rgba32f` GPU buffers until the end; writers for PNG16, EXR (crate `exr`, pure Rust, multi-layer). Needed by passes, compositor and bake. | M |
 | 0.5 ✅ | **Engine parity matrix** | Table in FORMATO (feature × raster/path) generated from code (a `const` list the warn logic also reads), so docs and warnings never drift. | S |

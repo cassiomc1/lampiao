@@ -1,0 +1,134 @@
+{
+ "width": 320,
+ "height": 180,
+ "ss": 1,
+ "world": {
+  "color": [
+   0.2,
+   0.22,
+   0.25
+  ]
+ },
+ "materials": {
+  "chao": {
+   "base": [
+    0.6,
+    0.6,
+    0.6
+   ],
+   "rough": 0.7
+  },
+  "tronco": {
+   "base": [
+    0.4,
+    0.25,
+    0.1
+   ],
+   "rough": 0.8
+  },
+  "bola": {
+   "base": [
+    0.9,
+    0.2,
+    0.3
+   ],
+   "rough": 0.3
+  }
+ },
+ "objects": [
+  {
+   "name": "chao",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "plane",
+    "size": [
+     14,
+     14
+    ]
+   },
+   "mat": "chao",
+   "rigid": {
+    "type": "passive",
+    "size": [
+     14,
+     14,
+     0.02
+    ]
+   }
+  },
+  {
+   "name": "sol",
+   "kind": "light",
+   "type": "SUN",
+   "energy": 3.5,
+   "size": 0.05,
+   "rot": [
+    0.9,
+    0.2,
+    0.6
+   ]
+  },
+  {
+   "name": "tronco",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "cyl",
+    "r": 0.07,
+    "h": 1.2
+   },
+   "loc": [
+    0,
+    0,
+    0.6
+   ],
+   "mat": "tronco",
+   "hide": true
+  },
+  {
+   "name": "floresta",
+   "kind": "instance",
+   "of": 2,
+   "grid": [
+    5,
+    3,
+    1
+   ],
+   "spacing": [
+    0.8,
+    0.8,
+    0
+   ],
+   "jitter": 0.2,
+   "spin": 3.14,
+   "seed": 7,
+   "loc": [
+    0,
+    1.5,
+    0.6
+   ]
+  },
+  {
+   "name": "bola",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "sphere",
+    "r": 0.3
+   },
+   "loc": [
+    -1,
+    -0.5,
+    2.5
+   ],
+   "mat": "bola",
+   "rigid": {
+    "type": "active",
+    "bounce": 0.5,
+    "vel": [
+     1,
+     0,
+     0
+    ]
+   }
+  }
+ ]
+}

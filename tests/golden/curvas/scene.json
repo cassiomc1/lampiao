@@ -1,0 +1,218 @@
+{
+ "width": 320,
+ "height": 180,
+ "ss": 1,
+ "fps": 24,
+ "world": {
+  "color": [
+   0.2,
+   0.22,
+   0.26
+  ]
+ },
+ "materials": {
+  "chao": {
+   "base": [
+    0.6,
+    0.6,
+    0.6
+   ],
+   "rough": 0.7
+  },
+  "cor": {
+   "base": [
+    0.8,
+    0.1,
+    0.1
+   ],
+   "rough": 0.4
+  }
+ },
+ "objects": [
+  {
+   "name": "chao",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "plane",
+    "size": [
+     14,
+     14
+    ]
+   },
+   "mat": "chao"
+  },
+  {
+   "name": "sol",
+   "kind": "light",
+   "type": "SUN",
+   "energy": 3,
+   "size": 0.05,
+   "rot": [
+    0.9,
+    0.2,
+    0.6
+   ]
+  },
+  {
+   "name": "caixa",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "box",
+    "size": [
+     0.8,
+     0.8,
+     0.8
+    ]
+   },
+   "loc": [
+    -2,
+    0,
+    0.4
+   ],
+   "mat": "cor"
+  },
+  {
+   "name": "bola",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "sphere",
+    "r": 0.4
+   },
+   "loc": [
+    1.5,
+    0,
+    2
+   ],
+   "mat": "cor"
+  }
+ ],
+ "anim": [
+  {
+   "path": "objects.caixa.loc",
+   "keys": [
+    [
+     1,
+     [
+      -2,
+      0,
+      0.4
+     ]
+    ],
+    [
+     12,
+     [
+      0,
+      1,
+      0.4
+     ]
+    ],
+    [
+     24,
+     [
+      2,
+      0,
+      0.4
+     ]
+    ]
+   ]
+  },
+  {
+   "path": "objects.caixa.rot",
+   "keys": [
+    [
+     1,
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    [
+     24,
+     [
+      0,
+      0,
+      3.14
+     ]
+    ]
+   ],
+   "interp": "cubic_in_out"
+  },
+  {
+   "path": "objects.bola.loc",
+   "keys": [
+    [
+     1,
+     [
+      1.5,
+      0,
+      2.5
+     ]
+    ],
+    [
+     24,
+     [
+      1.5,
+      0,
+      0.4
+     ]
+    ]
+   ],
+   "interp": "bounce_out"
+  },
+  {
+   "path": "materials.cor.base",
+   "keys": [
+    [
+     1,
+     [
+      0.8,
+      0.1,
+      0.1
+     ]
+    ],
+    [
+     24,
+     [
+      0.1,
+      0.3,
+      0.9
+     ]
+    ]
+   ],
+   "interp": "linear"
+  },
+  {
+   "path": "camera.lens",
+   "keys": [
+    [
+     1,
+     28
+    ],
+    [
+     24,
+     40
+    ]
+   ],
+   "interp": "sine"
+  },
+  {
+   "path": "objects.sol.energy",
+   "keys": [
+    [
+     1,
+     1
+    ],
+    [
+     8,
+     4,
+     "constant"
+    ],
+    [
+     24,
+     2
+    ]
+   ]
+  }
+ ]
+}

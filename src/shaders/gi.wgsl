@@ -25,11 +25,13 @@ fn fs(i: GsOut) -> @location(0) vec4f {
     let dims = vec2i(textureDimensions(t_depth));
     let pc = clamp(vec2i(i.uv * vec2f(dims)), vec2i(0), dims - 1);
     let d = textureLoad(t_depth, pc, 0);
-    if (d <= 0.0) { return vec4f(0.0, 0.0, 0.0, 1.0); }
     let ro = fr.cam_pos.xyz;
     let wp = wp_at(i.uv, d);
-    if (distance(wp, ro) > 45.0) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+    // derivadas antes de qualquer saída: dentro de um desvio elas usam vizinhos que já saíram do shader
+    // (valor indefinido na GPU, e a imagem mudava de uma execução para outra)
     let nn = cross(dpdx(wp), dpdy(wp));
+    if (d <= 0.0) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+    if (distance(wp, ro) > 45.0) { return vec4f(0.0, 0.0, 0.0, 1.0); }
     if (dot(nn, nn) < 1e-14) { return vec4f(0.0, 0.0, 0.0, 1.0); }
     var n = normalize(nn);
     if (dot(n, ro - wp) < 0.0) { n = -n; }

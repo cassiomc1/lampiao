@@ -34,6 +34,7 @@ struct Mat {
     f: vec4f,     // tem relevo, relevo é normal map, tem tex. de emissão, tem metal/rugosidade
     flame: vec4f, // máscara da chama: brilho 0..1, altura 0..1
     g: vec4f,     // x alpha test
+    x: vec4f,     // x id do grafo de nós + 1, y relevo do grafo (m)
 };
 
 @group(0) @binding(0) var<uniform> fr: Frame;

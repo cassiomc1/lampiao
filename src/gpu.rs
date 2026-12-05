@@ -29,6 +29,8 @@ pub struct MatU {
     pub f: [f32; 4],
     pub flame: [f32; 4],
     pub g: [f32; 4],
+    /// x: id do grafo de nós + 1 (0 = sem grafo), y: relevo do grafo (m por unidade de altura)
+    pub x: [f32; 4],
 }
 
 #[repr(C)]
@@ -247,8 +249,13 @@ fn post_uniforms(iw: u32, ih: u32, bloom_sizes: &[(u32, u32)], post: (f32, f32, 
     posts
 }
 
+/// Shader do passe principal: comum + biblioteca de nós + grafos dos materiais (gerados) + main.wgsl.
+pub fn main_src(graphs: &str) -> String {
+    format!("{}\n{}\n{graphs}\n{}", include_str!("shaders/common.wgsl"), crate::nodes::LIB, include_str!("shaders/main.wgsl"))
+}
+
 impl Gpu {
-    pub fn new(shadow_res: u32) -> anyhow::Result<Gpu> {
+    pub fn new(shadow_res: u32, graphs: &str) -> anyhow::Result<Gpu> {
         let inst = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::PRIMARY, ..Default::default() });
         let adapter = pollster::block_on(inst.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -271,7 +278,7 @@ impl Gpu {
         let common = include_str!("shaders/common.wgsl");
         let sm_main = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("main"),
-            source: wgpu::ShaderSource::Wgsl(format!("{common}\n{}", include_str!("shaders/main.wgsl")).into()),
+            source: wgpu::ShaderSource::Wgsl(main_src(graphs).into()),
         });
         let sm_fog = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fog"),
@@ -1180,20 +1187,20 @@ mod tests {
     #[test]
     fn frame_uniform_tem_512_bytes_com_as_bandeiras() {
         assert_eq!(std::mem::size_of::<FrameU>(), 512);
-        assert_eq!(std::mem::size_of::<MatU>(), 144);
+        assert_eq!(std::mem::size_of::<MatU>(), 160);
     }
 
     #[test]
     fn nuevos_shaders_valem_e_o_frame_leva_flags_antes_das_nuvens() {
         for src in [
-            format!("{}\n{}", include_str!("shaders/common.wgsl"), include_str!("shaders/main.wgsl")),
+            main_src(&crate::nodes::empty()),
             format!("{}\n{}", include_str!("shaders/common.wgsl"), include_str!("shaders/gi.wgsl")),
             include_str!("shaders/gi_add.wgsl").to_string(),
             include_str!("shaders/shadow.wgsl").to_string(),
         ] {
             validate_shader(&src);
         }
-        let module = validate_shader(&format!("{}\n{}", include_str!("shaders/common.wgsl"), include_str!("shaders/main.wgsl")));
+        let module = validate_shader(&main_src(&crate::nodes::empty()));
         let frame = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("Frame")).expect("Frame").1;
         let naga::TypeInner::Struct { members, .. } = &frame.inner else { panic!("Frame é struct") };
         let names: Vec<&str> = members.iter().map(|m| m.name.as_deref().unwrap_or("")).collect();

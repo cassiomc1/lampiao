@@ -1,0 +1,606 @@
+//! Nós de material: o grafo (`nodes` + `out`) de cada material vira uma função WGSL, compilada no carregamento e
+//! chamada pelos dois motores (raster e path). As funções dos nós estão em `shaders/nodes_lib.wgsl`.
+
+use crate::scene::Material;
+use anyhow::{anyhow, bail, Context};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write;
+
+/// Biblioteca WGSL dos nós (comum aos dois motores).
+pub const LIB: &str = include_str!("shaders/nodes_lib.wgsl");
+
+/// Saídas do material que um grafo pode ligar: (nome, tipo, bandeira, campo de NOut).
+const OUTS: &[(&str, T, u32, &str)] = &[
+    ("base", T::C, 1, "base"),
+    ("alpha", T::F, 2, "alpha"),
+    ("rough", T::F, 4, "rough"),
+    ("metal", T::F, 8, "metal"),
+    ("emit", T::C, 16, "emit"),
+    ("height", T::F, 32, "height"),
+    ("transm", T::F, 64, "transm"),
+];
+pub const F_ALPHA: u32 = 2;
+pub const F_EMIT: u32 = 16;
+pub const F_HEIGHT: u32 = 32;
+pub const F_TRANSM: u32 = 64;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum T {
+    F, // número
+    V, // vetor (vira número pela média)
+    C, // cor (vira número pela luminância)
+}
+
+#[derive(Clone, Copy)]
+enum Def {
+    F(f32),
+    V([f32; 3]),
+    /// expressão do contexto (tipo vetor), ex.: coordenada "generated"
+    Ctx(&'static str),
+}
+
+struct Spec {
+    ty: &'static str,
+    ins: &'static [(&'static str, T, Def)],
+    params: &'static [&'static str],
+    /// (nome, tipo, expressão; `$` = variável do nó). A primeira é a saída padrão.
+    outs: &'static [(&'static str, T, &'static str)],
+}
+
+const GEN: Def = Def::Ctx("c.gen");
+const UV: Def = Def::Ctx("vec3f(c.uv, 0.0)");
+const fn f(x: f32) -> Def { Def::F(x) }
+const fn v(x: f32) -> Def { Def::V([x, x, x]) }
+
+const SPECS: &[Spec] = &[
+    Spec { ty: "coord", ins: &[], params: &[], outs: &[
+        ("generated", T::V, "c.gen"), ("object", T::V, "c.obj"), ("uv", T::V, "vec3f(c.uv, 0.0)"), ("position", T::V, "c.wpos"),
+        ("normal", T::V, "c.n"), ("incoming", T::V, "c.v"), ("reflection", T::V, "reflect(-c.v, c.n)"),
+    ] },
+    Spec { ty: "time", ins: &[], params: &[], outs: &[("value", T::F, "c.t")] },
+    Spec { ty: "value", ins: &[("value", T::F, f(0.5))], params: &[], outs: &[("value", T::F, "$")] },
+    Spec { ty: "rgb", ins: &[("color", T::C, v(0.8))], params: &[], outs: &[("color", T::C, "$")] },
+    Spec { ty: "noise", ins: &[("vector", T::V, GEN), ("scale", T::F, f(5.0)), ("detail", T::F, f(2.0)), ("roughness", T::F, f(0.5)), ("distortion", T::F, f(0.0)), ("lacunarity", T::F, f(2.0))],
+        params: &[], outs: &[("fac", T::F, "$.a.w"), ("color", T::C, "$.a.xyz")] },
+    Spec { ty: "white_noise", ins: &[("vector", T::V, GEN)], params: &[], outs: &[("value", T::F, "$.a.w"), ("color", T::C, "$.a.xyz")] },
+    Spec { ty: "voronoi", ins: &[("vector", T::V, GEN), ("scale", T::F, f(5.0)), ("randomness", T::F, f(1.0))], params: &["metric", "feature"],
+        outs: &[("distance", T::F, "$.a.w"), ("color", T::C, "$.a.xyz"), ("position", T::V, "$.b.xyz")] },
+    Spec { ty: "wave", ins: &[("vector", T::V, GEN), ("scale", T::F, f(5.0)), ("distortion", T::F, f(0.0)), ("detail", T::F, f(2.0)), ("detail_scale", T::F, f(1.0)), ("detail_roughness", T::F, f(0.5)), ("phase", T::F, f(0.0))],
+        params: &["wave", "direction", "profile"], outs: &[("color", T::C, "$.a.xyz"), ("fac", T::F, "$.a.w")] },
+    Spec { ty: "checker", ins: &[("vector", T::V, GEN), ("color1", T::C, v(0.8)), ("color2", T::C, v(0.2)), ("scale", T::F, f(5.0))],
+        params: &[], outs: &[("color", T::C, "$.a.xyz"), ("fac", T::F, "$.a.w")] },
+    Spec { ty: "gradient", ins: &[("vector", T::V, GEN)], params: &["kind"], outs: &[("color", T::C, "$.a.xyz"), ("fac", T::F, "$.a.w")] },
+    Spec { ty: "brick", ins: &[("vector", T::V, GEN), ("color1", T::C, v(0.8)), ("color2", T::C, v(0.2)), ("mortar", T::C, v(0.0)), ("scale", T::F, f(5.0)),
+            ("mortar_size", T::F, f(0.02)), ("mortar_smooth", T::F, f(0.1)), ("bias", T::F, f(0.0)), ("brick_width", T::F, f(0.5)), ("row_height", T::F, f(0.25)),
+            ("offset", T::F, f(0.5)), ("offset_frequency", T::F, f(2.0)), ("squash", T::F, f(1.0)), ("squash_frequency", T::F, f(2.0))],
+        params: &[], outs: &[("color", T::C, "$.a.xyz"), ("fac", T::F, "$.a.w")] },
+    Spec { ty: "image", ins: &[("vector", T::V, UV)], params: &["tex"], outs: &[("color", T::C, "$.a.xyz"), ("alpha", T::F, "$.a.w")] },
+    Spec { ty: "ramp", ins: &[("fac", T::F, f(0.5))], params: &["stops", "interp"], outs: &[("color", T::C, "$.a.xyz"), ("alpha", T::F, "$.a.w")] },
+    Spec { ty: "math", ins: &[("a", T::F, f(0.5)), ("b", T::F, f(0.5)), ("c", T::F, f(0.5))], params: &["op", "clamp"], outs: &[("value", T::F, "$")] },
+    Spec { ty: "vmath", ins: &[("a", T::V, v(0.0)), ("b", T::V, v(0.0)), ("c", T::V, v(0.0)), ("scale", T::F, f(1.0))], params: &["op"],
+        outs: &[("vector", T::V, "$.a.xyz"), ("value", T::F, "$.a.w")] },
+    Spec { ty: "mix", ins: &[("fac", T::F, f(0.5)), ("a", T::C, v(0.5)), ("b", T::C, v(0.5))], params: &["mode", "clamp"], outs: &[("color", T::C, "$")] },
+    Spec { ty: "hsv", ins: &[("hue", T::F, f(0.5)), ("saturation", T::F, f(1.0)), ("value", T::F, f(1.0)), ("fac", T::F, f(1.0)), ("color", T::C, v(0.8))],
+        params: &[], outs: &[("color", T::C, "$")] },
+    Spec { ty: "invert", ins: &[("fac", T::F, f(1.0)), ("color", T::C, v(0.0))], params: &[], outs: &[("color", T::C, "$")] },
+    Spec { ty: "bright_contrast", ins: &[("color", T::C, v(1.0)), ("bright", T::F, f(0.0)), ("contrast", T::F, f(0.0))], params: &[], outs: &[("color", T::C, "$")] },
+    Spec { ty: "gamma", ins: &[("color", T::C, v(1.0)), ("gamma", T::F, f(1.0))], params: &[], outs: &[("color", T::C, "$")] },
+    Spec { ty: "rgb_to_bw", ins: &[("color", T::C, v(0.5))], params: &[], outs: &[("value", T::F, "$")] },
+    Spec { ty: "separate", ins: &[("vector", T::V, v(0.0))], params: &[], outs: &[
+        ("x", T::F, "$.x"), ("y", T::F, "$.y"), ("z", T::F, "$.z"), ("r", T::F, "$.x"), ("g", T::F, "$.y"), ("b", T::F, "$.z"),
+    ] },
+    Spec { ty: "combine", ins: &[("x", T::F, f(0.0)), ("y", T::F, f(0.0)), ("z", T::F, f(0.0))], params: &[], outs: &[("vector", T::V, "$"), ("color", T::C, "$")] },
+    Spec { ty: "mapping", ins: &[("vector", T::V, GEN), ("location", T::V, v(0.0)), ("rotation", T::V, v(0.0)), ("scale", T::V, v(1.0))], params: &["kind"],
+        outs: &[("vector", T::V, "$")] },
+    Spec { ty: "map_range", ins: &[("value", T::F, f(1.0)), ("from_min", T::F, f(0.0)), ("from_max", T::F, f(1.0)), ("to_min", T::F, f(0.0)), ("to_max", T::F, f(1.0)), ("steps", T::F, f(4.0))],
+        params: &["interp", "clamp"], outs: &[("result", T::F, "$")] },
+    Spec { ty: "clamp", ins: &[("value", T::F, f(1.0)), ("min", T::F, f(0.0)), ("max", T::F, f(1.0))], params: &["kind"], outs: &[("result", T::F, "$")] },
+    Spec { ty: "fresnel", ins: &[("ior", T::F, f(1.45))], params: &[], outs: &[("fac", T::F, "$")] },
+    Spec { ty: "layer_weight", ins: &[("blend", T::F, f(0.5))], params: &[], outs: &[("fresnel", T::F, "$.a.x"), ("facing", T::F, "$.a.y")] },
+];
+
+/// Apelidos de entrada (combine aceita r/g/b).
+fn alias<'a>(ty: &str, k: &'a str) -> &'a str {
+    match (ty, k) {
+        ("combine", "r") => "x",
+        ("combine", "g") => "y",
+        ("combine", "b") => "z",
+        _ => k,
+    }
+}
+
+const MATH_OPS: &[&str] = &[
+    "add", "subtract", "multiply", "divide", "multiply_add", "power", "logarithm", "sqrt", "inverse_sqrt", "absolute", "exponent",
+    "minimum", "maximum", "less_than", "greater_than", "sign", "compare", "smooth_min", "smooth_max", "round", "floor", "ceil",
+    "truncate", "fraction", "modulo", "floored_modulo", "wrap", "snap", "pingpong", "sine", "cosine", "tangent", "arcsine",
+    "arccosine", "arctangent", "arctan2", "sinh", "cosh", "tanh", "radians", "degrees",
+];
+const MATH_ALIAS: &[(&str, &str)] = &[
+    ("+", "add"), ("-", "subtract"), ("*", "multiply"), ("/", "divide"), ("sub", "subtract"), ("mul", "multiply"), ("div", "divide"),
+    ("pow", "power"), ("log", "logarithm"), ("abs", "absolute"), ("exp", "exponent"), ("min", "minimum"), ("max", "maximum"),
+    ("lt", "less_than"), ("gt", "greater_than"), ("mod", "modulo"), ("fract", "fraction"), ("sin", "sine"), ("cos", "cosine"),
+    ("tan", "tangent"), ("asin", "arcsine"), ("acos", "arccosine"), ("atan", "arctangent"), ("atan2", "arctan2"),
+];
+const VMATH_OPS: &[&str] = &[
+    "add", "subtract", "multiply", "divide", "multiply_add", "cross_product", "project", "reflect", "dot_product", "distance",
+    "length", "scale", "normalize", "absolute", "minimum", "maximum", "floor", "ceil", "fraction", "modulo", "wrap", "snap",
+    "sine", "cosine", "tangent",
+];
+const VMATH_ALIAS: &[(&str, &str)] = &[
+    ("+", "add"), ("-", "subtract"), ("*", "multiply"), ("/", "divide"), ("cross", "cross_product"), ("dot", "dot_product"),
+    ("abs", "absolute"), ("min", "minimum"), ("max", "maximum"), ("fract", "fraction"), ("mod", "modulo"), ("sin", "sine"),
+    ("cos", "cosine"), ("tan", "tangent"),
+];
+const MIX_MODES: &[&str] = &[
+    "mix", "add", "multiply", "screen", "overlay", "subtract", "divide", "difference", "darken", "lighten", "dodge", "burn",
+    "soft_light", "linear_light", "exclusion",
+];
+
+/// Um grafo compilado: id (1..) que vai no material e as saídas que ele liga (bandeiras F_*).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Graph {
+    pub id: u32,
+    pub sets: u32,
+}
+
+pub struct Compiled {
+    /// WGSL de todos os grafos + `node_graph`/`node_height` (sempre presentes, mesmo sem grafo)
+    pub wgsl: String,
+    pub graphs: HashMap<String, Graph>,
+}
+
+/// Código vazio: nenhum material com grafo (probe, testes).
+pub fn empty() -> String {
+    gen_dispatch(&[])
+}
+
+fn gen_dispatch(ids: &[(u32, bool)]) -> String {
+    let mut s = String::from("fn node_graph(id: u32, c: NCtx, d: NOut) -> NOut {\n    switch id {\n");
+    for (id, _) in ids {
+        let _ = writeln!(s, "        case {id}u: {{ return ng_{id}(c, d); }}");
+    }
+    s.push_str("        default: { return d; }\n    }\n}\nfn node_height(id: u32, c: NCtx) -> f32 {\n    switch id {\n");
+    for (id, h) in ids {
+        if *h {
+            let _ = writeln!(s, "        case {id}u: {{ return nh_{id}(c); }}");
+        }
+    }
+    s.push_str("        default: { return 0.0; }\n    }\n}\n");
+    s
+}
+
+/// Compila os grafos dos materiais (na ordem dada; ids 1, 2, …).
+pub fn compile(mats: &[(&String, &Material)]) -> anyhow::Result<Compiled> {
+    let mut wgsl = String::new();
+    let mut graphs = HashMap::new();
+    let mut ids = Vec::new();
+    for (name, m) in mats {
+        if m.nodes.is_none() && m.out.is_none() {
+            continue;
+        }
+        let id = ids.len() as u32 + 1;
+        let (code, sets) = compile_one(id, m).with_context(|| format!("material \"{name}\""))?;
+        wgsl.push_str(&code);
+        ids.push((id, sets & F_HEIGHT != 0));
+        graphs.insert((*name).clone(), Graph { id, sets });
+    }
+    wgsl.push_str(&gen_dispatch(&ids));
+    Ok(Compiled { wgsl, graphs })
+}
+
+struct Node<'a> {
+    name: &'a str,
+    spec: &'static Spec,
+    obj: &'a serde_json::Map<String, Value>,
+}
+
+struct Ctx<'a> {
+    id: u32,
+    nodes: Vec<Node<'a>>,
+    ix: HashMap<&'a str, usize>,
+    mat: &'a Material,
+}
+
+fn lit(x: f64) -> anyhow::Result<String> {
+    anyhow::ensure!(x.is_finite(), "número inválido");
+    Ok(format!("{:?}", x as f32))
+}
+
+fn conv(e: String, from: T, to: T) -> String {
+    match (from, to) {
+        (T::F, T::F) | (T::V, T::V) | (T::C, T::C) | (T::V, T::C) | (T::C, T::V) => e,
+        (T::F, _) => format!("vec3f({e})"),
+        (T::V, T::F) => format!("nl_avg({e})"),
+        (T::C, T::F) => format!("nl_lum({e})"),
+    }
+}
+
+fn vec_lit(a: &[Value]) -> anyhow::Result<String> {
+    anyhow::ensure!(a.len() == 3 || a.len() == 4, "vetor/cor precisa de 3 números (ou 4, o alfa é ignorado)");
+    let xs: Vec<String> = a[..3].iter().map(|x| x.as_f64().ok_or_else(|| anyhow!("vetor com item não numérico")).and_then(lit)).collect::<anyhow::Result<_>>()?;
+    Ok(format!("vec3f({}, {}, {})", xs[0], xs[1], xs[2]))
+}
+
+impl<'a> Ctx<'a> {
+    /// Nó e saída de um link "nó" ou "nó.saída".
+    fn link(&self, s: &str) -> anyhow::Result<(usize, usize)> {
+        let (n, o) = if self.ix.contains_key(s) {
+            (s, None)
+        } else if let Some((a, b)) = s.rsplit_once('.') {
+            (a, Some(b))
+        } else {
+            (s, None)
+        };
+        let k = *self.ix.get(n).ok_or_else(|| anyhow!("link para nó inexistente \"{n}\""))?;
+        let sp = self.nodes[k].spec;
+        let oi = match o {
+            None => 0,
+            Some(o) => sp.outs.iter().position(|x| x.0 == o).ok_or_else(|| {
+                anyhow!("nó \"{n}\" ({}) não tem a saída \"{o}\" (tem {:?})", sp.ty, sp.outs.iter().map(|x| x.0).collect::<Vec<_>>())
+            })?,
+        };
+        Ok((k, oi))
+    }
+
+    fn out_expr(&self, k: usize, oi: usize) -> (String, T) {
+        let (_, t, e) = self.nodes[k].spec.outs[oi];
+        (e.replace('$', &format!("n{k}")), t)
+    }
+
+    /// Expressão (já convertida para `want`) de um valor de entrada.
+    fn value(&self, v: &Value, want: T) -> anyhow::Result<String> {
+        match v {
+            Value::Number(x) => {
+                let e = lit(x.as_f64().unwrap_or(f64::NAN))?;
+                Ok(conv(e, T::F, want))
+            }
+            Value::Array(a) => {
+                anyhow::ensure!(want != T::F, "esperava um número, veio uma lista");
+                vec_lit(a)
+            }
+            Value::String(s) => {
+                let (k, oi) = self.link(s)?;
+                let (e, t) = self.out_expr(k, oi);
+                Ok(conv(e, t, want))
+            }
+            _ => bail!("valor inválido {v} (use número, [r, g, b] ou \"nó.saída\")"),
+        }
+    }
+
+    /// Nós dos quais a expressão depende (links).
+    fn deps(&self, k: usize) -> anyhow::Result<Vec<usize>> {
+        let mut d = Vec::new();
+        let n = &self.nodes[k];
+        for (key, val) in n.obj {
+            let key = alias(n.spec.ty, key);
+            if n.spec.ins.iter().any(|i| i.0 == key) {
+                if let Value::String(s) = val {
+                    d.push(self.link(s).with_context(|| format!("nó \"{}\", entrada \"{key}\"", n.name))?.0);
+                }
+            }
+        }
+        Ok(d)
+    }
+
+    /// Ordem topológica (dependências antes) dos nós alcançáveis a partir de `roots`.
+    fn order(&self, roots: &[usize]) -> anyhow::Result<Vec<usize>> {
+        let mut st = vec![0u8; self.nodes.len()]; // 0 não visto, 1 na pilha, 2 pronto
+        let mut out = Vec::new();
+        fn visit(c: &Ctx, k: usize, st: &mut Vec<u8>, out: &mut Vec<usize>) -> anyhow::Result<()> {
+            match st[k] {
+                2 => return Ok(()),
+                1 => bail!("ciclo no grafo passando pelo nó \"{}\"", c.nodes[k].name),
+                _ => {}
+            }
+            st[k] = 1;
+            for d in c.deps(k)? {
+                visit(c, d, st, out)?;
+            }
+            st[k] = 2;
+            out.push(k);
+            Ok(())
+        }
+        for &r in roots {
+            visit(self, r, &mut st, &mut out)?;
+        }
+        Ok(out)
+    }
+
+    fn enm(&self, n: &Node, key: &str, names: &[&str], aliases: &[(&str, &str)], def: u32) -> anyhow::Result<u32> {
+        let Some(v) = n.obj.get(key) else { return Ok(def) };
+        let s = v.as_str().ok_or_else(|| anyhow!("nó \"{}\": \"{key}\" precisa ser texto", n.name))?;
+        let s = aliases.iter().find(|a| a.0 == s).map(|a| a.1).unwrap_or(s);
+        names.iter().position(|x| *x == s).map(|i| i as u32).ok_or_else(|| anyhow!("nó \"{}\": \"{key}\": \"{s}\" (use {:?})", n.name, names))
+    }
+
+    fn flag(&self, n: &Node, key: &str, def: bool) -> anyhow::Result<bool> {
+        match n.obj.get(key) {
+            None => Ok(def),
+            Some(Value::Bool(b)) => Ok(*b),
+            Some(_) => bail!("nó \"{}\": \"{key}\" precisa ser true/false", n.name),
+        }
+    }
+
+    /// Linha `let nK = …;` do nó (e funções auxiliares, como a da rampa, em `aux`).
+    fn emit(&self, k: usize, aux: &mut String) -> anyhow::Result<Option<String>> {
+        let n = &self.nodes[k];
+        let sp = n.spec;
+        let mut a: Vec<String> = Vec::new();
+        let mut linked: Vec<bool> = Vec::new();
+        for (iname, t, def) in sp.ins {
+            let given = n.obj.iter().find(|(key, _)| alias(sp.ty, key) == *iname).map(|x| x.1);
+            linked.push(given.is_some());
+            a.push(match given {
+                Some(v) => self.value(v, *t).with_context(|| format!("nó \"{}\", entrada \"{iname}\"", n.name))?,
+                None => match def {
+                    Def::F(x) => conv(format!("{:?}", x), T::F, *t),
+                    Def::V(x) => format!("vec3f({:?}, {:?}, {:?})", x[0], x[1], x[2]),
+                    Def::Ctx(e) => e.to_string(),
+                },
+            });
+        }
+        let e = match sp.ty {
+            "coord" | "time" => return Ok(None),
+            "value" => a[0].clone(),
+            "rgb" => a[0].clone(),
+            "noise" => format!("nl_noise({}, {}, {}, {}, {}, {})", a[0], a[1], a[2], a[3], a[4], a[5]),
+            "white_noise" => format!("nl_white({})", a[0]),
+            "voronoi" => {
+                let m = self.enm(n, "metric", &["euclidean", "manhattan", "chebyshev"], &[], 0)?;
+                let f = self.enm(n, "feature", &["f1", "f2", "distance_to_edge"], &[("edge", "distance_to_edge")], 0)?;
+                format!("nl_voronoi({}, {}, {}, {m}u, {f}u)", a[0], a[1], a[2])
+            }
+            "wave" => {
+                let w = self.enm(n, "wave", &["bands", "rings"], &[], 0)?;
+                let d = self.enm(n, "direction", &["x", "y", "z", "diagonal"], &[("spherical", "diagonal")], if w == 1 { 3 } else { 0 })?;
+                let p = self.enm(n, "profile", &["sin", "saw", "tri"], &[("sine", "sin"), ("triangle", "tri")], 0)?;
+                format!("nl_wave({}, {}, {}, {}, {}, {}, {}, {w}u, {d}u, {p}u)", a[0], a[1], a[2], a[3], a[4], a[5], a[6])
+            }
+            "checker" => format!("nl_checker({}, {}, {}, {})", a[0], a[1], a[2], a[3]),
+            "gradient" => {
+                let g = self.enm(n, "kind", &["linear", "quadratic", "easing", "diagonal", "spherical", "quadratic_sphere", "radial"], &[], 0)?;
+                format!("nl_gradient({}, {g}u)", a[0])
+            }
+            "brick" => format!("nl_brick({})", a.join(", ")),
+            "image" => {
+                let slot = self.enm(n, "tex", &["albedo", "emit", "bump"], &[], 0)?;
+                let m = self.mat;
+                let have = [m.albedo_tex.is_some(), m.emit_tex.is_some(), m.bump_tex.is_some()][slot as usize];
+                anyhow::ensure!(have, "nó \"{}\": tex \"{}\" mas o material não tem {}_tex", n.name, ["albedo", "emit", "bump"][slot as usize], ["albedo", "emit", "bump"][slot as usize]);
+                format!("NR(n_img({slot}u, ({}).xy, {}u, c), vec4f(0.0))", a[0], linked[0] as u32)
+            }
+            "ramp" => {
+                let interp = self.enm(n, "interp", &["linear", "constant", "ease"], &[], 0)?;
+                let fname = format!("nr_{}_{k}", self.id);
+                aux.push_str(&ramp_fn(&fname, n.obj.get("stops"), interp).with_context(|| format!("nó \"{}\"", n.name))?);
+                format!("{fname}({})", a[0])
+            }
+            "math" => {
+                let op = self.enm(n, "op", MATH_OPS, MATH_ALIAS, 0)?;
+                let e = format!("nl_math({op}u, {}, {}, {})", a[0], a[1], a[2]);
+                if self.flag(n, "clamp", false)? { format!("clamp({e}, 0.0, 1.0)") } else { e }
+            }
+            "vmath" => {
+                let op = self.enm(n, "op", VMATH_OPS, VMATH_ALIAS, 0)?;
+                format!("nl_vmath({op}u, {}, {}, {}, {})", a[0], a[1], a[2], a[3])
+            }
+            "mix" => {
+                let md = self.enm(n, "mode", MIX_MODES, &[], 0)?;
+                let e = format!("nl_mix({md}u, {}, {}, {})", a[0], a[1], a[2]);
+                if self.flag(n, "clamp", false)? { format!("clamp({e}, vec3f(0.0), vec3f(1.0))") } else { e }
+            }
+            "hsv" => format!("nl_hsv({}, {}, {}, {}, {})", a[0], a[1], a[2], a[3], a[4]),
+            "invert" => format!("mix({1}, 1.0 - {1}, {0})", a[0], a[1]),
+            "bright_contrast" => format!("max((1.0 + {2}) * {0} + ({1} - {2} * 0.5), vec3f(0.0))", a[0], a[1], a[2]),
+            "gamma" => format!("pow(max({}, vec3f(0.0)), vec3f({}))", a[0], a[1]),
+            "rgb_to_bw" => format!("nl_lum({})", a[0]),
+            "separate" => a[0].clone(),
+            "combine" => format!("vec3f({}, {}, {})", a[0], a[1], a[2]),
+            "mapping" => {
+                let t = self.enm(n, "kind", &["point", "texture", "vector", "normal"], &[], 0)?;
+                format!("nl_mapping({}, {}, {}, {}, {t}u)", a[0], a[1], a[2], a[3])
+            }
+            "map_range" => {
+                let t = self.enm(n, "interp", &["linear", "stepped", "smoothstep", "smootherstep"], &[], 0)?;
+                let cl = self.flag(n, "clamp", true)?;
+                format!("nl_map_range({}, {}, {}, {}, {}, {}, {t}u, {cl})", a[0], a[1], a[2], a[3], a[4], a[5])
+            }
+            "clamp" => {
+                let t = self.enm(n, "kind", &["minmax", "range"], &[], 0)?;
+                if t == 0 { format!("clamp({0}, {1}, max({1}, {2}))", a[0], a[1], a[2]) } else { format!("clamp({0}, min({1}, {2}), max({1}, {2}))", a[0], a[1], a[2]) }
+            }
+            "fresnel" => format!("nl_fresnel({}, c)", a[0]),
+            "layer_weight" => format!("nl_layer_weight({}, c)", a[0]),
+            t => bail!("tipo de nó sem código: {t}"),
+        };
+        Ok(Some(format!("    let n{k} = {e};\n")))
+    }
+}
+
+/// Função WGSL da rampa de cores: paradas [[pos, [r,g,b]], [pos, [r,g,b,a]], …], interpolação 0 linear, 1 constante, 2 suave.
+fn ramp_fn(name: &str, stops: Option<&Value>, interp: u32) -> anyhow::Result<String> {
+    let st = stops.and_then(|v| v.as_array()).ok_or_else(|| anyhow!("rampa precisa de \"stops\": [[pos, [r, g, b]], …]"))?;
+    anyhow::ensure!(!st.is_empty(), "rampa sem paradas");
+    let mut ps: Vec<(f32, [f32; 4])> = Vec::new();
+    for s in st {
+        let a = s.as_array().filter(|a| a.len() == 2).ok_or_else(|| anyhow!("parada da rampa: [pos, [r, g, b]] ou [pos, [r, g, b, a]]"))?;
+        let p = a[0].as_f64().ok_or_else(|| anyhow!("posição da parada precisa ser número"))? as f32;
+        let c = a[1].as_array().filter(|c| c.len() == 3 || c.len() == 4).ok_or_else(|| anyhow!("cor da parada: [r, g, b] ou [r, g, b, a]"))?;
+        let mut col = [0.0, 0.0, 0.0, 1.0];
+        for (i, x) in c.iter().enumerate() {
+            col[i] = x.as_f64().ok_or_else(|| anyhow!("cor da parada com item não numérico"))? as f32;
+        }
+        anyhow::ensure!(p.is_finite() && col.iter().all(|x| x.is_finite()), "parada com número inválido");
+        ps.push((p, col));
+    }
+    ps.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let c4 = |c: [f32; 4]| format!("vec4f({:?}, {:?}, {:?}, {:?})", c[0], c[1], c[2], c[3]);
+    let mut s = format!("fn {name}(x: f32) -> NR {{\n    let t = clamp(x, 0.0, 1.0);\n    var c = {};\n", c4(ps[0].1));
+    for w in ps.windows(2) {
+        let ((p0, c0), (p1, c1)) = (w[0], w[1]);
+        let body = match interp {
+            1 => c4(c0),
+            _ => {
+                let e = if interp == 2 { "smoothstep(0.0, 1.0, u)" } else { "u" };
+                format!("mix({}, {}, {e})", c4(c0), c4(c1))
+            }
+        };
+        let _ = writeln!(s, "    if (t >= {:?}) {{ let u = clamp((t - {:?}) / {:?}, 0.0, 1.0); c = {body}; }}", p0, p0, (p1 - p0).max(1e-6));
+    }
+    let last = ps[ps.len() - 1];
+    let _ = writeln!(s, "    if (t >= {:?}) {{ c = {}; }}", last.0, c4(last.1));
+    s.push_str("    return NR(c, vec4f(0.0));\n}\n");
+    Ok(s)
+}
+
+fn compile_one(id: u32, m: &Material) -> anyhow::Result<(String, u32)> {
+    let empty = BTreeMap::new();
+    let nodes_in = m.nodes.as_ref().unwrap_or(&empty);
+    let outs = m.out.as_ref().ok_or_else(|| anyhow!("\"nodes\" sem \"out\": diga quais saídas o grafo liga (base, rough, emit, height…)"))?;
+    let mut nodes = Vec::new();
+    let mut ix = HashMap::new();
+    for (name, v) in nodes_in {
+        let obj = v.as_object().ok_or_else(|| anyhow!("nó \"{name}\" precisa ser um objeto {{\"type\": …}}"))?;
+        let ty = obj.get("type").and_then(|t| t.as_str()).ok_or_else(|| anyhow!("nó \"{name}\" sem \"type\""))?;
+        let spec = SPECS.iter().find(|s| s.ty == ty).ok_or_else(|| {
+            anyhow!("nó \"{name}\": tipo \"{ty}\" desconhecido (use {:?})", SPECS.iter().map(|s| s.ty).collect::<Vec<_>>())
+        })?;
+        for key in obj.keys() {
+            let k = alias(ty, key);
+            anyhow::ensure!(
+                k == "type" || spec.ins.iter().any(|i| i.0 == k) || spec.params.contains(&k),
+                "nó \"{name}\" ({ty}): campo \"{key}\" desconhecido (entradas {:?}, opções {:?})",
+                spec.ins.iter().map(|i| i.0).collect::<Vec<_>>(),
+                spec.params
+            );
+        }
+        ix.insert(name.as_str(), nodes.len());
+        nodes.push(Node { name, spec, obj });
+    }
+    let cx = Ctx { id, nodes, ix, mat: m };
+    // valida todos os nós (inclusive os que nenhuma saída usa) e os links
+    for k in 0..cx.nodes.len() {
+        cx.deps(k)?;
+    }
+    let mut sets = 0u32;
+    let mut roots = Vec::new();
+    let mut h_roots = Vec::new();
+    for (oname, ov) in outs {
+        let (_, _, flag, _) = OUTS.iter().find(|o| o.0 == oname).ok_or_else(|| anyhow!("saída \"{oname}\" desconhecida (use {:?})", OUTS.iter().map(|o| o.0).collect::<Vec<_>>()))?;
+        sets |= flag;
+        if let Value::String(s) = ov {
+            let k = cx.link(s).with_context(|| format!("out.{oname}"))?.0;
+            roots.push(k);
+            if *flag == F_HEIGHT {
+                h_roots.push(k);
+            }
+        }
+    }
+    let mut aux = String::new();
+    let mut body = String::new();
+    for k in cx.order(&roots)? {
+        if let Some(l) = cx.emit(k, &mut aux)? {
+            body.push_str(&l);
+        }
+    }
+    let mut s = String::new();
+    let _ = writeln!(s, "fn ng_{id}(c: NCtx, d: NOut) -> NOut {{\n    var o = d;");
+    s.push_str(&body);
+    for (oname, ov) in outs {
+        let (_, t, flag, field) = OUTS.iter().find(|o| o.0 == oname).unwrap();
+        let e = cx.value(ov, *t).with_context(|| format!("out.{oname}"))?;
+        let _ = writeln!(s, "    o.{field} = {e};\n    o.flags |= {flag}u;");
+    }
+    s.push_str("    return o;\n}\n");
+    if let Some(hv) = outs.get("height") {
+        let mut hb = String::new();
+        let mut dummy = String::new();
+        for k in cx.order(&h_roots)? {
+            if let Some(l) = cx.emit(k, &mut dummy)? {
+                hb.push_str(&l);
+            }
+        }
+        let _ = writeln!(s, "fn nh_{id}(c: NCtx) -> f32 {{\n{hb}    return {};\n}}", cx.value(hv, T::F)?);
+    }
+    Ok((format!("{aux}{s}"), sets))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wgpu::naga;
+
+    fn mat(j: &str) -> Material {
+        serde_json::from_str(j).unwrap()
+    }
+    fn validate(code: &str) {
+        let src = format!("const PI: f32 = 3.14159265;\nfn n_img(slot: u32, uv: vec2f, lk: u32, c: NCtx) -> vec4f {{ return vec4f(uv, 0.0, 1.0); }}\n{LIB}\n{code}");
+        let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}\n{src}", e.emit_to_string(&src)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+            .validate(&m)
+            .unwrap_or_else(|e| panic!("{e:?}\n{src}"));
+    }
+
+    #[test]
+    fn grafo_vazio_valida() {
+        validate(&empty());
+    }
+
+    #[test]
+    fn todos_os_nos_compilam() {
+        let m = mat(r#"{"albedo_tex": "a.png", "nodes": {
+            "co": {"type": "coord"}, "t": {"type": "time"}, "v": {"type": "value", "value": 2},
+            "c": {"type": "rgb", "color": [1, 0, 0]},
+            "n": {"type": "noise", "vector": "co.object", "scale": "v", "detail": 3.5, "distortion": 0.2},
+            "w": {"type": "white_noise"}, "vo": {"type": "voronoi", "feature": "distance_to_edge", "metric": "manhattan"},
+            "wa": {"type": "wave", "wave": "rings", "profile": "saw", "distortion": 2},
+            "ch": {"type": "checker", "color1": "c"}, "g": {"type": "gradient", "kind": "radial"},
+            "b": {"type": "brick", "mortar_size": 0.05}, "im": {"type": "image", "vector": "mp"},
+            "r": {"type": "ramp", "fac": "n", "stops": [[0, [0, 0, 0]], [0.4, [1, 0.5, 0, 0.5]], [1, [1, 1, 1]]], "interp": "ease"},
+            "m": {"type": "math", "op": "pingpong", "a": "t", "b": 0.3, "clamp": true},
+            "vm": {"type": "vmath", "op": "cross", "a": "co.normal", "b": [0, 0, 1]},
+            "mx": {"type": "mix", "mode": "overlay", "fac": "m", "a": "r", "b": "ch"},
+            "h": {"type": "hsv", "color": "mx", "hue": 0.6}, "i": {"type": "invert", "color": "h"},
+            "bc": {"type": "bright_contrast", "color": "i", "contrast": 0.2}, "ga": {"type": "gamma", "color": "bc", "gamma": 2.2},
+            "bw": {"type": "rgb_to_bw", "color": "ga"}, "s": {"type": "separate", "vector": "vm.vector"},
+            "cb": {"type": "combine", "r": "s.x", "g": "bw", "b": "vo"}, "mp": {"type": "mapping", "kind": "texture", "scale": [2, 2, 2]},
+            "mr": {"type": "map_range", "value": "wa.fac", "interp": "smootherstep"}, "cl": {"type": "clamp", "value": "mr", "kind": "range"},
+            "f": {"type": "fresnel"}, "lw": {"type": "layer_weight"}
+        }, "out": {"base": "cb", "rough": "cl", "metal": "f", "emit": "im", "alpha": "lw.facing", "height": "b.fac", "transm": "g.fac"}}"#);
+        let names = [String::from("x")];
+        let c = compile(&[(&names[0], &m)]).unwrap();
+        assert_eq!(c.graphs["x"], Graph { id: 1, sets: 127 });
+        assert!(c.wgsl.contains("fn nh_1"));
+        validate(&c.wgsl);
+    }
+
+    #[test]
+    fn erros_claros() {
+        let names = [String::from("x")];
+        let err = |j: &str| format!("{:#}", compile(&[(&names[0], &mat(j))]).err().expect("devia falhar"));
+        assert!(err(r#"{"nodes": {"a": {"type": "math", "a": "b"}, "b": {"type": "math", "a": "a"}}, "out": {"rough": "a"}}"#).contains("ciclo"));
+        assert!(err(r#"{"nodes": {"a": {"type": "nois"}}, "out": {"rough": "a"}}"#).contains("desconhecido"));
+        assert!(err(r#"{"nodes": {"a": {"type": "noise", "scal": 3}}, "out": {"rough": "a"}}"#).contains("\"scal\""));
+        assert!(err(r#"{"nodes": {"a": {"type": "noise"}}, "out": {"rough": "a.colour"}}"#).contains("colour"));
+        assert!(err(r#"{"nodes": {"a": {"type": "noise"}}, "out": {"rough": "z"}}"#).contains("\"z\""));
+        assert!(err(r#"{"nodes": {"a": {"type": "image", "tex": "bump"}}, "out": {"rough": "a"}}"#).contains("bump_tex"));
+        assert!(err(r#"{"nodes": {"a": {"type": "math", "op": "foo"}}, "out": {"rough": "a"}}"#).contains("foo"));
+        assert!(err(r#"{"nodes": {"a": {"type": "noise"}}}"#).contains("\"out\""));
+        assert!(err(r#"{"nodes": {"a": {"type": "noise"}}, "out": {"cor": "a"}}"#).contains("cor"));
+    }
+
+    #[test]
+    fn conversoes_e_padroes() {
+        let names = [String::from("x")];
+        let m = mat(r#"{"nodes": {"p": {"type": "coord"}, "n": {"type": "noise"}}, "out": {"rough": "p.position", "base": "n.fac", "metal": "n.color", "emit": 2}}"#);
+        let c = compile(&[(&names[0], &m)]).unwrap();
+        assert!(c.wgsl.contains("o.rough = nl_avg(c.wpos)"), "{}", c.wgsl);
+        assert!(c.wgsl.contains("o.base = vec3f(n0.a.w)"), "{}", c.wgsl);
+        assert!(c.wgsl.contains("o.metal = nl_lum(n0.a.xyz)"), "{}", c.wgsl);
+        assert!(c.wgsl.contains("o.emit = vec3f(2.0)"), "{}", c.wgsl);
+        assert!(c.wgsl.contains("nl_noise(c.gen, 5.0, 2.0, 0.5, 0.0, 2.0)"), "{}", c.wgsl);
+        assert!(!c.wgsl.contains("fn nh_1"));
+        validate(&c.wgsl);
+    }
+}

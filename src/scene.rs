@@ -190,7 +190,15 @@ pub struct Material {
     /// raio de difusão do subsurface em metros (Cycles: Subsurface Radius × Scale; pele ~0.01, cera ~0.02)
     #[serde(default = "d_sss_radius")]
     pub sss_radius: f32,
+    /// grafo de nós de material (ruído, Voronoi, rampa, mistura, matemática…): nome → {"type": …, entradas}
+    pub nodes: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+    /// saídas do grafo: base, alpha, rough, metal, emit, height, transm → "nó.saída" ou valor
+    pub out: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+    /// relevo do grafo (saída height): metros de deslocamento por unidade de altura
+    #[serde(default = "d_bump_dist")]
+    pub bump_dist: f32,
 }
+fn d_bump_dist() -> f32 { 0.01 }
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(tag = "kind", rename_all = "lowercase")]

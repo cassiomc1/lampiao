@@ -1,0 +1,84 @@
+{
+  "width": 1280,
+  "height": 720,
+  "ss": 1,
+  "fps": 24,
+  "quality": 93,
+  "world": {
+    "color": [0.008, 0.012, 0.02],
+    "dawn_color": [0.6, 0.4, 0.2]
+  },
+  "post": {
+    "engine": "path",
+    "samples": 64,
+    "max_bounces": 4,
+    "denoise": true,
+    "bloom": 0.08,
+    "bloom_threshold": 1.0,
+    "look": "agx_punchy",
+    "bounce": 0.015,
+    "gi": 0.0,
+    "transparent": false,
+    "fog_steps": 64,
+    "shadow_res": 2048,
+    "shadow_layers": 24,
+    "sky_probes": 8,
+    "motion_blur": 0,
+    "outline": 0,
+    "aov": ["depth", "normal", "albedo", "object", "material"]
+  },
+  "materials": {
+    "ground": {
+      "base": [0.15, 0.18, 0.22],
+      "rough": 0.7
+    },
+    "rough_stone": {
+      "nodes": {
+        "coord": {"type": "coord"},
+        "noise1": {"type": "noise", "vector": "coord.generated", "scale": 8.0, "detail": 3.5, "roughness": 0.6},
+        "noise2": {"type": "noise", "vector": "coord.generated", "scale": 25.0, "detail": 2.0, "roughness": 0.3},
+        "voronoi": {"type": "voronoi", "vector": "coord.generated", "scale": 12.0, "randomness": 1.0, "metric": "euclidean", "feature": "distance_to_edge"},
+        "mix1": {"type": "mix", "fac": "noise1.fac", "a": "noise2.color", "b": [0.35, 0.35, 0.4], "mode": "overlay"},
+        "ramp1": {"type": "ramp", "fac": "mix1.color", "stops": [[0.0, [0.2, 0.2, 0.22]], [0.5, [0.35, 0.35, 0.38]], [1.0, [0.5, 0.5, 0.52]]], "interp": "linear"},
+        "mix2": {"type": "mix", "fac": "voronoi.distance", "a": "ramp1.color", "b": "noise1.color", "mode": "multiply"}
+      },
+      "out": {
+        "base": "mix2.color",
+        "rough": "noise1.fac",
+        "height": "noise1.fac"
+      },
+      "bump_dist": 0.015
+    },
+    "polished_wood": {
+      "base": [0.55, 0.35, 0.2],
+      "rough": 0.2,
+      "bump_dist": 0.008
+    },
+    "neon": {
+      "emit": [1, 0.2, 1],
+      "emit_k": 4,
+      "rough": 0.1
+    },
+    "glass": {
+      "base": [0.9, 0.95, 1],
+      "rough": 0.05,
+      "transm": 1,
+      "metal": 0.1
+    },
+    "metal_gold": {
+      "base": [1, 0.8, 0.3],
+      "rough": 0.1,
+      "metal": 1
+    }
+  },
+  "objects": [
+    {"name": "ground", "kind": "mesh", "mesh": {"prim": "plane", "size": [40, 40]}, "mat": "ground", "loc": [0, 0, 0]},
+    {"name": "cube1", "kind": "mesh", "mesh": {"prim": "box", "size": [3, 3, 3]}, "mat": "rough_stone", "loc": [-4, 0, 1.5]},
+    {"name": "cube2", "kind": "mesh", "mesh": {"prim": "box", "size": [2, 2, 4]}, "mat": "polished_wood", "loc": [4, 0, 2]},
+    {"name": "sphere1", "kind": "mesh", "mesh": {"prim": "sphere", "r": 1.5, "segs": 32}, "mat": "glass", "loc": [0, 0, 1.5]},
+    {"name": "sphere2", "kind": "mesh", "mesh": {"prim": "sphere", "r": 0.8, "segs": 32}, "mat": "metal_gold", "loc": [0, 3, 0.8]},
+    {"name": "light1", "kind": "light", "type": "SUN", "energy": 8, "color": [1, 0.9, 0.7], "rot": [0.8, 0.3, 0.2], "shadow": true},
+    {"name": "light2", "kind": "light", "type": "SPOT", "energy": 15, "color": [0.8, 0.4, 1], "loc": [-2, -2, 5], "rot": [0.4, 0, 0], "spot": 0.8, "size": 2, "shadow": true},
+    {"name": "neon", "kind": "light", "type": "POINT", "energy": 60, "color": [1, 0.2, 1], "loc": [2, -2, 3], "size": 0.5, "shadow": false}
+  ]
+}

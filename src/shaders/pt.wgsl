@@ -1,0 +1,758 @@
+// ---------------------------------------------------------------- path tracer (motor "path", como o Cycles)
+// BVH montada na CPU, um raio por pixel por amostra, rebatimentos até `max_bounces`, luzes por amostragem direta
+// (NEE) e céu/emissão pelo BSDF. Determinístico: o gerador é um hash de (pixel, amostra, quadro).
+struct U {
+    cam_to_world: mat4x4f,
+    cam: vec4f,     // tan(meio fov x), tan(meio fov y), raio da lente (m), distância de foco (m)
+    res: vec4f,     // largura, altura, nº de amostras total, nº de luzes
+    env: vec4f,     // força do mundo, amanhecer, rotação do HDRI, -
+    dawn: vec4f,    // cor do amanhecer
+    cam_bg: vec4f,  // fundo só-câmera (rgb), w liga
+    prm: vec4f,     // máx. rebatimentos, film transparente, semente (quadro), limite de brilho indireto (0 = sem)
+    prm2: vec4f,    // nº de nós da BVH, nº de triângulos, -, -
+};
+struct Pass { base: u32, count: u32, _a: u32, _b: u32 };
+struct Node { lo: vec3f, a: u32, hi: vec3f, b: u32 };   // b > 0: folha (a = 1º triângulo, b = qtde); senão a = filho esquerdo
+struct Att {
+    n0: vec4f, n1: vec4f, n2: vec4f,   // normal (mundo) + u
+    v: vec4f,                          // v0 v1 v2, material
+    o0: vec4f, o1: vec4f, o2: vec4f,   // posição no objeto + (bandeiras, emissão do objeto, -)
+    on: vec4f,                         // normal geométrica no objeto
+    x: vec4f,                          // índice do objeto (AOV), -, -, -
+};
+struct Lay { l: vec4i, s: vec4i };   // l: camada da cor, extra (emissão ou metal/rug.), relevo; s: sRGB de cada uma
+struct Light { pos: vec4f, dir: vec4f, col: vec4f, spot: vec4f };
+struct Mat {
+    base: vec4f, emit: vec4f, p0: vec4f, p1: vec4f, tint: vec4f, plaster: vec4f, f: vec4f, flame: vec4f, g: vec4f,
+};
+
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var<storage, read> nodes: array<Node>;
+@group(0) @binding(2) var<storage, read> tpos: array<vec4f>;
+@group(0) @binding(3) var<storage, read> tatt: array<Att>;
+@group(0) @binding(4) var<storage, read> mats: array<Mat>;
+@group(0) @binding(5) var<storage, read> lights: array<Light>;
+@group(0) @binding(6) var<storage, read_write> accum: array<vec4f>;
+@group(0) @binding(7) var env_tex: texture_2d<f32>;
+@group(0) @binding(8) var lin: sampler;
+@group(0) @binding(9) var tex_arr: texture_2d_array<f32>;
+@group(0) @binding(10) var<storage, read> layers: array<Lay>;   // por material; -1 = nenhuma
+@group(0) @binding(11) var out_tex: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(12) var<storage, read_write> aux: array<vec4f>;    // 3 por pixel: albedo+prof., normal, (lum, lum²)
+@group(0) @binding(13) var<storage, read_write> aovb: array<vec4f>;   // 3 por pixel: (prof. z, objeto+1, material+1, alfa), normal, albedo
+@group(1) @binding(0) var<uniform> ps: Pass;
+@group(2) @binding(0) var<storage, read> dn_src: array<vec4f>;        // denoiser: cor (demodulada) + variância
+@group(2) @binding(1) var<storage, read_write> dn_dst: array<vec4f>;
+
+const PI: f32 = 3.14159265;
+const F_CAM: u32 = 1u;
+const F_SHADOW: u32 = 2u;
+const BIG: f32 = 1e30;
+
+// ---------------------------------------------------------------- aleatório (PCG)
+var<private> rng: u32;
+fn pcg(v: u32) -> u32 {
+    let s = v * 747796405u + 2891336453u;
+    let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return (w >> 22u) ^ w;
+}
+fn rnd() -> f32 {
+    rng = pcg(rng);
+    return f32(rng >> 8u) / 16777216.0;
+}
+
+// ---------------------------------------------------------------- céu (igual ao raster)
+fn rotz(d: vec3f, a: f32) -> vec3f {
+    let c = cos(a); let s = sin(a);
+    return vec3f(c * d.x - s * d.y, s * d.x + c * d.y, d.z);
+}
+fn equirect(d: vec3f) -> vec2f {
+    let uu = -atan2(d.y, d.x) / (2.0 * PI) + 0.5;
+    let vv = atan2(d.z, length(d.xy)) / PI + 0.5;
+    return vec2f(uu, 1.0 - vv);
+}
+fn sky(d: vec3f) -> vec3f {
+    let e = textureSampleLevel(env_tex, lin, equirect(rotz(d, -u.env.z)), 0.0).rgb;
+    return mix(e, u.dawn.rgb, u.env.y) * u.env.x;
+}
+
+// ---------------------------------------------------------------- ruído (reboco / chão molhado), igual ao raster
+fn hash3(p: vec3f) -> vec3f {
+    let q = vec3f(dot(p, vec3f(127.1, 311.7, 74.7)), dot(p, vec3f(269.5, 183.3, 246.1)), dot(p, vec3f(113.5, 271.9, 124.6)));
+    return -1.0 + 2.0 * fract(sin(q) * 43758.5453123);
+}
+fn gnoise(p: vec3f) -> f32 {
+    let i = floor(p); let f = fract(p);
+    let w = f * f * (3.0 - 2.0 * f);
+    let n000 = dot(hash3(i + vec3f(0., 0., 0.)), f - vec3f(0., 0., 0.));
+    let n100 = dot(hash3(i + vec3f(1., 0., 0.)), f - vec3f(1., 0., 0.));
+    let n010 = dot(hash3(i + vec3f(0., 1., 0.)), f - vec3f(0., 1., 0.));
+    let n110 = dot(hash3(i + vec3f(1., 1., 0.)), f - vec3f(1., 1., 0.));
+    let n001 = dot(hash3(i + vec3f(0., 0., 1.)), f - vec3f(0., 0., 1.));
+    let n101 = dot(hash3(i + vec3f(1., 0., 1.)), f - vec3f(1., 0., 1.));
+    let n011 = dot(hash3(i + vec3f(0., 1., 1.)), f - vec3f(0., 1., 1.));
+    let n111 = dot(hash3(i + vec3f(1., 1., 1.)), f - vec3f(1., 1., 1.));
+    return mix(mix(mix(n000, n100, w.x), mix(n010, n110, w.x), w.y), mix(mix(n001, n101, w.x), mix(n011, n111, w.x), w.y), w.z);
+}
+fn fbm(p: vec3f, detail: i32) -> f32 {
+    var s = 0.0; var a = 1.0; var tot = 0.0; var q = p;
+    for (var k = 0; k <= detail; k++) {
+        s += a * gnoise(q); tot += a; a *= 0.5; q *= 2.0;
+    }
+    return clamp(0.5 + 0.75 * s / tot, 0.0, 1.0);
+}
+
+// ---------------------------------------------------------------- travessia da BVH
+struct Hit { t: f32, tri: u32, b1: f32, b2: f32 };
+
+fn box_t(lo: vec3f, hi: vec3f, ro: vec3f, inv: vec3f, tmax: f32) -> f32 {
+    let t0 = (lo - ro) * inv; let t1 = (hi - ro) * inv;
+    let tn = max(max(min(t0.x, t1.x), min(t0.y, t1.y)), min(t0.z, t1.z));
+    let tf = min(min(max(t0.x, t1.x), max(t0.y, t1.y)), max(t0.z, t1.z));
+    if (tf >= max(tn, 0.0) && tn < tmax) { return max(tn, 0.0); }
+    return BIG;
+}
+
+// mais perto (any = false) ou qualquer (any = true) com bandeira `mask`, entre tmin e tmax
+fn trace(ro: vec3f, rd: vec3f, tmin: f32, tmax: f32, mask: u32, any_hit: bool) -> Hit {
+    var h = Hit(tmax, 0xffffffffu, 0.0, 0.0);
+    if (u.prm2.x < 1.0) { return h; }
+    let inv = 1.0 / select(rd, vec3f(1e-12), abs(rd) < vec3f(1e-12));
+    var stack: array<u32, 40>;
+    var sp = 0u;
+    var ni = 0u;
+    if (box_t(nodes[0].lo, nodes[0].hi, ro, inv, h.t) >= BIG) { return h; }
+    loop {
+        let nd = nodes[ni];
+        if (nd.b > 0u) {
+            for (var k = nd.a; k < nd.a + nd.b; k++) {
+                let q0 = tpos[k * 3u];
+                if ((u32(q0.w) & mask) != mask) { continue; }
+                let p0 = q0.xyz; let p1 = tpos[k * 3u + 1u].xyz; let p2 = tpos[k * 3u + 2u].xyz;
+                let e1 = p1 - p0; let e2 = p2 - p0;
+                let pv = cross(rd, e2);
+                let det = dot(e1, pv);
+                if (abs(det) < 1e-12) { continue; }
+                let id = 1.0 / det;
+                let tv = ro - p0;
+                let b1 = dot(tv, pv) * id;
+                if (b1 < 0.0 || b1 > 1.0) { continue; }
+                let qv = cross(tv, e1);
+                let b2 = dot(rd, qv) * id;
+                if (b2 < 0.0 || b1 + b2 > 1.0) { continue; }
+                let t = dot(e2, qv) * id;
+                if (t > tmin && t < h.t) {
+                    h = Hit(t, k, b1, b2);
+                    if (any_hit) { return h; }
+                }
+            }
+        } else {
+            let l = nd.a; let r = nd.a + 1u;
+            let tl = box_t(nodes[l].lo, nodes[l].hi, ro, inv, h.t);
+            let tr = box_t(nodes[r].lo, nodes[r].hi, ro, inv, h.t);
+            if (tl < BIG && tr < BIG) {
+                let near = select(r, l, tl <= tr);
+                let far = select(l, r, tl <= tr);
+                if (sp < 40u) { stack[sp] = far; sp++; }
+                ni = near;
+                continue;
+            } else if (tl < BIG) {
+                ni = l; continue;
+            } else if (tr < BIG) {
+                ni = r; continue;
+            }
+        }
+        // desempilha (descarta o que já ficou atrás do acerto mais perto)
+        var found = false;
+        while (sp > 0u) {
+            sp--;
+            let c = stack[sp];
+            if (box_t(nodes[c].lo, nodes[c].hi, ro, inv, h.t) < BIG) { ni = c; found = true; break; }
+        }
+        if (!found) { break; }
+    }
+    return h;
+}
+
+// ---------------------------------------------------------------- superfície
+struct Surf {
+    p: vec3f, n: vec3f, ng: vec3f,
+    albedo: vec3f, alpha: f32, rough: f32, metal: f32, transm: f32, sss: f32,
+    emission: vec3f, unlit: bool, cut: bool, front: bool, mat: u32, obj: f32,
+};
+
+// altura (0..1) na coordenada baricêntrica (b1, b2) do triângulo: textura por UV, projeção caixa ou reboco
+fn height_at(a: Att, m: Mat, ly: Lay, b1: f32, b2: f32, kind: u32) -> f32 {
+    let b0 = 1.0 - b1 - b2;
+    let sc = m.p0.w;
+    if (kind == 0u) {
+        let uv = (vec2f(a.n0.w, a.v.x) * b0 + vec2f(a.n1.w, a.v.y) * b1 + vec2f(a.n2.w, a.v.z) * b2) * sc;
+        return tex(ly.l.z, uv).r;
+    }
+    let op = a.o0.xyz * b0 + a.o1.xyz * b1 + a.o2.xyz * b2;
+    if (kind == 1u) { return box_uv(op * sc, normalize(a.on.xyz), ly.l.z).r; }
+    return fbm(op * 60.0, 2);
+}
+
+// relevo: deriva a altura ao longo das duas arestas do triângulo (diferença finita ~1 texel), resolve o gradiente
+// no plano e inclina a normal (mesma força do raster: altura × relevo × 0,5 mm / escala da textura)
+fn bump_normal(n: vec3f, h: Hit, a: Att, m: Mat, ly: Lay, kind: u32, hk: f32, e1: vec3f, e2: vec3f) -> vec3f {
+    var s1 = 0.0; var s2 = 0.0;
+    let sc = m.p0.w;
+    if (kind == 0u) {
+        let duv1 = (vec2f(a.n1.w, a.v.y) - vec2f(a.n0.w, a.v.x)) * sc;
+        let duv2 = (vec2f(a.n2.w, a.v.z) - vec2f(a.n0.w, a.v.x)) * sc;
+        s1 = (1.0 / 1024.0) / max(length(duv1), 1e-6);
+        s2 = (1.0 / 1024.0) / max(length(duv2), 1e-6);
+    } else {
+        let st = select(0.004, 0.0005, kind == 1u) / max(sc, 1e-3);
+        s1 = st / max(length(a.o1.xyz - a.o0.xyz), 1e-6);
+        s2 = st / max(length(a.o2.xyz - a.o0.xyz), 1e-6);
+    }
+    s1 = clamp(s1, 1e-5, 0.25); s2 = clamp(s2, 1e-5, 0.25);
+    let h0 = height_at(a, m, ly, h.b1, h.b2, kind);
+    let g1 = (height_at(a, m, ly, h.b1 + s1, h.b2, kind) - h0) / s1 * hk;   // ∇D · e1
+    let g2 = (height_at(a, m, ly, h.b1, h.b2 + s2, kind) - h0) / s2 * hk;   // ∇D · e2
+    let a11 = dot(e1, e1); let a12 = dot(e1, e2); let a22 = dot(e2, e2);
+    let det = a11 * a22 - a12 * a12;
+    if (abs(det) < 1e-20) { return n; }
+    let ca = (g1 * a22 - g2 * a12) / det;
+    let cb = (g2 * a11 - g1 * a12) / det;
+    var gr = ca * e1 + cb * e2;
+    gr -= n * dot(gr, n);
+    let nn = normalize(n - gr);
+    return select(n, nn, all(nn == nn));
+}
+
+fn srgb_lin(c: vec3f) -> vec3f {
+    return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
+}
+// camadas de cor guardam os bytes sRGB (sem perder os tons escuros em 8 bits) e decodificam depois de filtrar
+fn tex(layer: i32, uv: vec2f) -> vec4f {
+    return textureSampleLevel(tex_arr, lin, fract(uv), layer, 0.0);
+}
+fn tex_c(layer: i32, uv: vec2f, srgb: i32) -> vec4f {
+    let t = tex(layer, uv);
+    return select(t, vec4f(srgb_lin(t.rgb), t.a), srgb != 0);
+}
+fn box_uv(op: vec3f, on: vec3f, layer: i32) -> vec4f {
+    var w = pow(abs(on), vec3f(4.0));
+    w = w / max(w.x + w.y + w.z, 1e-4);
+    let s = vec3f(select(1.0, -1.0, on.x < 0.0), select(1.0, -1.0, on.y > 0.0), select(1.0, -1.0, on.z > 0.0));
+    return tex(layer, vec2f(s.x * op.y, -op.z)) * w.x + tex(layer, vec2f(s.y * op.x, -op.z)) * w.y + tex(layer, vec2f(s.z * op.y, -op.x)) * w.z;
+}
+
+fn surface(h: Hit, ro: vec3f, rd: vec3f) -> Surf {
+    let k = h.tri;
+    let a = tatt[k];
+    let b0 = 1.0 - h.b1 - h.b2;
+    var s: Surf;
+    let p0 = tpos[k * 3u].xyz; let p1 = tpos[k * 3u + 1u].xyz; let p2 = tpos[k * 3u + 2u].xyz;
+    s.p = ro + rd * h.t;
+    var ng = normalize(cross(p1 - p0, p2 - p0));
+    var n = normalize(a.n0.xyz * b0 + a.n1.xyz * h.b1 + a.n2.xyz * h.b2);
+    if (!(all(n == n))) { n = ng; }
+    s.front = dot(ng, rd) < 0.0;
+    if (!s.front) { ng = -ng; }
+    if (dot(n, ng) < 0.0) { n = -n; }
+    s.ng = ng;
+    let mi = u32(a.v.w);
+    let m = mats[mi];
+    let ly = layers[mi];
+    s.mat = mi;
+    s.obj = a.x.x;
+    let sc = m.p0.w;
+    let uv = (vec2f(a.n0.w, a.v.x) * b0 + vec2f(a.n1.w, a.v.y) * h.b1 + vec2f(a.n2.w, a.v.z) * h.b2) * sc;
+    let op = (a.o0.xyz * b0 + a.o1.xyz * h.b1 + a.o2.xyz * h.b2);
+    s.albedo = m.base.rgb;
+    s.alpha = m.base.a;
+    s.rough = m.p0.x;
+    s.metal = m.p0.y;
+    s.transm = m.p0.z;
+    s.sss = m.g.w;
+    s.unlit = m.g.z > 0.5;
+    var texc = vec3f(1.0);
+    if (m.tint.w > 0.5 && ly.l.x >= 0) {
+        var t: vec4f;
+        if (m.p1.z > 0.5) { t = box_uv(op * sc, normalize(a.on.xyz), ly.l.x); } else { t = tex(ly.l.x, uv); }
+        if (ly.s.x != 0) { t = vec4f(srgb_lin(t.rgb), t.a); }
+        texc = t.rgb;
+        s.albedo = t.rgb * m.tint.rgb;
+        s.alpha *= t.a;
+    } else if (m.tint.w > 0.5) {
+        s.albedo = m.tint.rgb;
+    }
+    s.cut = false;
+    if (m.g.x > 0.5) {
+        s.cut = s.alpha < 0.5;
+    } else if (s.transm <= 0.0 && s.alpha < 1.0) {
+        s.cut = rnd() >= s.alpha;   // transparência parcial: o raio atravessa com probabilidade 1 - alfa
+    }
+    if (m.p1.w > 0.5) {   // reboco procedural
+        let nz = fbm(op * 3.0, 6);
+        let c = m.plaster.rgb;
+        s.albedo = mix(c * 0.62, c, smoothstep(0.35, 0.7, nz));
+    }
+    if (m.p1.y > 0.0) {   // chão molhado
+        let wn = fbm(op * 0.35, 6);
+        let w = clamp((wn - (0.5 - m.p1.y * 0.2)) / max(0.56 - (0.5 - m.p1.y * 0.2), 1e-3), 0.0, 1.0);
+        s.rough = mix(0.04, s.rough, w);
+        s.albedo = mix(s.albedo, vec3f(0.02), (1.0 - w) * 0.55);
+    }
+    if (m.f.w > 0.5 && ly.l.y >= 0) {   // metal/rugosidade do GLB (G, B)
+        let mr = tex(ly.l.y, uv);
+        s.rough *= mr.g; s.metal *= mr.b;
+    }
+    s.rough = clamp(s.rough, 0.02, 1.0);
+    var ek = m.emit.w;
+    if (a.o1.w >= 0.0) { ek = a.o1.w; }
+    s.emission = m.emit.rgb * ek;
+    if (m.f.z > 0.5 && ly.l.y >= 0) {
+        s.emission = tex_c(ly.l.y, uv, ly.s.y).rgb * ek;
+    }
+    if (m.flame.y > 0.0 && a.o2.w > 0.0) {   // chama pintada (força no objeto)
+        let lum = dot(texc, vec3f(0.2126, 0.7152, 0.0722));
+        let zg = a.on.w;
+        let mk = clamp((lum - m.flame.x) / (m.flame.y - m.flame.x), 0.0, 1.0) * clamp((zg - m.flame.z) / (m.flame.w - m.flame.z), 0.0, 1.0);
+        s.emission += texc * mk * a.o2.w;
+    }
+    // relevo: normal map do GLB, textura de altura (UV ou caixa) ou reboco procedural
+    let e1 = p1 - p0; let e2 = p2 - p0;
+    if (m.f.x > 0.5 && ly.l.z >= 0 && m.f.y > 0.5) {
+        let duv1 = (vec2f(a.n1.w, a.v.y) - vec2f(a.n0.w, a.v.x)) * sc;
+        let duv2 = (vec2f(a.n2.w, a.v.z) - vec2f(a.n0.w, a.v.x)) * sc;
+        let dd = duv1.x * duv2.y - duv1.y * duv2.x;
+        if (abs(dd) > 1e-12) {
+            let r = 1.0 / dd;
+            var tt = (e1 * duv2.y - e2 * duv1.y) * r;
+            var bb = (e2 * duv1.x - e1 * duv2.x) * r;
+            tt = tt - n * dot(n, tt); bb = bb - n * dot(n, bb);
+            if (dot(tt, tt) > 1e-20 && dot(bb, bb) > 1e-20) {
+                let tn = tex(ly.l.z, uv).xyz * 2.0 - 1.0;
+                let nn = normalize(normalize(tt) * tn.x * m.p1.x - normalize(bb) * tn.y * m.p1.x + n * max(tn.z, 0.05));
+                if (all(nn == nn)) { n = nn; }
+            }
+        }
+    } else if (m.f.x > 0.5 && ly.l.z >= 0) {
+        n = bump_normal(n, h, a, m, ly, select(0u, 1u, m.p1.z > 0.5), m.p1.x * 0.0005 / max(sc, 0.1), e1, e2);
+    } else if (m.p1.w > 0.5) {
+        n = bump_normal(n, h, a, m, ly, 2u, 0.0006, e1, e2);
+    }
+    // a normal inclinada não pode passar para o outro lado da face
+    let ddn = dot(n, ng);
+    if (ddn < 0.05) { n = normalize(n + ng * (0.05 - ddn)); }
+    s.n = n;
+    return s;
+}
+
+// ---------------------------------------------------------------- BSDF
+fn lum(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
+fn schlick(f0: vec3f, c: f32) -> vec3f { return f0 + (1.0 - f0) * pow(1.0 - clamp(c, 0.0, 1.0), 5.0); }
+fn frame_of(n: vec3f) -> mat3x3f {
+    let s = select(-1.0, 1.0, n.z >= 0.0);
+    let a = -1.0 / (s + n.z);
+    let b = n.x * n.y * a;
+    return mat3x3f(vec3f(1.0 + s * n.x * n.x * a, s * b, -s * n.x), vec3f(b, s + n.y * n.y * a, -n.y), n);
+}
+fn cos_dir(n: vec3f) -> vec3f {
+    let r1 = rnd(); let r2 = rnd();
+    let ph = 2.0 * PI * r1; let r = sqrt(r2);
+    return normalize(frame_of(n) * vec3f(r * cos(ph), r * sin(ph), sqrt(max(1.0 - r2, 0.0))));
+}
+fn ggx_d(nh: f32, a2: f32) -> f32 {
+    let d = nh * nh * (a2 - 1.0) + 1.0;
+    return a2 / (PI * d * d);
+}
+fn smith_g1(nx: f32, a2: f32) -> f32 {
+    return 2.0 * nx / (nx + sqrt(a2 + (1.0 - a2) * nx * nx));
+}
+// normal visível da GGX (Heitz 2018), em espaço local (z = normal)
+fn vndf(vl: vec3f, a: f32) -> vec3f {
+    let vh = normalize(vec3f(a * vl.x, a * vl.y, vl.z));
+    let l2 = vh.x * vh.x + vh.y * vh.y;
+    let t1 = select(vec3f(1.0, 0.0, 0.0), vec3f(-vh.y, vh.x, 0.0) * inverseSqrt(l2), l2 > 0.0);
+    let t2 = cross(vh, t1);
+    let r = sqrt(rnd()); let ph = 2.0 * PI * rnd();
+    let q1 = r * cos(ph);
+    var q2 = r * sin(ph);
+    let sh = 0.5 * (1.0 + vh.z);
+    q2 = (1.0 - sh) * sqrt(max(1.0 - q1 * q1, 0.0)) + sh * q2;
+    let nh = q1 * t1 + q2 * t2 + sqrt(max(0.0, 1.0 - q1 * q1 - q2 * q2)) * vh;
+    return normalize(vec3f(a * nh.x, a * nh.y, max(1e-6, nh.z)));
+}
+
+// avaliação para a luz direta: difusa + especular GGX (vidro só reflete)
+fn bsdf_eval(s: Surf, v: vec3f, l: vec3f) -> vec3f {
+    let nl = dot(s.n, l);
+    let nv = max(dot(s.n, v), 1e-4);
+    let tw = s.transm * (1.0 - s.metal);
+    var f = vec3f(0.0);
+    if (nl > 0.0) {
+        let a = s.rough * s.rough; let a2 = max(a * a, 1e-6);
+        let hh = normalize(v + l);
+        let f0 = mix(vec3f(0.04), s.albedo, s.metal);
+        let F = schlick(f0, dot(hh, v));
+        let D = ggx_d(max(dot(s.n, hh), 0.0), a2);
+        let G = smith_g1(nv, a2) * smith_g1(nl, a2);
+        let spec = D * G * F / (4.0 * nv * nl);
+        let dif = s.albedo * (1.0 - s.metal) * (1.0 - tw) * (1.0 - s.sss * 0.5) / PI;
+        f = (dif + spec) * nl;
+    } else if (s.sss > 0.0) {   // subsurface: parte da luz atravessa e sai difusa do outro lado
+        f = s.albedo * (1.0 - s.metal) * s.sss * 0.5 / PI * (-nl);
+    }
+    return f;
+}
+
+struct Smp { d: vec3f, w: vec3f, spec: bool, ok: bool };
+fn bsdf_sample(s: Surf, v: vec3f) -> Smp {
+    var o: Smp;
+    o.ok = true;
+    let n = s.n;
+    let fr = frame_of(n);
+    let vl = transpose(fr) * v;
+    let a = max(s.rough * s.rough, 1e-3);
+    let a2 = a * a;
+    let tw = s.transm * (1.0 - s.metal);
+    if (tw > 0.0 && rnd() < tw) {   // vidro (Fresnel dielétrico, IOR 1,45, áspero = embaçado)
+        let hl = vndf(vl, a);
+        let h = fr * hl;
+        var eta = 1.0 / 1.45;
+        if (!s.front) { eta = 1.45; }
+        let c = dot(v, h);
+        let k = 1.0 - eta * eta * (1.0 - c * c);
+        var F = 1.0;
+        if (k > 0.0) {
+            let ct = sqrt(k);
+            let rs = (eta * c - ct) / (eta * c + ct);
+            let rp = (c - eta * ct) / (c + eta * ct);
+            F = 0.5 * (rs * rs + rp * rp);
+        }
+        if (rnd() < F) {
+            o.d = reflect(-v, h);
+            o.w = vec3f(1.0);
+        } else {
+            o.d = normalize(eta * -v + (eta * c - sqrt(max(k, 0.0))) * h);
+            o.w = s.albedo;
+        }
+        o.spec = true;
+        return o;
+    }
+    let f0 = mix(vec3f(0.04), s.albedo, s.metal);
+    let Fv = schlick(f0, max(dot(n, v), 0.0));
+    let psp = clamp(mix(lum(Fv) * 2.0, 1.0, s.metal), 0.08, 0.95);
+    if (rnd() < psp) {
+        let hl = vndf(vl, a);
+        let ll = reflect(-vl, hl);
+        if (ll.z <= 0.0) { o.ok = false; return o; }
+        let F = schlick(f0, dot(vl, hl));
+        o.d = normalize(fr * ll);
+        o.w = F * smith_g1(ll.z, a2) / psp;   // o ramo não-vidro já foi sorteado com prob. 1 - tw
+        o.spec = true;
+        return o;
+    }
+    let dif = s.albedo * (1.0 - s.metal) / (1.0 - psp);
+    if (s.sss > 0.0 && rnd() < s.sss * 0.5) {
+        o.d = cos_dir(-s.ng);   // translucidez: atravessa a casca
+    } else {
+        o.d = cos_dir(n);
+    }
+    o.w = dif;
+    o.spec = false;
+    return o;
+}
+
+// ---------------------------------------------------------------- luzes (mesma calibração do raster)
+// transmitância da sombra: atravessa recortes e vidro (que tinge e atenua), até 8 superfícies
+fn shadow_tr(p: vec3f, d: vec3f, dist: f32) -> vec3f {
+    var ro = p;
+    var left = dist;
+    var tr = vec3f(1.0);
+    for (var k = 0; k < 8; k++) {
+        let h = trace(ro, d, 1e-4, left, F_SHADOW, true);
+        if (h.tri == 0xffffffffu) { return tr; }
+        let s = surface(h, ro, d);
+        if (s.cut) {
+        } else if (s.transm > 0.0) {
+            tr *= mix(vec3f(1.0), s.albedo * 0.9, s.transm * (1.0 - s.metal)) * s.transm * (1.0 - s.metal);
+            if (lum(tr) < 1e-3) { return vec3f(0.0); }
+        } else {
+            return vec3f(0.0);
+        }
+        ro = s.p + d * 1e-4;
+        left -= h.t + 1e-4;
+        if (left <= 0.0) { return tr; }
+    }
+    return tr;
+}
+
+fn direct(s: Surf, v: vec3f) -> vec3f {
+    let nl = u32(u.res.w);
+    if (nl == 0u) { return vec3f(0.0); }
+    // até 8 luzes: todas; mais: uma sorteada (peso = nº de luzes)
+    var k0 = 0u; var k1 = nl; var wgt = 1.0;
+    if (nl > 8u) { k0 = min(u32(rnd() * f32(nl)), nl - 1u); k1 = k0 + 1u; wgt = f32(nl); }
+    var acc = vec3f(0.0);
+    let po = s.p + s.ng * 1e-3 * max(1.0, length(s.p) * 1e-3);
+    for (var k = k0; k < k1; k++) {
+        let l = lights[k];
+        let t = u32(l.pos.w);
+        if (t == 4u) { continue; }
+        var ld: vec3f; var e: vec3f; var dist = BIG;
+        if (t == 2u) {   // sol: direção espalhada no disco angular (`size` = ângulo, rad)
+            let fr = frame_of(-l.dir.xyz);
+            let ca = cos(min(l.dir.w, 1.0) * 0.5);
+            let z = 1.0 - rnd() * (1.0 - ca);
+            let ph = 2.0 * PI * rnd();
+            let r = sqrt(max(1.0 - z * z, 0.0));
+            ld = normalize(fr * vec3f(r * cos(ph), r * sin(ph), z));
+            e = l.col.rgb;
+        } else {
+            var lp = l.pos.xyz;
+            var rr = l.dir.w * l.dir.w;
+            if (t == 3u) {   // área quadrada de lado `size`, voltada para `dir`
+                let fr = frame_of(l.dir.xyz);
+                lp += fr * vec3f((rnd() - 0.5) * l.dir.w, (rnd() - 0.5) * l.dir.w, 0.0);
+                rr = rr / PI;
+            } else if (l.dir.w > 0.0) {   // esfera de raio `size`
+                let z = 1.0 - 2.0 * rnd(); let ph = 2.0 * PI * rnd(); let r = sqrt(max(1.0 - z * z, 0.0));
+                lp += vec3f(r * cos(ph), r * sin(ph), z) * l.dir.w;
+            }
+            let dc = l.pos.xyz - s.p;
+            let d2c = max(dot(dc, dc), 1e-4);
+            let dv = lp - po;
+            dist = length(dv);
+            ld = dv / max(dist, 1e-6);
+            var kk = 1.0 / (d2c + rr);
+            if (t == 1u) {
+                let ca = dot(-normalize(dc), l.dir.xyz);
+                kk *= smoothstep(0.0, 1.0, (ca - l.spot.x) / max(l.spot.y, 1e-4));
+            } else if (t == 3u) {
+                kk *= max(dot(-ld, l.dir.xyz), 0.0);
+            }
+            e = l.col.rgb * kk;
+        }
+        if (dot(e, e) < 1e-12) { continue; }
+        let f = bsdf_eval(s, v, ld);
+        if (dot(f, f) <= 0.0) { continue; }
+        var sp = po;
+        if (dot(ld, s.ng) < 0.0) { sp = s.p - s.ng * 1e-3 * max(1.0, length(s.p) * 1e-3); }
+        var tr = vec3f(1.0);
+        if (l.col.w > -1.5) { tr = shadow_tr(sp, ld, dist); }
+        acc += f * e * tr;
+    }
+    return acc * wgt;
+}
+
+fn clampc(c: vec3f, m: f32) -> vec3f {
+    if (m <= 0.0) { return c; }
+    let l = max(c.r, max(c.g, c.b));
+    return select(c, c * (m / l), l > m);
+}
+
+// ---------------------------------------------------------------- um caminho
+var<private> a_alb: vec3f;
+var<private> a_nrm: vec3f;
+var<private> a_dep: f32;
+var<private> a_dif: f32;   // 1 = superfície difusa e áspera, 0 = vidro/metal/polido (guia o denoiser)
+fn path(px: vec2f) -> vec4f {
+    let w = u.res.x; let h = u.res.y;
+    let jx = rnd(); let jy = rnd();
+    let ndc = vec2f((px.x + jx) / w * 2.0 - 1.0, 1.0 - (px.y + jy) / h * 2.0);
+    var dc = normalize(vec3f(ndc.x * u.cam.x, ndc.y * u.cam.y, -1.0));
+    var oc = vec3f(0.0);
+    if (u.cam.z > 0.0) {   // lente fina: profundidade de campo
+        let fp = dc * (u.cam.w / -dc.z);
+        let r = sqrt(rnd()) * u.cam.z; let ph = 2.0 * PI * rnd();
+        oc = vec3f(r * cos(ph), r * sin(ph), 0.0);
+        dc = normalize(fp - oc);
+    }
+    var ro = (u.cam_to_world * vec4f(oc, 1.0)).xyz;
+    var rd = normalize((u.cam_to_world * vec4f(dc, 0.0)).xyz);
+    var thr = vec3f(1.0);
+    var col = vec3f(0.0);
+    var alpha = 1.0;
+    let maxb = u32(u.prm.x);
+    var bounce = 0u;
+    var skips = 0u;
+    var spec_prev = true;
+    loop {
+        var mask = 0u;
+        if (bounce == 0u) { mask = F_CAM; }
+        let hh = trace(ro, rd, 1e-5, BIG, mask, false);
+        if (hh.tri == 0xffffffffu) {
+            if (bounce == 0u) {
+                a_alb = vec3f(1.0); a_nrm = -rd; a_dep = 0.0; a_dif = 0.0;
+                if (u.prm.y > 0.5) { alpha = 0.0; }
+                if (u.cam_bg.w > 0.5) { col += u.cam_bg.rgb; } else { col += sky(rd); }
+            } else {
+                col += clampc(thr * sky(rd), u.prm.w);
+            }
+            break;
+        }
+        let s = surface(hh, ro, rd);
+        if (s.cut) {   // recorte/transparência: segue reto sem contar rebatimento
+            ro = s.p + rd * 1e-4;
+            skips++;
+            if (skips > 32u) { break; }
+            continue;
+        }
+        let v = -rd;
+        if (bounce == 0u) {
+            a_alb = select(s.albedo, vec3f(1.0), s.transm > 0.5 || s.unlit);
+            a_nrm = s.n; a_dep = hh.t;
+            a_dif = (1.0 - s.metal) * (1.0 - s.transm) * smoothstep(0.25, 0.6, s.rough);
+        }
+        if (bounce == 0u) { col += s.emission; } else { col += clampc(thr * s.emission, u.prm.w); }
+        if (s.unlit) { break; }
+        let dl = thr * direct(s, v);
+        if (bounce == 0u) { col += dl; } else { col += clampc(dl, u.prm.w); }
+        if (bounce >= maxb) { break; }
+        let sm = bsdf_sample(s, v);
+        if (!sm.ok) { break; }
+        thr *= sm.w;
+        if (bounce >= 3u) {   // roleta russa
+            let q = clamp(max(thr.r, max(thr.g, thr.b)), 0.05, 0.95);
+            if (rnd() > q) { break; }
+            thr /= q;
+        }
+        if (max(thr.r, max(thr.g, thr.b)) <= 0.0) { break; }
+        let off = s.ng * 1e-3 * max(1.0, length(s.p) * 1e-3);
+        ro = s.p + select(-off, off, dot(sm.d, s.ng) > 0.0);
+        rd = sm.d;
+        spec_prev = sm.spec;
+        bounce++;
+    }
+    return vec4f(col, alpha);
+}
+
+@compute @workgroup_size(8, 8)
+fn trace_main(@builtin(global_invocation_id) gid: vec3u) {
+    let w = u32(u.res.x); let h = u32(u.res.y);
+    if (gid.x >= w || gid.y >= h) { return; }
+    let ix = gid.y * w + gid.x;
+    var acc = vec4f(0.0);
+    var x0 = vec4f(0.0); var x1 = vec4f(0.0); var x2 = vec4f(0.0);
+    if (ps.base > 0u) { acc = accum[ix]; x0 = aux[ix * 3u]; x1 = aux[ix * 3u + 1u]; x2 = aux[ix * 3u + 2u]; }
+    for (var k = 0u; k < ps.count; k++) {
+        let si = ps.base + k;
+        rng = pcg(gid.x + pcg(gid.y + pcg(si + pcg(u32(u.prm.z)))));
+        let c = path(vec2f(f32(gid.x), f32(gid.y)));
+        if (all(c == c)) {
+            acc += c;
+            x0 += vec4f(a_alb, a_dep); x1 += vec4f(a_nrm, 1.0);
+            let l = lum(c.rgb / max(a_alb, vec3f(0.02)));
+            x2 += vec4f(l, l * l, a_dif, 0.0);
+        }
+    }
+    accum[ix] = acc;
+    aux[ix * 3u] = x0; aux[ix * 3u + 1u] = x1; aux[ix * 3u + 2u] = x2;
+}
+
+// ---------------------------------------------------------------- denoiser (à-trous guiado por normal, albedo e profundidade)
+fn alb_of(ix: u32) -> vec3f {
+    let x = aux[ix * 3u]; let n = max(aux[ix * 3u + 1u].w, 1.0);
+    return max(x.rgb / n, vec3f(0.02));
+}
+// cor média demodulada pelo albedo + variância da média (do lum e lum²)
+@compute @workgroup_size(8, 8)
+fn dn_init(@builtin(global_invocation_id) gid: vec3u) {
+    let w = u32(u.res.x); let h = u32(u.res.y);
+    if (gid.x >= w || gid.y >= h) { return; }
+    let ix = gid.y * w + gid.x;
+    let n = max(aux[ix * 3u + 1u].w, 1.0);
+    let c = accum[ix].rgb / n;
+    // variância da média, pré-filtrada 3×3 (uma estimativa por pixel é ruidosa demais)
+    var var_ = 0.0; var k = 0.0;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let q = vec2i(gid.xy) + vec2i(dx, dy);
+            if (q.x < 0 || q.y < 0 || q.x >= i32(w) || q.y >= i32(h)) { continue; }
+            let jx = u32(q.y) * w + u32(q.x);
+            let nj = max(aux[jx * 3u + 1u].w, 1.0);
+            let m = aux[jx * 3u + 2u] / nj;
+            var_ += max(m.y - m.x * m.x, 0.0) / nj; k += 1.0;
+        }
+    }
+    dn_dst[ix] = vec4f(c / alb_of(ix), var_ / k);
+}
+@compute @workgroup_size(8, 8)
+fn dn_step(@builtin(global_invocation_id) gid: vec3u) {
+    let w = i32(u.res.x); let h = i32(u.res.y);
+    let p = vec2i(gid.xy);
+    if (p.x >= w || p.y >= h) { return; }
+    let ix = u32(p.y * w + p.x);
+    let st = i32(1u << ps.base);
+    let c0 = dn_src[ix];
+    let n0 = aux[ix * 3u + 1u]; let nn0 = normalize(n0.xyz + vec3f(1e-6));
+    let a0 = aux[ix * 3u]; let cnt0 = max(n0.w, 1.0);
+    let alb0 = a0.rgb / cnt0; let z0 = a0.w / cnt0;
+    let l0 = lum(c0.rgb);
+    let sig = 6.0 * sqrt(max(c0.w, 1e-8)) + 1e-3;
+    // corte pela normal: forte no difuso (não apaga o relevo), fraco no vidro/metal (superfícies curvas lisas)
+    let nexp = mix(64.0, 1024.0, aux[ix * 3u + 2u].z / cnt0);
+    let kern = array<f32, 3>(0.375, 0.25, 0.0625);
+    var sum = vec3f(0.0); var wsum = 0.0; var vsum = 0.0;
+    for (var dy = -2; dy <= 2; dy++) {
+        for (var dx = -2; dx <= 2; dx++) {
+            let q = p + vec2i(dx, dy) * st;
+            if (q.x < 0 || q.y < 0 || q.x >= w || q.y >= h) { continue; }
+            let jx = u32(q.y * w + q.x);
+            let c = dn_src[jx];
+            let n1 = aux[jx * 3u + 1u]; let cnt = max(n1.w, 1.0);
+            let a1 = aux[jx * 3u];
+            let wn = pow(max(dot(nn0, normalize(n1.xyz + vec3f(1e-6))), 0.0), nexp);
+            let da = alb0 - a1.rgb / cnt;
+            let wa = exp(-dot(da, da) / 0.01);
+            let z1 = a1.w / cnt;
+            let wz = exp(-abs(z0 - z1) / (0.02 * max(z0, 0.05) * f32(st) + 1e-4));
+            let wl = exp(-abs(l0 - lum(c.rgb)) / sig);
+            let wgt = kern[abs(dx)] * kern[abs(dy)] * wn * wa * wz * wl;
+            sum += c.rgb * wgt; vsum += c.w * wgt * wgt; wsum += wgt;
+        }
+    }
+    dn_dst[ix] = vec4f(sum / max(wsum, 1e-8), vsum / max(wsum * wsum, 1e-8));
+}
+// remodula pelo albedo e grava a saída HDR
+@compute @workgroup_size(8, 8)
+fn dn_out(@builtin(global_invocation_id) gid: vec3u) {
+    let w = u32(u.res.x); let h = u32(u.res.y);
+    if (gid.x >= w || gid.y >= h) { return; }
+    let ix = gid.y * w + gid.x;
+    let a = accum[ix].a / max(u.res.z, 1.0);
+    textureStore(out_tex, vec2i(gid.xy), vec4f(dn_src[ix].rgb * alb_of(ix), a));
+}
+
+// ---------------------------------------------------------------- passes (AOV): um raio no centro do pixel
+@compute @workgroup_size(8, 8)
+fn aov_main(@builtin(global_invocation_id) gid: vec3u) {
+    let w = u32(u.res.x); let h = u32(u.res.y);
+    if (gid.x >= w || gid.y >= h) { return; }
+    let ix = gid.y * w + gid.x;
+    rng = pcg(gid.x + pcg(gid.y + pcg(u32(u.prm.z))));
+    let ndc = vec2f((f32(gid.x) + 0.5) / u.res.x * 2.0 - 1.0, 1.0 - (f32(gid.y) + 0.5) / u.res.y * 2.0);
+    let dc = normalize(vec3f(ndc.x * u.cam.x, ndc.y * u.cam.y, -1.0));
+    var ro = (u.cam_to_world * vec4f(0.0, 0.0, 0.0, 1.0)).xyz;
+    let rd = normalize((u.cam_to_world * vec4f(dc, 0.0)).xyz);
+    var dist = 0.0;
+    var o0 = vec4f(-1.0, 0.0, 0.0, 0.0); var o1 = vec4f(0.0); var o2 = vec4f(0.0);
+    for (var k = 0; k < 32; k++) {
+        let hh = trace(ro, rd, 1e-5, BIG, F_CAM, false);
+        if (hh.tri == 0xffffffffu) { break; }
+        let s = surface(hh, ro, rd);
+        dist += hh.t;
+        if (s.cut) { ro = s.p + rd * 1e-4; dist += 1e-4; continue; }
+        o0 = vec4f(dist * -dc.z, s.obj + 1.0, f32(s.mat) + 1.0, 1.0);
+        o1 = vec4f(s.n, 0.0);
+        o2 = vec4f(s.albedo, 0.0);
+        break;
+    }
+    aovb[ix * 3u] = o0; aovb[ix * 3u + 1u] = o1; aovb[ix * 3u + 2u] = o2;
+}
+
+@compute @workgroup_size(8, 8)
+fn resolve(@builtin(global_invocation_id) gid: vec3u) {
+    let w = u32(u.res.x); let h = u32(u.res.y);
+    if (gid.x >= w || gid.y >= h) { return; }
+    let a = accum[gid.y * w + gid.x] / max(u.res.z, 1.0);
+    textureStore(out_tex, vec2i(gid.xy), a);
+}

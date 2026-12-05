@@ -85,6 +85,21 @@ pub struct World {
     prev_cam: crate::scene::Cam,
     prev_sig: u64,
     have_prev: bool,
+    /// motor "path": cópia da geometria em CPU (para a BVH), imagens por material e o traçador
+    path: bool,
+    cpu_v: Vec<Vertex>,
+    cpu_i: Vec<u32>,
+    pt_imgs: Vec<[Option<Rc<crate::pt::Img>>; 3]>,
+    /// objeto dono de cada triângulo dos lotes estáticos fundidos (u32::MAX = o dono é o do desenho)
+    tri_obj: Vec<u32>,
+    /// nomes dos materiais (passe `material`) e passes pedidos
+    pub mat_names: Vec<String>,
+    aov: Vec<String>,
+    /// passes do último quadro renderizado, para o chamador gravar
+    pub aov_out: Vec<crate::pt::AovImg>,
+    pt: Option<crate::pt::Pt>,
+    env_tex: tex::Env,
+    skin_ver: u64,
 }
 
 fn lerp_m(a: &Mat4, b: &Mat4, u: f32) -> Mat4 {
@@ -217,6 +232,42 @@ impl World {
         }
 
         // ---- materiais
+        for a in &sc.post.aov {
+            anyhow::ensure!(crate::pt::AOV_NAMES.contains(&a.as_str()), "post.aov: \"{a}\" (use {:?})", crate::pt::AOV_NAMES);
+        }
+        // geometria e imagens em CPU: para o path tracer e para os passes (AOV), que usam a mesma BVH
+        let use_pt = sc.post.engine == "path" || !sc.post.aov.is_empty();
+        let path = sc.post.engine == "path";
+        if path {
+            // o que o motor path ainda não faz (relevo e normal map já fazem): avisa em vez de ignorar calado
+            let mut ign: Vec<&str> = Vec::new();
+            if sc.objects.iter().any(|o| matches!(o.kind, Kind::Fog { .. })) { ign.push("fog"); }
+            if sc.post.motion_blur > 0.0 { ign.push("post.motion_blur"); }
+            if sc.post.outline > 0.0 { ign.push("post.outline"); }
+            if sc.post.gi > 0.0 { ign.push("post.gi (o path já faz a luz rebatida)"); }
+            if sc.materials.values().any(|m| m.toon > 0) { ign.push("material.toon"); }
+            if sc.objects.iter().any(|o| !o.vis.diffuse || !o.vis.glossy) { ign.push("vis.diffuse/glossy"); }
+            if !ign.is_empty() {
+                eprintln!("{}", serde_json::json!({"ev": "warn", "msg": "ignorado no engine path", "what": ign}));
+            }
+        }
+        anyhow::ensure!(path || sc.post.engine == "raster", "post.engine: \"{}\" (use \"raster\" ou \"path\")", sc.post.engine);
+        let mut pt_imgs: Vec<[Option<Rc<crate::pt::Img>>; 3]> = Vec::new();
+        let mut mat_names: Vec<String> = Vec::new();
+        let mut cpu_img: HashMap<(String, bool), Rc<crate::pt::Img>> = HashMap::new();
+        let mut file_img = |p: &str, srgb: bool| -> anyhow::Result<Option<Rc<crate::pt::Img>>> {
+            if !use_pt {
+                return Ok(None);
+            }
+            if let Some(i) = cpu_img.get(&(p.to_string(), srgb)) {
+                return Ok(Some(i.clone()));
+            }
+            let im = image::open(p).map_err(|e| anyhow::anyhow!("{p}: {e}"))?.to_rgba8();
+            let (w, h) = im.dimensions();
+            let rc = Rc::new(crate::pt::Img { w, h, rgba: im.into_raw(), srgb });
+            cpu_img.insert((p.to_string(), srgb), rc.clone());
+            Ok(Some(rc))
+        };
         let mut cache = tex::Cache::default();
         let white = Rc::new(tex::solid(&gpu.dev, &gpu.q, [255, 255, 255, 255], true));
         let flat = Rc::new(tex::solid(&gpu.dev, &gpu.q, [128, 128, 255, 255], false));
@@ -238,9 +289,17 @@ impl World {
             let u = mat_u(m, m.albedo_tex.is_some(), m.bump_tex.is_some(), m.emit_tex.is_some());
             let blend = m.transm > 0.0 || (m.alpha < 1.0 && !m.alpha_test);
             let id = add_mat(u, &a, &b, &c, blend, &mut mats, &mut gmats);
+            pt_imgs.push([
+                match &m.albedo_tex { Some(p) => file_img(&resolve(p), true)?, None => None },
+                match &m.emit_tex { Some(p) => file_img(&resolve(p), true)?, None => None },
+                match &m.bump_tex { Some(p) => file_img(&resolve(p), false)?, None => None },
+            ]);
+            mat_names.push(name.clone());
             mat_ix.insert(name.clone(), id);
         }
         let default_mat = add_mat(mat_u(&serde_json::from_str::<Material>("{}")?, false, false, false), &white, &flat, &white, false, &mut mats, &mut gmats);
+        pt_imgs.push([None, None, None]);
+        mat_names.push("(padrão)".into());
         let mid = |m: &Option<String>| m.as_ref().and_then(|x| mat_ix.get(x).copied()).unwrap_or(default_mat);
 
         // ---- geometria: estática fundida por (material, visibilidade); dinâmica uma malha por objeto
@@ -258,7 +317,8 @@ impl World {
         let mut glb_cache: HashMap<String, Rc<geom::Glb>> = HashMap::new();
         let mut glb_mats: HashMap<(String, bool), Vec<usize>> = HashMap::new();
         let mut glb_tex: HashMap<(String, usize, bool), Rc<tex::Tex>> = HashMap::new();
-        let mut buckets: BTreeMap<(usize, String), (MeshData, usize)> = BTreeMap::new();
+        let mut glb_cpu: HashMap<(String, usize, bool), Rc<crate::pt::Img>> = HashMap::new();
+        let mut buckets: BTreeMap<(usize, String), (MeshData, usize, Vec<u32>)> = BTreeMap::new();
         let mut rend: Vec<Rend> = (0..n).map(|_| Rend::None).collect();
         let mut flame_obj = vec![false; n];
         let mut dyn_mesh_cache: HashMap<String, usize> = HashMap::new();
@@ -342,6 +402,15 @@ impl World {
                                 u.base = [gm.base[0], gm.base[1], gm.base[2], gm.base[3]];
                             }
                             ids.push(add_mat(u, &a, &b, &c, gm.alpha_blend, &mut mats, &mut gmats));
+                            let mut cpu = |ix: Option<usize>, srgb: bool| -> Option<Rc<crate::pt::Img>> {
+                                let k = ix.filter(|k| use_pt && *k < g.images.len())?;
+                                Some(glb_cpu.entry((p.clone(), k, srgb)).or_insert_with(|| {
+                                    let im = &g.images[k];
+                                    Rc::new(crate::pt::Img { w: im.w, h: im.h, rgba: im.rgba.clone(), srgb })
+                                }).clone())
+                            };
+                            pt_imgs.push([cpu(gm.base_tex, true), cpu(gm.mr_tex, false), cpu(gm.normal_tex, false)]);
+                            mat_names.push(format!("glb:{}#{}", std::path::Path::new(&p).file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default(), ids.len() - 1));
                         }
                         glb_mats.insert(key.clone(), ids);
                     }
@@ -377,6 +446,7 @@ impl World {
                             continue;
                         }
                         let ti = geom::render_text(b, *size, font.as_deref().map(|f| resolve(f)).as_deref(), align_x, align_y)?;
+                        let ti_cpu = if use_pt { Some(Rc::new(crate::pt::Img { w: ti.w, h: ti.h, rgba: ti.rgba.clone(), srgb: true })) } else { None };
                         let t = Rc::new(tex::upload_rgba(&gpu.dev, &gpu.q, ti.w, ti.h, ti.rgba, true, "text"));
                         let mut u = mats[base];
                         u.tint = [u.base[0], u.base[1], u.base[2], 1.0];
@@ -384,6 +454,8 @@ impl World {
                         u.p1[2] = 0.0;
                         u.g[0] = 1.0;
                         let m = add_mat(u, &t, &flat, &white, false, &mut mats, &mut gmats);
+                        pt_imgs.push([ti_cpu, None, None]);
+                        mat_names.push(format!("text:{}", o.name));
                         let md = geom::make_plane(ti.size).transformed(&Mat4::from_translation(Vec3::new(ti.offset[0], ti.offset[1], 0.0)));
                         vars.insert(b.clone(), Src { mesh: push_mesh(&md, &mut all_v, &mut all_i, &mut meshes), mat: m });
                     }
@@ -428,8 +500,11 @@ impl World {
             }
             if is_static {
                 for (md, m, _) in parts {
-                    let e = buckets.entry((m, vis_key[i].clone())).or_insert_with(|| (MeshData::default(), i));
+                    let e = buckets.entry((m, vis_key[i].clone())).or_insert_with(|| (MeshData::default(), i, Vec::new()));
                     e.0.append(&md.transformed(&world[i]));
+                    if use_pt {
+                        e.2.extend(std::iter::repeat(i as u32).take(md.i.len() / 3));
+                    }
                 }
             } else {
                 let mut v = Vec::new();
@@ -441,15 +516,24 @@ impl World {
             }
         }
         let mut batches = Vec::new();
-        for ((m, _), (md, rep)) in buckets {
+        let mut owners: Vec<(u32, Vec<u32>)> = Vec::new();
+        for ((m, _), (md, rep, objs)) in buckets {
             // divide lotes enormes para o buffer de índices não estourar limites de draw
             let mesh = push_mesh(&md, &mut all_v, &mut all_i, &mut meshes);
             batches.push(Batch { src: Src { mesh, mat: m }, rep });
+            owners.push((meshes[mesh].first / 3, objs));
+        }
+        let mut tri_obj = Vec::new();
+        if use_pt {
+            tri_obj = vec![u32::MAX; all_i.len() / 3];
+            for (t0, objs) in owners {
+                tri_obj[t0 as usize..t0 as usize + objs.len()].copy_from_slice(&objs);
+            }
         }
         let env = tex::load_env(&gpu.dev, &gpu.q, sc.world.hdr.as_deref().map(|p| resolve(p)).as_deref(), sc.world.color.unwrap_or([0.02, 0.025, 0.035]))?;
         let mut gpu = gpu;
         gpu.upload(&all_v, &all_i, &mats, &env);
-        std::mem::forget(env); // as texturas do céu vivem enquanto o programa roda (estão no bind group)
+        debug_assert_eq!(pt_imgs.len(), mats.len());
         eprintln!(
             "{{\"ev\":\"load\",\"gpu\":{:?},\"objects\":{n},\"static_batches\":{},\"vertices\":{},\"triangles\":{},\"materials\":{},\"ms\":{}}}",
             gpu.info,
@@ -459,6 +543,7 @@ impl World {
             mats.len(),
             t0.elapsed().as_millis()
         );
+        let sc_aov = sc.post.aov.clone();
         Ok(World {
             cam: crate::scene::Cam { pos: [0.0, -5.0, 1.6], target: [0.0; 3], lens: 50.0, clip: [0.02, 400.0], fstop: None, focus: None },
             env: [1.0, 0.0, 0.0, 0.0],
@@ -482,6 +567,17 @@ impl World {
             prev_cam: crate::scene::Cam { pos: [0.0; 3], target: [0.0; 3], lens: 50.0, clip: [0.02, 400.0], fstop: None, focus: None },
             prev_sig: 0,
             have_prev: false,
+            path,
+            cpu_v: if use_pt { all_v } else { Vec::new() },
+            cpu_i: if use_pt { all_i } else { Vec::new() },
+            pt_imgs,
+            tri_obj,
+            mat_names,
+            aov: sc_aov,
+            aov_out: Vec::new(),
+            pt: None,
+            env_tex: env,
+            skin_ver: 0,
         })
     }
 
@@ -592,9 +688,14 @@ impl World {
                     self.meshes[j.mesh].hi = hi;
                 }
                 self.gpu.write_verts(j.first, &v);
+                if !self.cpu_v.is_empty() {
+                    let f0 = j.first as usize;
+                    self.cpu_v[f0..f0 + v.len()].copy_from_slice(&v);
+                    self.skin_ver += 1;
+                }
             }
         }
-        let n = if mb > 0.0 && !cut { self.sc.post.mb_samples.clamp(2, 32) } else { 1 };
+        let n = if mb > 0.0 && !cut && !self.path { self.sc.post.mb_samples.clamp(2, 32) } else { 1 };
         let t = f.t.unwrap_or(f.f as f32 / self.sc.fps);
         if n == 1 {
             let (e, g) = (Vec3::from(self.cam.pos), Vec3::from(self.cam.target));
@@ -636,12 +737,12 @@ impl World {
         let mut draws: Vec<Draw> = Vec::new();
         let ident = Mat4::IDENTITY.to_cols_array_2d();
         let mut transp: Vec<(f32, Draw)> = Vec::new();
-        let push = |src: Src, m: Mat4, prm: [f32; 4], shadow: bool, cam: bool, inst: &mut Vec<Instance>, draws: &mut Vec<Draw>, transp: &mut Vec<(f32, Draw)>, meshes: &[MeshRange], gm: &[GpuMat]| {
+        let push = |src: Src, obj: u32, m: Mat4, prm: [f32; 4], shadow: bool, cam: bool, inst: &mut Vec<Instance>, draws: &mut Vec<Draw>, transp: &mut Vec<(f32, Draw)>, meshes: &[MeshRange], gm: &[GpuMat]| {
             let mr = &meshes[src.mesh];
             let k = inst.len() as u32;
             inst.push(Instance { m: m.to_cols_array_2d(), prm });
             let (lo, hi) = caixa_no_mundo(mr.lo, mr.hi, &m);
-            let d = Draw { first_index: mr.first, index_count: mr.count, base_vertex: mr.base, mat: src.mat, inst: k..k + 1, shadow, cam, lo, hi };
+            let d = Draw { first_index: mr.first, index_count: mr.count, base_vertex: mr.base, mat: src.mat, inst: k..k + 1, shadow, cam, lo, hi, obj };
             if gm[src.mat].blend {
                 transp.push((m.transform_point3(mr.center).distance(eye), d));
             } else {
@@ -654,7 +755,7 @@ impl World {
             }
             let vis = self.sc.objects[b.rep].vis.clone();
             let _ = ident;
-            push(b.src, Mat4::IDENTITY, [b.src.mat as f32, -1.0, 0.0, vis.bits()], vis.shadow, vis.cam, &mut inst, &mut draws, &mut transp, &self.meshes, &self.gmats);
+            push(b.src, u32::MAX, Mat4::IDENTITY, [b.src.mat as f32, -1.0, 0.0, vis.bits()], vis.shadow, vis.cam, &mut inst, &mut draws, &mut transp, &self.meshes, &self.gmats);
         }
         for (i, r) in self.rend.iter().enumerate() {
             let s = &self.st[i];
@@ -667,12 +768,12 @@ impl World {
                     let fl = if self.flame_obj[i] { s.emit_k } else { 0.0 };
                     let ek = if self.flame_obj[i] { -1.0 } else { s.emit_k };
                     for src in v {
-                        push(*src, self.world[i], [src.mat as f32, ek, fl, vis.bits()], vis.shadow, vis.cam, &mut inst, &mut draws, &mut transp, &self.meshes, &self.gmats);
+                        push(*src, i as u32, self.world[i], [src.mat as f32, ek, fl, vis.bits()], vis.shadow, vis.cam, &mut inst, &mut draws, &mut transp, &self.meshes, &self.gmats);
                     }
                 }
                 Rend::Text(vars) => {
                     if let Some(src) = vars.get(&s.body) {
-                        push(*src, self.world[i], [src.mat as f32, -1.0, 0.0, vis.bits()], vis.shadow, vis.cam, &mut inst, &mut draws, &mut transp, &self.meshes, &self.gmats);
+                        push(*src, i as u32, self.world[i], [src.mat as f32, -1.0, 0.0, vis.bits()], vis.shadow, vis.cam, &mut inst, &mut draws, &mut transp, &self.meshes, &self.gmats);
                     }
                 }
                 Rend::Inst { parts, mats } => {
@@ -689,7 +790,7 @@ impl World {
                             hi = hi.max(b);
                         }
                         let k1 = inst.len() as u32;
-                        let d = Draw { first_index: mr.first, index_count: mr.count, base_vertex: mr.base, mat: src.mat, inst: k0..k1, shadow: vis.shadow, cam: vis.cam, lo, hi };
+                        let d = Draw { first_index: mr.first, index_count: mr.count, base_vertex: mr.base, mat: src.mat, inst: k0..k1, shadow: vis.shadow, cam: vis.cam, lo, hi, obj: i as u32 };
                         if self.gmats[src.mat].blend {
                             // vidro/transparente: ordena pelo centro do arranjo (a origem do objeto)
                             transp.push((self.world[i].transform_point3(Vec3::ZERO).distance(eye), d));
@@ -709,7 +810,7 @@ impl World {
                     }
                     let k1 = inst.len() as u32;
                     // gota não lança sombra: a caixa guardada é só a da malha
-                    draws.push(Draw { first_index: mr.first, index_count: mr.count, base_vertex: mr.base, mat: src.mat, inst: k0..k1, shadow: false, cam: vis.cam, lo: mr.lo, hi: mr.hi });
+                    draws.push(Draw { first_index: mr.first, index_count: mr.count, base_vertex: mr.base, mat: src.mat, inst: k0..k1, shadow: false, cam: vis.cam, lo: mr.lo, hi: mr.hi, obj: i as u32 });
                 }
                 Rend::None => {}
             }
@@ -772,6 +873,12 @@ impl World {
         }
         ls.sort_by(|a, b| b.imp.partial_cmp(&a.imp).unwrap_or(std::cmp::Ordering::Equal));
         ls.truncate(MAX_LIGHTS);
+        if self.path {
+            // luzes do path tracer: col.w = 0 faz sombra, -2 não faz
+            let pl: Vec<LightU> = ls.iter().map(|l| { let mut u = l.u; u.col[3] = if l.shadow { 0.0 } else { -2.0 }; u }).collect();
+            let img = self.draw_path(f, eye, tgt, w, h, &inst, &draws, &pl, true);
+            return Some((w, h, img.unwrap_or_default()));
+        }
         let mut smats: Vec<Mat4> = Vec::new();
         for l in ls.iter_mut() {
             if !l.shadow || l.imp <= 0.0 {
@@ -900,7 +1007,86 @@ impl World {
         if sub.0 + 1 < sub.1 {
             return None;
         }
+        if !self.aov.is_empty() {
+            // passes do raster: mesma geometria do último sub-quadro, pela BVH do path tracer
+            self.draw_path(f, eye, tgt, w, h, &inst, &draws, &[], false);
+        }
         Some((w, h, img))
+    }
+}
+
+impl World {
+    /// Motor "path": junta a geometria do quadro (as mesmas instâncias do raster), refaz a BVH só se algo mudou
+    /// e traça `post.samples` caminhos por pixel.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_path(&mut self, f: &Frame, eye: Vec3, tgt: Vec3, w: u32, h: u32, inst: &[Instance], draws: &[Draw], lights: &[LightU], beauty: bool) -> Option<Vec<u8>> {
+        if self.pt.is_none() {
+            match crate::pt::Pt::new(&self.gpu, &self.pt_imgs) {
+                Ok(p) => self.pt = Some(p),
+                Err(e) => {
+                    eprintln!("{}", serde_json::json!({"ev": "error", "msg": format!("{e:#}")}));
+                    std::process::exit(1);
+                }
+            }
+        }
+        let pieces: Vec<crate::pt::Piece> = draws
+            .iter()
+            .map(|d| crate::pt::Piece { first_index: d.first_index, index_count: d.index_count, base_vertex: d.base_vertex, inst: d.inst.clone(), cam: d.cam, shadow: d.shadow, obj: d.obj })
+            .collect();
+        // assinatura da geometria: instâncias (matriz + material/emissão), faixas e versão do skinning
+        let mut sig: u64 = 1469598103934665603;
+        let mut mix = |b: &[u8]| {
+            for &x in b {
+                sig = (sig ^ x as u64).wrapping_mul(1099511628211);
+            }
+        };
+        mix(bytemuck::cast_slice(inst));
+        for p in &pieces {
+            mix(bytemuck::cast_slice(&[p.first_index, p.index_count, p.base_vertex as u32, p.inst.start, p.inst.end, p.cam as u32 | (p.shadow as u32) << 1, p.obj]));
+        }
+        mix(&self.skin_ver.to_le_bytes());
+        let pt = self.pt.as_mut().unwrap();
+        let (cv, ci, to) = (&self.cpu_v, &self.cpu_i, &self.tri_obj);
+        let (ntri, ms) = pt.set_geometry(&self.gpu, sig, || crate::pt::gather(cv, ci, to, inst, &pieces));
+        if ms > 0.0 {
+            eprintln!("{{\"ev\":\"bvh\",\"f\":{},\"triangles\":{ntri},\"ms\":{}}}", f.f, ms.round());
+        }
+        let sc = &self.sc;
+        let dawn = sc.world.dawn_color.unwrap_or([0.55, 0.62, 0.72]);
+        let pf = crate::pt::PtFrame {
+            w,
+            h,
+            eye,
+            tgt,
+            lens: self.cam.lens,
+            fstop: self.cam.fstop,
+            focus: self.cam.focus,
+            samples: sc.post.samples,
+            max_bounces: sc.post.max_bounces,
+            clamp: sc.post.clamp,
+            seed: f.f as u32,
+            env: self.env,
+            dawn,
+            cam_bg: self.cam_bg,
+            transparent: sc.post.transparent,
+            denoise: sc.post.denoise,
+            lights,
+            mats: &self.mats,
+            env_view: &self.env_tex.radiance.view,
+        };
+        let post = (sc.post.bloom, sc.post.bloom_threshold, 2f32.powf(self.env[3]), look_index(&sc.post.look));
+        let img = if beauty {
+            self.frame_no += 1;
+            Some(pt.render(&mut self.gpu, &pf, post))
+        } else {
+            None
+        };
+        self.aov_out.clear();
+        if !self.aov.is_empty() {
+            let raw = pt.aov(&self.gpu, &pf);
+            self.aov_out = crate::pt::aov_images(&raw, w, h, &self.aov);
+        }
+        img
     }
 }
 

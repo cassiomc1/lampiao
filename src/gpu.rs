@@ -88,6 +88,8 @@ pub struct Draw {
     /// caixa do desenho no mundo: cada camada de sombra descarta o que a sua projeção não enxerga
     pub lo: glam::Vec3,
     pub hi: glam::Vec3,
+    /// objeto dono (u32::MAX = lote estático fundido): passe `object`
+    pub obj: u32,
 }
 
 pub struct GpuMat {
@@ -260,6 +262,8 @@ impl Gpu {
         limits.max_texture_array_layers = limits.max_texture_array_layers.max(SHADOW_LAYERS);
         limits.max_storage_buffer_binding_size = adapter.limits().max_storage_buffer_binding_size;
         limits.max_buffer_size = adapter.limits().max_buffer_size;
+        // path tracer: 11 buffers de armazenamento no compute (o padrão do wgpu é 8; Metal/Vulkan dão 31+)
+        limits.max_storage_buffers_per_shader_stage = adapter.limits().max_storage_buffers_per_shader_stage.max(limits.max_storage_buffers_per_shader_stage);
         let (dev, q) = pollster::block_on(adapter.request_device(
             &wgpu::DeviceDescriptor { label: None, required_features: wgpu::Features::empty(), required_limits: limits, memory_hints: wgpu::MemoryHints::Performance },
             None,
@@ -702,7 +706,7 @@ impl Gpu {
         let hdr = mk("hdr", iw, ih, HDR, 1, wgpu::TextureUsages::empty()).create_view(&Default::default());
         let gi_tex = mk("gi", (iw / 2).max(1), (ih / 2).max(1), HDR, 1, wgpu::TextureUsages::empty());
         let gi_view = gi_tex.create_view(&Default::default());
-        let fog_tex = mk("fog_out", iw, ih, HDR, 1, wgpu::TextureUsages::COPY_DST);
+        let fog_tex = mk("fog_out", iw, ih, HDR, 1, wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::STORAGE_BINDING);
         let fog_out = fog_tex.create_view(&Default::default());
         let accum = mk("accum", iw, ih, HDR, 1, wgpu::TextureUsages::COPY_SRC);
         let accum_view = accum.create_view(&Default::default());
@@ -1040,6 +1044,21 @@ impl Gpu {
             full_pass(&mut enc, &t.fx_view, &self.p_fx, &t.fx_bind, true);
             enc.copy_texture_to_texture(t.fx_tex.as_image_copy(), t.fog_tex.as_image_copy(), ext);
         }
+        let _ = &self.shadow_tex;
+        self.finish_post(enc, w, h, post)
+    }
+
+    /// Saída HDR do path tracer: a mesma `fog_out` que o pós lê (resolução de saída, sem superamostragem).
+    pub fn pt_target(&mut self, w: u32, h: u32) -> wgpu::TextureView {
+        self.ensure_targets(w, h, 1);
+        self.targets.as_ref().unwrap().fog_tex.create_view(&Default::default())
+    }
+
+    /// Bloom + exposição + AgX a partir de `fog_out` e leitura do RGBA8 (w×h, sem padding).
+    pub fn finish_post(&mut self, mut enc: wgpu::CommandEncoder, w: u32, h: u32, post: (f32, f32, f32, f32)) -> Vec<u8> {
+        let q = &self.q;
+        let t = self.targets.as_ref().unwrap();
+        let (iw, ih) = (w * t.ss, h * t.ss);
         // 4) bloom: só preparar/enviar os parâmetros do pós no último sub-quadro.
         let posts = post_uniforms(iw, ih, &t.bloom_sizes, post);
         let bloom_passes = posts.len() - 1;
@@ -1094,7 +1113,6 @@ impl Gpu {
         }
         drop(data);
         t.readback.unmap();
-        let _ = &self.shadow_tex;
         out
     }
 }
@@ -1181,6 +1199,39 @@ mod tests {
         let names: Vec<&str> = members.iter().map(|m| m.name.as_deref().unwrap_or("")).collect();
         assert_eq!(names.len() - 2, names.iter().position(|n| *n == "flags").expect("flags"));
         assert_eq!(*names.last().unwrap(), "fogs");
+    }
+
+    /// Derivada de tela (dpdx/dpdy/fwidth/textureSample) depois de um `return` num fragment shader roda em fluxo
+    /// não uniforme: os vizinhos que já saíram dão valor indefinido e a imagem muda de uma execução para outra
+    /// (era o que fazia o `gi` cintilar entre execuções).
+    #[test]
+    fn fragmentos_calculam_derivadas_antes_de_sair() {
+        let shaders = [
+            ("main", include_str!("shaders/main.wgsl")),
+            ("gi", include_str!("shaders/gi.wgsl")),
+            ("gi_add", include_str!("shaders/gi_add.wgsl")),
+            ("fog", include_str!("shaders/fog.wgsl")),
+            ("fx", include_str!("shaders/fx.wgsl")),
+            ("post", include_str!("shaders/post.wgsl")),
+            ("shadow", include_str!("shaders/shadow.wgsl")),
+        ];
+        for (nome, src) in shaders {
+            for (k, _) in src.match_indices("@fragment") {
+                let corpo_ini = k + src[k..].find('{').unwrap();
+                // fim da função: chaves balanceadas
+                let mut prof = 0i32;
+                let mut fim = corpo_ini;
+                for (j, c) in src[corpo_ini..].char_indices() {
+                    if c == '{' { prof += 1; }
+                    if c == '}' { prof -= 1; if prof == 0 { fim = corpo_ini + j; break; } }
+                }
+                let corpo = &src[corpo_ini..fim];
+                let Some(ret) = corpo.find("return") else { continue };
+                for d in ["dpdx(", "dpdy(", "fwidth(", "textureSample("] {
+                    assert!(!corpo[ret..].contains(d), "{nome}.wgsl: `{d}` depois de um return num @fragment");
+                }
+            }
+        }
     }
 
     #[test]

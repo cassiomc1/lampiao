@@ -87,7 +87,7 @@ O índice do objeto na lista é o id usado em `frames.jsonl`.
 | `text` | `body`, `size` (altura em m), `font` (.ttf), `align_x` LEFT/CENTER/RIGHT, `align_y`, `mat` — plano com as letras, de frente para +Z |
 | `grass` | capim (lâminas) num retângulo: `size` [x,y], `count`, `length`, `radius`, `mat`, `seed` |
 | `rain` | chuva: `drops` = lista de `[x, y, z0, altura, velocidade]`; cada gota cai com o tempo do quadro; `mat` |
-| `instance` | cópia de outro objeto (Alt+D / coleção instanciada do Blender): `of` (índice de um objeto anterior), `grid` (`[nx,ny,nz]`), `spacing` (m entre cópias, centradas na origem do objeto), `jitter` (m), `spin` (rad), `seed` — a malha é uma só e as cópias são matrizes na GPU; a origem pode ter `hide: true` e servir só de protótipo |
+| `instance` | cópia de outro objeto (Alt+D / coleção instanciada do Blender): `of` (índice de um objeto anterior), `grid` (`[nx,ny,nz]`), `spacing` (m entre cópias, centradas na origem do objeto), `jitter` (m), `spin` (rad), `seed` — a malha é uma só e as cópias são matrizes na GPU, na posição do protótipo (`loc/rot/scale` e pais, no carregamento); a origem pode ter `hide: true` e servir só de protótipo |
 
 Visibilidade aos raios (Cycles: Object Properties > Visibility), comum a qualquer objeto:
 `"vis": {"cam": true, "shadow": true, "diffuse": true, "glossy": true}` — `cam: false` esconde da câmera (o objeto

@@ -1,0 +1,227 @@
+# Implementation plan: from today's lampião to "everything Blender and Cycles do"
+
+This is the *how* behind [`ROTEIRO.md`](ROTEIRO.md) (the *what*). It turns every "to do" line there, plus the gaps
+found since, into phases with a format, an approach, a definition of done and a size. Order follows dependencies,
+not wish lists: a phase only starts when what it stands on exists.
+
+Sizes: **S** = one working session, **M** = 2–3 sessions, **L** = about a week, **XL** = several weeks or a research
+risk. Totals at the end.
+
+## Rules that apply to every item
+
+1. **Format first.** Every feature is a field in `scene.json` / `frames.jsonl` (or a new `lampiao <command>`), written
+   in `docs/FORMATO.md` before it ships. Unknown fields stay load errors with the material/object/node name.
+2. **Deterministic.** Same input, same bytes (raster) or same image within the engine's own noise floor (path, fixed
+   seeds). Simulations bake to a cache file that is part of the input of later runs.
+3. **Both engines or a warning.** If something works only in `path` or only in `raster`, the other emits
+   `{"ev":"warn"}` at load naming it. No silent ignores.
+4. **No regression for existing videos.** A scene without the new field renders byte-identical in raster (checked by
+   the golden suite, phase 0).
+5. **Pure Rust, no external programs.** Dependencies are Rust crates (or WGSL). When only a C/C++ library exists
+   (FBX SDK, OpenImageDenoise, H.264), the plan says so and picks a Rust path.
+6. **Licence hygiene.** Blender and Cycles are GPL (Cycles core is Apache 2.0). lampião is PolyForm Noncommercial, so
+   **no Blender code is copied**. Algorithms are reimplemented from papers and public specs; Apache-2.0 sources (Cycles
+   kernel, OIDN weights) may be used with attribution. Matching Blender's look is done by measurement against renders,
+   not by porting code.
+7. **Every item ships with:** unit tests, a scene in the golden suite, a timing line in the README speed table when it
+   costs time, and a ROTEIRO row flipped to done.
+
+---
+
+## Phase 0 — Foundations (before anything else)
+
+| # | item | approach | size |
+|---|---|---|---|
+| 0.1 | **Golden suite** | `tests/golden/*.json` scenes (one per feature) + `cargo xtask golden`: raster frames compared by hash, path by PSNR ≥ 40 dB against stored PNGs; contact sheet on failure. Runs locally (GPU needed); CI runs it on lavapipe (Vulkan CPU) at low res. | M |
+| 0.2 | **Polygon mesh core** (`src/mesh/`) | Today a mesh is a triangle soup with split vertices (`MeshData`). Add a half-edge mesh with n-gons, welded positions and per-corner attributes (UV, normal), per-edge attributes (crease, bevel weight, sharp, seam), per-vertex groups (weights) and per-face material index. Conversions: primitives/GLB/raw → half-edge (weld by position + attribute equality) and half-edge → `MeshData` (triangulate, split by sharp/seam, auto-smooth by angle). Everything in phases 1, 5 and 7 builds on this. | L |
+| 0.3 | **Animatable values** | One mechanism for "a number that changes over time": every numeric field in `frames.jsonl` can also be a key list `{"keys": [[t, v, "bezier"|"linear"|"constant", handles…]]}` in `scene.json`. Same evaluator used by F-Curves (phase 2) and by graph inputs (so node values stop being load-time constants). | M |
+| 0.4 | **Float image pipeline** | Passes and beauty kept as `rgba32f` GPU buffers until the end; writers for PNG16, EXR (crate `exr`, pure Rust, multi-layer). Needed by passes, compositor and bake. | M |
+| 0.5 | **Engine parity matrix** | Table in FORMATO (feature × raster/path) generated from code (a `const` list the warn logic also reads), so docs and warnings never drift. | S |
+
+**Done when:** every current feature has a golden scene; existing scenes load into the half-edge mesh and come back
+byte-identical; `post.aov` writes EXR on request.
+
+---
+
+## Phase 1 — Geometry: modifiers, import/export, UVs (Blender side)
+
+Modifier stack per object: `"modifiers": [{"type": "array", …}, {"type": "bevel", …}]`, applied in order on the
+half-edge mesh at load (and per frame only if a parameter is animated). Static results are cached by a hash of mesh +
+stack.
+
+| # | item | approach | size |
+|---|---|---|---|
+| 1.1 | `mirror`, `array` (count/offset/relative/merge), `solidify` (offset, even thickness, rim), `weld`, `triangulate`, `smooth_by_angle` | Direct half-edge operations. | M |
+| 1.2 | `subdivision` (Catmull-Clark, levels, creases, UV smoothing) | Classic CC on the half-edge mesh; crease weights from 0.2. Limit-surface normals. | L |
+| 1.3 | `bevel` (width, segments, profile, by angle or weight, clamp overlap) | Vertex/edge bevel with offset polygons; start with edges-only + uniform profile, then vertex bevel and clamp. Hardest of the "basic" set. | XL |
+| 1.4 | `displace` (texture or node graph height, strength, midlevel, direction) | Evaluate the material-node height on the CPU (port `nodes_lib.wgsl` evaluation to a small Rust interpreter so CPU and GPU agree; test equality). Pairs with subdivision for real displacement (3.10). | M |
+| 1.5 | `decimate` (ratio, planar) | Quadric error metric collapse with attribute-aware costs. | L |
+| 1.6 | `boolean` (union/difference/intersect, exact) | Robust mesh arrangement with exact predicates (`robust` crate), winding-number classification; fall back to an error event on non-manifold input. Research risk. | XL |
+| 1.7 | `shrinkwrap`, `lattice`, `curve` deform, `screw`, `skin`, `remesh` (voxel) | After 1.1–1.6; voxel remesh shares the grid code of phase 4. | L |
+| 1.8 | **Import** OBJ+MTL, PLY, STL | Small parsers (`tobj`, own PLY/STL). | S |
+| 1.9 | **Import** USD (`.usda` text subset: meshes, xforms, materials, cameras, lights) | Own parser for the text form; `.usdc` (binary crate format) later. | L |
+| 1.10 | **Import** FBX | Binary FBX with `fbxcel-dom` (pure Rust): meshes, skinning, animation stacks. Format quirks make it XL. | XL |
+| 1.11 | **Export** glTF/GLB, OBJ, STL, PLY (`lampiao export scene.json --frame N --out x.glb`) | Evaluated mesh (modifiers applied) + materials as glTF PBR (graph materials baked, 1.13). | M |
+| 1.12 | **UV unwrap** (`"uv": "unwrap"` or `lampiao unwrap`) | Seams by angle/user, LSCM or ABF++ per chart, chart packing (reimplemented after xatlas' approach, MIT). | L |
+| 1.13 | **Bake** (`lampiao bake`: albedo, normal, AO, combined light, emit, node-graph output to texture) | Path tracer launched from UV space: one ray origin per texel on the surface. Needs 1.12 for meshes without UVs. | M |
+| 1.14 | **Mesh editing ops as JSON** (extrude, inset, loop cut, merge, delete, dissolve) | Exposed through geometry nodes (phase 5), not a separate edit mode. | — |
+
+**Done when:** a box with `bevel → subdivision → array` matches Blender's silhouette within 1 px at 1080p
+(measured on a reference render), and OBJ/USD/FBX test files from public samples load with correct transforms.
+
+---
+
+## Phase 2 — Animation (Blender side)
+
+| # | item | approach | size |
+|---|---|---|---|
+| 2.1 | **F-Curves** on any animatable value: bezier with handles (auto/auto-clamped/vector/aligned/free), easing presets (sine…bounce, back, elastic), extrapolation, cycles modifier, noise modifier | Built on 0.3. Evaluator matches Blender curves by reference tests (sampled values exported from Blender once, stored as fixtures). | M |
+| 2.2 | **Constraints**: copy loc/rot/scale/transforms, limit loc/rot/scale/distance, track-to, damped track, locked track, look-at camera, follow path (with curve objects), child-of (with influence, set inverse), floor, clamp-to, stretch-to | Evaluated in a dependency graph per frame after parenting; topological order with cycle errors. | L |
+| 2.3 | **Drivers** | `{"driver": "expr", "vars": {"a": "obj.loc.z", …}}` with a small safe expression evaluator (arith, min/max/clamp/sin/…, no I/O) compiled at load. | M |
+| 2.4 | **Curve objects** (bezier/NURBS paths) | Needed by follow path and phase 5 curves; evaluation, length parametrisation, tilt. | M |
+| 2.5 | **IK**: two-bone analytic, FABRIK chains, pole targets, chain length, stretch | On the skeleton already in `anim.rs`; pose blending with FK. | L |
+| 2.6 | **Actions / NLA**: several named actions per GLB, strips with blend in/out, influence, additive layers | Strip list per object in `scene.json`, evaluated in order. | M |
+| 2.7 | **Retarget** between skeletons | Bone name map + rest-pose difference compensation; humanoid presets (Mixamo, glTF VRM names). | L |
+| 2.8 | **Shape-key drivers / corrective shapes**, hooks | After 2.3. | S |
+
+**Done when:** a walk cycle from one GLB retargeted onto another, with a foot IK on uneven ground and a camera
+following a path with track-to, renders from JSON only.
+
+---
+
+## Phase 3 — Render completeness (Cycles side)
+
+| # | item | approach | size |
+|---|---|---|---|
+| 3.1 | **Mipmaps in path** | Ray cones for texture LOD; texture array with mip levels (needs bindless-style layout: keep one array per size class). Also lifts the 1024² cap. | M |
+| 3.2 | **Motion blur in path** | Time per sample; per-instance transform at shutter open/close (TLAS refit per time or two-level BVH with motion bounds); skinned meshes: vertex positions at two times, interpolated. | L |
+| 3.3 | **Volumes in path**: homogeneous (absorption, scattering, emission, HG anisotropy) in boxes/meshes, then heterogeneous from 3D textures/grids (phase 4 smoke) | Delta/ratio tracking, null scattering; NEE through volumes. Replaces the raster fog box semantics with the same parameters. | L |
+| 3.4 | **Light shapes and importance**: rectangle/disc/ellipse area lights (visible to camera, spread), emissive meshes as lights (light tree over emissive triangles), MIS for all lights, IES profiles, portals | Light tree (Conty/Kulla style) built on the CPU next to the BVH. | L |
+| 3.5 | **World**: HDRI importance sampling (2D CDF), physical sky (Nishita/Hosek-Wilkie, sun disc), world node graph (reuse material nodes with a `direction` input) | | M |
+| 3.6 | **Principled BSDF complete**: IOR, specular tint, anisotropy (+ rotation, tangent), clearcoat, sheen, thin film, transmission roughness, emission strength, random-walk SSS (radius per channel) | Layered BSDF following the Principled v2 description (public Cycles docs/Apache kernel for reference). Raster gets the cheap approximations. Node graph gains matching outputs. | XL |
+| 3.7 | **Shader nodes still missing**: normal map, bump, AO, bevel (rounded edges), attribute, object info (random per object), geometry (pointiness), light path, magic texture, IES texture, gabor; Blender-matching noise | Noise matched to Blender by measurement (rule 6). | L |
+| 3.8 | **Passes**: shadow, diffuse/glossy/transmission direct+indirect+color, emission, environment, AO, mist, vector (motion), cryptomatte (object/material/asset) | Written as EXR layers (0.4). | M |
+| 3.9 | **Toon, outline and cartoon in path** | Toon as a BSDF; outline as a post pass over object id/normal/depth AOVs (same look as raster's `post.outline`), Freestyle-like line art as screen-space edge detection with line styles. | M |
+| 3.10 | **True displacement** | Adaptive subdivision (1.2) + displacement (1.4) at load, per camera distance (dicing rate). | M |
+| 3.11 | **Hair and curves**: ribbon/round curve primitives in the BVH, Principled hair BSDF; hair from particles (4.1) or curves (phase 5) | Ray-curve intersection (Bezier, phantom-ray-hair style). | XL |
+| 3.12 | **Caustics**: MNEE for refractive shadow casters; optional bidirectional/light tracing mode | Research risk; behind `post.caustics`. | XL |
+| 3.13 | **Trained denoiser** | Run OpenImageDenoise's U-Net (weights Apache 2.0) as WGSL compute (conv layers), albedo+normal guided. Keep à-trous as the fast option. | L |
+| 3.14 | **Tiled/progressive render, adaptive sampling, time limit** | Tiles for huge resolutions; noise threshold per pixel (`post.noise_threshold`). | M |
+| 3.15 | **Multi-GPU and CPU fallback** | Split tiles across adapters; CPU via Vulkan lavapipe (same code path) — no second renderer. | M |
+| 3.16 | **Light linking, shadow catcher pass, holdout, light groups** | | M |
+
+**Done when:** a reference interior (glass, fog shaft from a window, emissive lamps, HDRI outside) renders in `path`
+within 2 dB of a Cycles reference image at matched samples, and every raster-only feature either works in path or
+appears in the warn list.
+
+---
+
+## Phase 4 — Simulation (Blender side)
+
+All simulations are **baked**: `lampiao bake-sim scene.json --out cache/` writes per-frame data; `render` reads it.
+Fixed timestep, fixed seeds, single-threaded reductions (or deterministic GPU ordering) so caches are reproducible.
+
+| # | item | approach | size |
+|---|---|---|---|
+| 4.1 | **Particles** (emitters from mesh surface/volume, velocity, forces: gravity, wind, turbulence, vortex, drag; collisions; lifetime; render as instances or halos) | CPU first (rayon-free fixed order), GPU later. Instances reuse `kind: "instance"`. | L |
+| 4.2 | **Cloth** (pinning by vertex group, self-collision, collision with rigid bodies, wind) | XPBD on the half-edge mesh (0.2), GPU compute. | XL |
+| 4.3 | **Soft body** | XPBD volume/shape matching, shares 4.2. | L |
+| 4.4 | **Smoke and fire** (Eulerian grid, advection, vorticity, temperature/fuel, emitters/colliders) | GPU grid; output density/temperature/flame grids consumed by 3.3 volumes (and the raster fog). | XL |
+| 4.5 | **Liquids** (FLIP/APIC, obstacles, mesh surface via marching cubes) | GPU; surface mesh per frame. | XL |
+| 4.6 | **Rigid body** extras: constraints (hinge, fixed, spring), compound shapes, animated (kinematic) bodies | Already on rapier3d; mostly format work. | M |
+
+---
+
+## Phase 5 — Geometry nodes (Blender side)
+
+`"geometry": {"nodes": {…}, "out": "node"}` on an object (or a modifier of type `nodes`). Same JSON graph style as
+material nodes, but evaluated on the **CPU** over the half-edge mesh with field semantics (per-point/edge/face
+attributes, lazily evaluated fields).
+
+| # | item | approach | size |
+|---|---|---|---|
+| 5.1 | Graph core: types (geometry, field, value, vector, int, bool, string), fields, attribute store, deterministic evaluation, error messages like the material compiler | | L |
+| 5.2 | Mesh primitives and operations: extrude, inset, subdivide, triangulate, merge by distance, boolean (1.6), dual, flip, split edges, delete, separate | Reuse phase 1 code. | L |
+| 5.3 | Points and instances: distribute on faces (random/Poisson disc, density by field), instance on points, rotate/scale/translate instances, realize instances | Output feeds the GPU instancing path. | M |
+| 5.4 | Curves: primitives, resample, fillet, trim, curve to mesh (profile sweep), curve to points, fill | Builds on 2.4. | L |
+| 5.5 | Attributes, math/vector/boolean/compare/switch, random value, index, position/normal/ID, named attributes passed to material nodes (`attribute` shader node, 3.7) | | M |
+| 5.6 | Simulation and repeat zones | After 5.1–5.5; simulation zones bake like phase 4. | L |
+| 5.7 | Volumes/points to mesh, mesh to volume | Shares grids with 4.4. | M |
+
+---
+
+## Phase 6 — Compositor and video (Blender side)
+
+| # | item | approach | size |
+|---|---|---|---|
+| 6.1 | **Compositor graph** (`"compositor": {"nodes": …}` in scene; runs after each frame on float passes): blur (gaussian, bokeh, directional), glare, color balance (lift/gamma/gain, ASC-CDL), curves, hue/sat, exposure, mix/alpha over, ID mask and cryptomatte matte, Z-combine, defocus from depth, lens distortion, vignette, denoise node | GPU compute nodes on `rgba32f` (0.4); WGSL codegen like material nodes. | L |
+| 6.2 | **Video output** without ffmpeg: AV1 with `rav1e` (pure Rust) in MP4/WebM containers (`mp4`/`webm` crates); ProRes or PNG sequence for editing; H.264 only through an optional feature (`openh264` C library) because platforms still require it | `lampiao render … --video out.mp4` streams frames to the encoder. | L |
+| 6.3 | **Sequencer** (`lampiao edit edit.json`): tracks of clips (image sequences, videos, colour, text), cuts, cross/fade/wipe transitions, speed, transforms, opacity, blend modes, titles and burned-in subtitles (SRT) with the existing TTF text | Decode with `symphonia` (audio) and own image-sequence reader; video decode of AV1 (`dav1d` is C → accept image sequences first). | XL |
+| 6.4 | **Audio**: tracks, volume/pan keys (0.3), fades, mixdown to the video (Opus/FLAC encoders in Rust) | | M |
+
+---
+
+## Phase 7 — Coverage, bridge retirement, agent ergonomics
+
+| # | item | approach | size |
+|---|---|---|---|
+| 7.1 | **Bridge translates node trees** (`py/lampiao_blender.py`): material nodes → JSON graph, modifiers → stack, constraints → constraints | So migrated scenes stop losing procedural textures. | M |
+| 7.2 | **Coverage report**: run the bridge over every existing production scene, list Blender features that still have no JSON equivalent, with counts | Drives the remaining backlog with data. | S |
+| 7.3 | **Retire the bridge** when 7.2 reports zero blocking features | | S |
+| 7.4 | **Scripting instead of `bpy`**: JSON patch ops (`lampiao edit-scene` apply add/remove/set) and generators in the format (`"repeat"`, `"for"` with expressions) so agents do not hand-write thousands of lines | Small, safe; no general-purpose language embedded. | M |
+| 7.5 | **MCP tools for every command** (bake, export, unwrap, edit) and structured results (paths of written files, warnings list) | Extends `src/mcp.rs`. | S |
+| 7.6 | **Performance budget**: load time with many graphs (cache compiled WGSL by hash), BVH build parallel, path tracer wavefront | Measured against the README speed table. | M |
+
+---
+
+## Order and milestones
+
+```
+Phase 0 ─┬─> Phase 1 (modifiers, import, UV, bake) ─┬─> Phase 5 (geometry nodes)
+         │                                          └─> 3.10 displacement
+         ├─> Phase 2 (animation) ───────────────────────> 2.4 curves ─> 5.4
+         ├─> Phase 3 (render) ── 3.3 volumes <────────── 4.4 smoke
+         └─> 0.4 float images ─> 3.8 passes ─> Phase 6 (compositor, video)
+Phase 7 runs alongside, after each phase lands.
+```
+
+| milestone | contents | why first |
+|---|---|---|
+| **M1 — Foundations** | 0.1–0.5 | everything else needs the mesh core, the golden suite and animatable values |
+| **M2 — Everyday modeling** | 1.1, 1.2, 1.4, 1.8, 1.11, 2.1, 3.1, 3.2 | biggest visible gains for the existing channels: bevel-less props get subdivided, arrays, easing curves, motion blur in path |
+| **M3 — Look parity** | 1.3, 3.3, 3.4, 3.5, 3.7, 3.8, 3.9, 7.1 | volumes, light shapes, missing nodes, outline in path; bridge stops dropping materials |
+| **M4 — Characters and motion** | 2.2–2.7, 4.6 | constraints, IK, NLA, retarget |
+| **M5 — Procedural worlds** | phase 5, 1.12, 1.13, 4.1 | geometry nodes, scatter, unwrap/bake, particles |
+| **M6 — Post and delivery** | 6.1, 6.2, 6.4, 3.13, 3.14 | compositor, video out without ffmpeg, trained denoiser |
+| **M7 — Heavy simulation and research** | 1.6, 1.10, 3.6, 3.11, 3.12, 4.2–4.5, 6.3, 3.15 | booleans, FBX, full Principled, hair, caustics, cloth, fluids, sequencer, multi-GPU |
+| **M8 — Bridge retired** | 7.2–7.6 | the format covers every production scene |
+
+## Size totals (rough)
+
+| phase | S | M | L | XL |
+|---|---|---|---|---|
+| 0 Foundations | 1 | 3 | 1 | — |
+| 1 Geometry | 1 | 4 | 5 | 3 |
+| 2 Animation | 1 | 4 | 3 | — |
+| 3 Render | — | 8 | 5 | 3 |
+| 4 Simulation | — | 1 | 2 | 3 |
+| 5 Geometry nodes | — | 3 | 4 | — |
+| 6 Compositor/video | — | 1 | 2 | 1 |
+| 7 Coverage/agents | 3 | 3 | — | — |
+
+About 6 S + 27 M + 22 L + 10 XL. At the pace of the last slices (path tracer, AOVs, node graphs: one M–L each) this is
+well over a year of focused work; M1–M3 alone (the part that changes what the channels' videos can show) is roughly
+two to three months.
+
+## Known risks
+
+- **Bevel and boolean** are where Blender spent years; budget for edge cases and keep "error event, not crash" as the
+  rule for bad input.
+- **Matching Blender's look** without copying GPL code: noise patterns, Principled layering and the bevel profile will
+  be close, not identical. The golden suite stores *our* references; Blender renders are only used to measure.
+- **GPU determinism**: atomics and unordered reductions in simulations and wavefront rendering break "same file, same
+  image". Every GPU reduction needs a fixed order (the `gi.wgsl` flicker was this class of bug).
+- **wgpu limits**: bindless textures and ray-query are not available on Metal in wgpu 23; mipmaps (3.1), many
+  textures and hardware ray tracing depend on wgpu upgrades. Plan around compute BVH, revisit each wgpu release.
+- **Video codecs**: H.264/HEVC have no mature pure-Rust encoders; AV1 via rav1e is slow. PNG/EXR sequences remain the
+  reliable path.

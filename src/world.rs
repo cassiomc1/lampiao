@@ -1,0 +1,926 @@
+//! Cena em execução: estado dos objetos, fusão da geometria estática, materiais na GPU e montagem de cada quadro.
+use crate::geom::{self, MeshData, Vertex};
+use crate::gpu::{Draw, FogU, FrameU, Gpu, GpuMat, Instance, LightU, MatU, MAX_FOGS, MAX_LIGHTS, SHADOW_LAYERS};
+use crate::scene::{Delta, Frame, Kind, Material, Prim, Scene};
+use crate::tex;
+use glam::{EulerRot, Mat4, Quat, Vec3};
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
+
+#[derive(Clone)]
+struct ObjState {
+    loc: Vec3,
+    rot: Vec3,
+    scale: Vec3,
+    hide: bool,
+    energy: f32,
+    emit_k: f32,
+    body: String,
+    anim_t: Option<f32>,
+    pose: crate::anim::Over,
+}
+
+struct SkinJob {
+    obj: usize,
+    glb: Rc<geom::Glb>,
+    prim: usize,
+    first: u32,
+    /// malha desta parte (para a caixa acompanhar a pose)
+    mesh: usize,
+    anim: Option<usize>,
+    speed: f32,
+    offset: f32,
+    looped: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Src {
+    mesh: usize,
+    mat: usize,
+}
+
+enum Rend {
+    None,
+    Dyn(Vec<Src>),
+    Text(HashMap<String, Src>),
+    Rain { src: Src, drops: Vec<[f32; 5]> },
+}
+
+struct Batch {
+    src: Src,
+    rep: usize,
+}
+
+struct MeshRange {
+    first: u32,
+    count: u32,
+    base: i32,
+    center: Vec3,
+    lo: Vec3,
+    hi: Vec3,
+}
+
+pub struct World {
+    pub sc: Scene,
+    st: Vec<ObjState>,
+    world: Vec<Mat4>,
+    order: Vec<usize>,
+    rend: Vec<Rend>,
+    batches: Vec<Batch>,
+    meshes: Vec<MeshRange>,
+    pub mats: Vec<MatU>,
+    gmats: Vec<GpuMat>,
+    mat_ix: HashMap<String, usize>,
+    flame_obj: Vec<bool>,
+    cam: crate::scene::Cam,
+    env: [f32; 4],
+    cam_bg: [f32; 4],
+    pub gpu: Gpu,
+    frame_no: u32,
+    skin_jobs: Vec<SkinJob>,
+    sim: Option<crate::physics::Sim>,
+    prev_world: Vec<Mat4>,
+    prev_cam: crate::scene::Cam,
+    prev_sig: u64,
+    have_prev: bool,
+}
+
+fn lerp_m(a: &Mat4, b: &Mat4, u: f32) -> Mat4 {
+    let (sa, ra, ta) = a.to_scale_rotation_translation();
+    let (sb, rb, tb) = b.to_scale_rotation_translation();
+    Mat4::from_scale_rotation_translation(sa.lerp(sb, u), ra.slerp(rb, u), ta.lerp(tb, u))
+}
+
+fn rgb(c: [f32; 3]) -> [f32; 4] {
+    [c[0], c[1], c[2], 1.0]
+}
+
+fn local(s: &ObjState) -> Mat4 {
+    Mat4::from_scale_rotation_translation(s.scale, Quat::from_euler(EulerRot::ZYX, s.rot.z, s.rot.y, s.rot.x), s.loc)
+}
+
+fn mat_u(m: &Material, has_albedo: bool, has_bump: bool, has_emit_tex: bool) -> MatU {
+    MatU {
+        base: [m.base[0], m.base[1], m.base[2], m.alpha],
+        emit: [m.emit[0], m.emit[1], m.emit[2], m.emit_k],
+        p0: [m.rough, m.metal, m.transm, m.tex_scale],
+        p1: [m.bump, m.wet, if m.box_map { 1.0 } else { 0.0 }, if m.plaster.is_some() { 1.0 } else { 0.0 }],
+        tint: [m.tint[0], m.tint[1], m.tint[2], if has_albedo { 1.0 } else { 0.0 }],
+        plaster: rgb(m.plaster.unwrap_or([0.5; 3])),
+        f: [if has_bump { 1.0 } else { 0.0 }, 0.0, if has_emit_tex { 1.0 } else { 0.0 }, 0.0],
+        flame: [0.0; 4],
+        g: [if m.alpha_test { 1.0 } else { 0.0 }, m.toon as f32, if m.unlit { 1.0 } else { 0.0 }, 0.0],
+    }
+}
+
+impl World {
+    pub fn load(sc: Scene, frames: &[Frame], base_dir: &std::path::Path) -> anyhow::Result<World> {
+        let t0 = std::time::Instant::now();
+        let gpu = Gpu::new(sc.post.shadow_res)?;
+        let resolve = |p: &str| -> String {
+            let pp = std::path::Path::new(p);
+            if pp.is_absolute() { p.to_string() } else { base_dir.join(pp).to_string_lossy().to_string() }
+        };
+        let n = sc.objects.len();
+        // ---- estado inicial e o que muda ao longo dos quadros
+        let mut st: Vec<ObjState> = sc
+            .objects
+            .iter()
+            .map(|o| {
+                let (energy, emit_k, body) = match &o.kind {
+                    Kind::Light { energy, .. } => (*energy, 0.0, String::new()),
+                    Kind::Glb { emit_k, .. } => (0.0, *emit_k, String::new()),
+                    Kind::Text { body, .. } => (0.0, 0.0, body.clone()),
+                    _ => (0.0, -1.0, String::new()),
+                };
+                ObjState { loc: o.loc.into(), rot: o.rot.into(), scale: o.scale.into(), hide: o.hide, energy, emit_k, body, anim_t: None, pose: Default::default() }
+            })
+            .collect();
+        let mut moves = vec![false; n];
+        let mut other = vec![false; n];
+        let mut posed = vec![false; n];   // GLB com pose de ossos/morph em algum quadro: skinning por quadro
+        let mut vis_key: Vec<String> = sc.objects.iter().map(|o| if o.hide { "h".into() } else { "v".into() }).collect();
+        let mut bodies: Vec<Vec<String>> = st.iter().map(|s| vec![s.body.clone()]).collect();
+        for (fi, f) in frames.iter().enumerate() {
+            for (k, d) in &f.set {
+                let i: usize = k.parse().map_err(|_| anyhow::anyhow!("quadro {}: índice de objeto inválido {k}", f.f))?;
+                anyhow::ensure!(i < n, "quadro {}: objeto {i} não existe", f.f);
+                if d.loc.is_some() || d.rot.is_some() || d.scale.is_some() {
+                    moves[i] = true;
+                }
+                if d.energy.is_some() || d.emit_k.is_some() || d.body.is_some() {
+                    other[i] = true;
+                }
+                if d.bones.is_some() || d.morph.is_some() {
+                    posed[i] = true;
+                }
+                if let Some(h) = d.hide {
+                    vis_key[i].push_str(&format!("|{fi}{}", if h { 'h' } else { 'v' }));
+                }
+                if let Some(b) = &d.body {
+                    if !bodies[i].contains(b) {
+                        bodies[i].push(b.clone());
+                    }
+                }
+            }
+        }
+        let sim = crate::physics::simulate(&sc, frames);
+        if let Some(s) = &sim {
+            for &i in &s.active {
+                moves[i] = true;
+            }
+        }
+        // ordem topológica (pais antes dos filhos) e "mexe" herdado dos pais
+        let mut order = Vec::with_capacity(n);
+        let mut depth = vec![0usize; n];
+        for i in 0..n {
+            let mut d = 0;
+            let mut p = sc.objects[i].parent;
+            while let Some(pi) = p {
+                d += 1;
+                if moves[pi] {
+                    moves[i] = true;
+                }
+                p = sc.objects[pi].parent;
+                anyhow::ensure!(d < 1000, "ciclo de parentesco no objeto {i}");
+            }
+            depth[i] = d;
+            order.push(i);
+        }
+        order.sort_by_key(|&i| depth[i]);
+        let mut world = vec![Mat4::IDENTITY; n];
+        for &i in &order {
+            let l = local(&st[i]);
+            world[i] = match sc.objects[i].parent { Some(p) => world[p] * l, None => l };
+        }
+
+        // ---- materiais
+        let mut cache = tex::Cache::default();
+        let white = Rc::new(tex::solid(&gpu.dev, &gpu.q, [255, 255, 255, 255], true));
+        let flat = Rc::new(tex::solid(&gpu.dev, &gpu.q, [128, 128, 255, 255], false));
+        let mut mats: Vec<MatU> = Vec::new();
+        let mut gmats: Vec<GpuMat> = Vec::new();
+        let mut mat_ix: HashMap<String, usize> = HashMap::new();
+        let mut add_mat = |u: MatU, a: &Rc<tex::Tex>, b: &Rc<tex::Tex>, c: &Rc<tex::Tex>, blend: bool, mats: &mut Vec<MatU>, gmats: &mut Vec<GpuMat>| -> usize {
+            mats.push(u);
+            gmats.push(GpuMat { u, bind: gpu.mat_bind(&a.view, &b.view, &c.view), blend });
+            mats.len() - 1
+        };
+        let mut names: Vec<&String> = sc.materials.keys().collect();
+        names.sort();
+        for name in names {
+            let m = &sc.materials[name];
+            let a = match &m.albedo_tex { Some(p) => cache.get(&gpu.dev, &gpu.q, &resolve(p), true)?, None => white.clone() };
+            let b = match &m.bump_tex { Some(p) => cache.get(&gpu.dev, &gpu.q, &resolve(p), false)?, None => flat.clone() };
+            let c = match &m.emit_tex { Some(p) => cache.get(&gpu.dev, &gpu.q, &resolve(p), true)?, None => white.clone() };
+            let u = mat_u(m, m.albedo_tex.is_some(), m.bump_tex.is_some(), m.emit_tex.is_some());
+            let blend = m.transm > 0.0 || (m.alpha < 1.0 && !m.alpha_test);
+            let id = add_mat(u, &a, &b, &c, blend, &mut mats, &mut gmats);
+            mat_ix.insert(name.clone(), id);
+        }
+        let default_mat = add_mat(mat_u(&serde_json::from_str::<Material>("{}")?, false, false, false), &white, &flat, &white, false, &mut mats, &mut gmats);
+        let mid = |m: &Option<String>| m.as_ref().and_then(|x| mat_ix.get(x).copied()).unwrap_or(default_mat);
+
+        // ---- geometria: estática fundida por (material, visibilidade); dinâmica uma malha por objeto
+        let mut all_v: Vec<Vertex> = Vec::new();
+        let mut all_i: Vec<u32> = Vec::new();
+        let mut meshes: Vec<MeshRange> = Vec::new();
+        let mut push_mesh = |md: &MeshData, all_v: &mut Vec<Vertex>, all_i: &mut Vec<u32>, meshes: &mut Vec<MeshRange>| -> usize {
+            let (lo, hi) = md.bounds();
+            meshes.push(MeshRange { first: all_i.len() as u32, count: md.i.len() as u32, base: all_v.len() as i32, center: (lo + hi) * 0.5, lo, hi });
+            all_v.extend_from_slice(&md.v);
+            all_i.extend_from_slice(&md.i);
+            meshes.len() - 1
+        };
+        let mut prim_cache: HashMap<String, Rc<MeshData>> = HashMap::new();
+        let mut glb_cache: HashMap<String, Rc<geom::Glb>> = HashMap::new();
+        let mut glb_mats: HashMap<(String, bool), Vec<usize>> = HashMap::new();
+        let mut glb_tex: HashMap<(String, usize, bool), Rc<tex::Tex>> = HashMap::new();
+        let mut buckets: BTreeMap<(usize, String), (MeshData, usize)> = BTreeMap::new();
+        let mut rend: Vec<Rend> = (0..n).map(|_| Rend::None).collect();
+        let mut flame_obj = vec![false; n];
+        let mut dyn_mesh_cache: HashMap<String, usize> = HashMap::new();
+        let mut skin_jobs: Vec<SkinJob> = Vec::new();
+        let mut skinned_parts: Vec<Src> = Vec::new();
+        for i in 0..n {
+            let o = &sc.objects[i];
+            let rigged = matches!(&o.kind, Kind::Glb { anim: Some(_), .. }) || posed[i];
+            let is_static = !moves[i] && !other[i] && !rigged;
+            // (malha local, material, chave da malha para reaproveitar)
+            let mut parts: Vec<(Rc<MeshData>, usize, String)> = Vec::new();
+            match &o.kind {
+                Kind::Mesh { mesh, mat } => {
+                    let key = format!("{mesh:?}");
+                    let md = prim_cache
+                        .entry(key.clone())
+                        .or_insert_with(|| {
+                            Rc::new(match mesh {
+                                Prim::Box { size } => geom::make_box(*size),
+                                Prim::Plane { size } => geom::make_plane(*size),
+                                Prim::Cyl { r, r2, h, v } => geom::make_cyl(*r, r2.unwrap_or(*r), *h, *v),
+                                Prim::Sphere { r, segs } => geom::make_sphere(*r, *segs),
+                                Prim::Raw { path } => geom::load_raw(&resolve(path)).unwrap_or_else(|e| {
+                                    eprintln!("{{\"ev\":\"warn\",\"msg\":\"malha {path}: {e}\"}}");
+                                    MeshData::default()
+                                }),
+                            })
+                        })
+                        .clone();
+                    parts.push((md, mid(mat), key));
+                }
+                Kind::Grass { size, count, length, radius, mat, seed } => {
+                    let md = Rc::new(geom::make_grass(*size, *count, *length, *radius, *seed + i as u32));
+                    parts.push((md, mid(mat), format!("grass{i}")));
+                }
+                Kind::Glb { path, flame, .. } => {
+                    let p = resolve(path);
+                    let g = match glb_cache.get(&p) {
+                        Some(g) => g.clone(),
+                        None => {
+                            let g = Rc::new(geom::load_glb(&p)?);
+                            glb_cache.insert(p.clone(), g.clone());
+                            g
+                        }
+                    };
+                    let fl = flame.is_some();
+                    flame_obj[i] = fl;
+                    let key = (p.clone(), fl);
+                    if !glb_mats.contains_key(&key) {
+                        let mut ids = Vec::new();
+                        for gm in &g.mats {
+                            let mut get = |ix: Option<usize>, srgb: bool, fallback: &Rc<tex::Tex>| -> Rc<tex::Tex> {
+                                match ix {
+                                    Some(k) if k < g.images.len() => glb_tex
+                                        .entry((p.clone(), k, srgb))
+                                        .or_insert_with(|| {
+                                            let im = &g.images[k];
+                                            Rc::new(tex::upload_rgba(&gpu.dev, &gpu.q, im.w, im.h, im.rgba.clone(), srgb, "glb"))
+                                        })
+                                        .clone(),
+                                    _ => fallback.clone(),
+                                }
+                            };
+                            let a = get(gm.base_tex, true, &white);
+                            let b = get(gm.normal_tex, false, &flat);
+                            let c = get(gm.mr_tex, false, &white);
+                            let mut u = MatU {
+                                base: [1.0, 1.0, 1.0, gm.base[3]],
+                                emit: [gm.emit[0], gm.emit[1], gm.emit[2], 1.0],
+                                p0: [gm.rough, gm.metal, 0.0, 1.0],
+                                p1: [1.0, 0.0, 0.0, 0.0],
+                                tint: [gm.base[0], gm.base[1], gm.base[2], if gm.base_tex.is_some() { 1.0 } else { 0.0 }],
+                                plaster: [0.0; 4],
+                                f: [if gm.normal_tex.is_some() { 1.0 } else { 0.0 }, 1.0, 0.0, if gm.mr_tex.is_some() { 1.0 } else { 0.0 }],
+                                flame: flame.unwrap_or([0.0; 4]),
+                                g: [0.0; 4],
+                            };
+                            if gm.base_tex.is_none() {
+                                u.base = [gm.base[0], gm.base[1], gm.base[2], gm.base[3]];
+                            }
+                            ids.push(add_mat(u, &a, &b, &c, gm.alpha_blend, &mut mats, &mut gmats));
+                        }
+                        glb_mats.insert(key.clone(), ids);
+                    }
+                    let ids = &glb_mats[&key];
+                    let ai = match (&o.kind, &g.rig) {
+                        (Kind::Glb { anim: Some(a), .. }, Some(r)) => r.find(a).map(Some).or(if posed[i] { Some(None) } else { None }),
+                        (_, Some(_)) if posed[i] => Some(None),
+                        // shape keys com peso padrão ≠ 0: precisa do caminho com morph mesmo sem pose
+                        (_, Some(r)) if r.prims.iter().any(|p| !p.morph_pos.is_empty() && p.morph_default.iter().any(|w| *w != 0.0)) => Some(None),
+                        _ => None,
+                    };
+                    for (pi, (md, mi)) in g.prims.iter().enumerate() {
+                        let m = mi.and_then(|k| ids.get(k).copied()).unwrap_or(default_mat);
+                        if let (Some(a), Kind::Glb { anim_speed, anim_offset, anim_loop, .. }) = (ai, &o.kind) {
+                            // malha própria deste objeto: os vértices mudam a cada quadro
+                            let mesh = push_mesh(md, &mut all_v, &mut all_i, &mut meshes);
+                            skin_jobs.push(SkinJob { obj: i, glb: g.clone(), prim: pi, first: meshes[mesh].base as u32, mesh, anim: a, speed: *anim_speed, offset: *anim_offset, looped: *anim_loop });
+                            skinned_parts.push(Src { mesh, mat: m });
+                            continue;
+                        }
+                        parts.push((Rc::new(md.clone()), m, format!("{p}#{pi}#{fl}")));
+                    }
+                    if !skinned_parts.is_empty() {
+                        rend[i] = Rend::Dyn(std::mem::take(&mut skinned_parts));
+                        continue;
+                    }
+                }
+                Kind::Text { size, font, align_x, align_y, mat, .. } => {
+                    let base = mid(mat);
+                    let mut vars = HashMap::new();
+                    for b in &bodies[i] {
+                        if b.is_empty() {
+                            continue;
+                        }
+                        let ti = geom::render_text(b, *size, font.as_deref().map(|f| resolve(f)).as_deref(), align_x, align_y)?;
+                        let t = Rc::new(tex::upload_rgba(&gpu.dev, &gpu.q, ti.w, ti.h, ti.rgba, true, "text"));
+                        let mut u = mats[base];
+                        u.tint = [u.base[0], u.base[1], u.base[2], 1.0];
+                        u.p0[3] = 1.0;
+                        u.p1[2] = 0.0;
+                        u.g[0] = 1.0;
+                        let m = add_mat(u, &t, &flat, &white, false, &mut mats, &mut gmats);
+                        let md = geom::make_plane(ti.size).transformed(&Mat4::from_translation(Vec3::new(ti.offset[0], ti.offset[1], 0.0)));
+                        vars.insert(b.clone(), Src { mesh: push_mesh(&md, &mut all_v, &mut all_i, &mut meshes), mat: m });
+                    }
+                    rend[i] = Rend::Text(vars);
+                    continue;
+                }
+                Kind::Rain { drops, radius, len, mat } => {
+                    let md = geom::make_drop(*radius, *len);
+                    rend[i] = Rend::Rain { src: Src { mesh: push_mesh(&md, &mut all_v, &mut all_i, &mut meshes), mat: mid(mat) }, drops: drops.clone() };
+                    continue;
+                }
+                _ => {}
+            }
+            if parts.is_empty() {
+                continue;
+            }
+            if is_static {
+                for (md, m, _) in parts {
+                    let e = buckets.entry((m, vis_key[i].clone())).or_insert_with(|| (MeshData::default(), i));
+                    e.0.append(&md.transformed(&world[i]));
+                }
+            } else {
+                let mut v = Vec::new();
+                for (md, m, key) in parts {
+                    let mesh = *dyn_mesh_cache.entry(key).or_insert_with(|| push_mesh(&md, &mut all_v, &mut all_i, &mut meshes));
+                    v.push(Src { mesh, mat: m });
+                }
+                rend[i] = Rend::Dyn(v);
+            }
+        }
+        let mut batches = Vec::new();
+        for ((m, _), (md, rep)) in buckets {
+            // divide lotes enormes para o buffer de índices não estourar limites de draw
+            let mesh = push_mesh(&md, &mut all_v, &mut all_i, &mut meshes);
+            batches.push(Batch { src: Src { mesh, mat: m }, rep });
+        }
+        let env = tex::load_env(&gpu.dev, &gpu.q, sc.world.hdr.as_deref().map(|p| resolve(p)).as_deref(), sc.world.color.unwrap_or([0.02, 0.025, 0.035]))?;
+        let mut gpu = gpu;
+        gpu.upload(&all_v, &all_i, &mats, &env);
+        std::mem::forget(env); // as texturas do céu vivem enquanto o programa roda (estão no bind group)
+        eprintln!(
+            "{{\"ev\":\"load\",\"gpu\":{:?},\"objects\":{n},\"static_batches\":{},\"vertices\":{},\"triangles\":{},\"materials\":{},\"ms\":{}}}",
+            gpu.info,
+            batches.len(),
+            all_v.len(),
+            all_i.len() / 3,
+            mats.len(),
+            t0.elapsed().as_millis()
+        );
+        Ok(World {
+            cam: crate::scene::Cam { pos: [0.0, -5.0, 1.6], target: [0.0; 3], lens: 50.0, clip: [0.02, 400.0], fstop: None, focus: None },
+            env: [1.0, 0.0, 0.0, 0.0],
+            cam_bg: match sc.world.cam_color { Some(c) => [c[0], c[1], c[2], 1.0], None => [0.0; 4] },
+            sc,
+            st,
+            world,
+            order,
+            rend,
+            batches,
+            meshes,
+            mats,
+            gmats,
+            mat_ix,
+            flame_obj,
+            gpu,
+            frame_no: 0,
+            skin_jobs,
+            sim,
+            prev_world: Vec::new(),
+            prev_cam: crate::scene::Cam { pos: [0.0; 3], target: [0.0; 3], lens: 50.0, clip: [0.02, 400.0], fstop: None, focus: None },
+            prev_sig: 0,
+            have_prev: false,
+        })
+    }
+
+    fn apply(&mut self, f: &Frame) {
+        if let Some(c) = &f.cam {
+            self.cam = c.clone();
+        }
+        if let Some(e) = &f.env {
+            if let Some(v) = e.world { self.env[0] = v; }
+            if let Some(v) = e.dawn { self.env[1] = v; }
+            if let Some(v) = e.env_rot { self.env[2] = v; }
+            if let Some(v) = e.exposure { self.env[3] = v; }
+            if let Some(c) = e.cam_color { self.cam_bg = [c[0], c[1], c[2], 1.0]; }
+        }
+        for (k, d) in &f.set {
+            let i: usize = k.parse().unwrap_or(usize::MAX);
+            if let Some(s) = self.st.get_mut(i) {
+                let Delta { loc, rot, scale, hide, energy, emit_k, body, anim_t, bones, morph } = d;
+                if let Some(v) = anim_t { s.anim_t = Some(*v); }
+                if let Some(b) = bones {
+                    for (k, p) in b {
+                        s.pose.bones.insert(k.clone(), (Vec3::from(p.rot), Vec3::from(p.loc), p.scale.map(Vec3::from)));
+                    }
+                }
+                if let Some(m) = morph {
+                    for (k, v) in m {
+                        s.pose.morph.insert(k.clone(), *v);
+                    }
+                }
+                if let Some(v) = loc { s.loc = (*v).into(); }
+                if let Some(v) = rot { s.rot = (*v).into(); }
+                if let Some(v) = scale { s.scale = (*v).into(); }
+                if let Some(v) = hide { s.hide = *v; }
+                if let Some(v) = energy { s.energy = *v; }
+                if let Some(v) = emit_k { s.emit_k = *v; }
+                if let Some(v) = body { s.body = v.clone(); }
+            }
+        }
+        for (name, d) in &f.mat {
+            if let Some(&i) = self.mat_ix.get(name) {
+                let m = &mut self.mats[i];
+                if let Some(v) = d.emit_k { m.emit[3] = v; }
+                if let Some(v) = d.rough { m.p0[0] = v; }
+                if let Some(v) = d.alpha { m.base[3] = v; }
+                if let Some(v) = d.base { m.base[0] = v[0]; m.base[1] = v[1]; m.base[2] = v[2]; }
+            }
+        }
+    }
+
+    /// Aplica as mudanças do quadro e, se `render`, devolve a imagem RGBA (w, h, bytes).
+    pub fn frame(&mut self, f: &Frame, render: bool) -> Option<(u32, u32, Vec<u8>)> {
+        let prev_cam = self.cam.clone();
+        self.apply(f);
+        if let Some(p) = self.sim.as_ref().and_then(|s| s.poses.get(&f.f)) {
+            for &(i, l, r) in p {
+                self.st[i].loc = l;
+                self.st[i].rot = r;
+            }
+        }
+        let mb = self.sc.post.motion_blur.clamp(0.0, 1.0);
+        if mb > 0.0 {
+            self.prev_world.clone_from(&self.world);
+        }
+        for k in 0..self.order.len() {
+            let i = self.order[k];
+            let l = local(&self.st[i]);
+            self.world[i] = match self.sc.objects[i].parent { Some(p) => self.world[p] * l, None => l };
+        }
+        // assinatura de visibilidade: troca de cenário = corte (sem borrão entre planos)
+        let mut sig: u64 = 1469598103934665603;
+        for (i, s) in self.st.iter().enumerate() {
+            if s.hide {
+                sig = (sig ^ i as u64).wrapping_mul(1099511628211);
+            }
+        }
+        let cut = !self.have_prev
+            || sig != self.prev_sig
+            || (Vec3::from(prev_cam.pos) - Vec3::from(self.cam.pos)).length() > 0.6
+            || (Vec3::from(prev_cam.target) - Vec3::from(self.cam.target)).length() > 1.5
+            || (prev_cam.lens - self.cam.lens).abs() > 1.0;
+        self.prev_sig = sig;
+        self.have_prev = true;
+        self.prev_cam = prev_cam;
+        if !render {
+            return None;
+        }
+        // esqueletos: pose do quadro (uma vez por quadro, mesmo com borrão de movimento)
+        let tq = f.t.unwrap_or(f.f as f32 / self.sc.fps);
+        for j in &self.skin_jobs {
+            let s = &self.st[j.obj];
+            if s.hide {
+                continue;
+            }
+            if let Some(r) = &j.glb.rig {
+                let at = s.anim_t.unwrap_or(tq * j.speed + j.offset);
+                let (g, w) = r.pose(j.anim, at, j.looped, &s.pose);
+                let v = r.skin(j.prim, &g, &w, &s.pose);
+                // a caixa do desenho passa a ser a da pose: é ela que deixa cortar o personagem das
+                // camadas de sombra que não o enxergam (a caixa do arquivo é a da pose de repouso)
+                let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                for x in &v {
+                    let p = Vec3::from(x.pos);
+                    lo = lo.min(p);
+                    hi = hi.max(p);
+                }
+                if lo.x <= hi.x {
+                    self.meshes[j.mesh].lo = lo;
+                    self.meshes[j.mesh].hi = hi;
+                }
+                self.gpu.write_verts(j.first, &v);
+            }
+        }
+        let n = if mb > 0.0 && !cut { self.sc.post.mb_samples.clamp(2, 32) } else { 1 };
+        let t = f.t.unwrap_or(f.f as f32 / self.sc.fps);
+        if n == 1 {
+            let (e, g) = (Vec3::from(self.cam.pos), Vec3::from(self.cam.target));
+            return self.draw(f, e, g, t, (0, 1));
+        }
+        let cur = self.world.clone();
+        let (e0, g0) = (Vec3::from(self.prev_cam.pos), Vec3::from(self.prev_cam.target));
+        let (e1, g1) = (Vec3::from(self.cam.pos), Vec3::from(self.cam.target));
+        let mut res = None;
+        for s in 0..n {
+            // obturador terminando no quadro: [f - mb, f]
+            let u = 1.0 - mb * (1.0 - (s as f32 + 0.5) / n as f32);
+            for i in 0..cur.len() {
+                self.world[i] = lerp_m(&self.prev_world[i], &cur[i], u);
+            }
+            res = self.draw(f, e0.lerp(e1, u), g0.lerp(g1, u), t - (1.0 - u) / self.sc.fps, (s, n));
+        }
+        self.world = cur;
+        res
+    }
+
+    fn draw(&mut self, f: &Frame, eye: Vec3, tgt: Vec3, t: f32, sub: (u32, u32)) -> Option<(u32, u32, Vec<u8>)> {
+        let sc = &self.sc;
+        let (w, h) = (f.width.unwrap_or(sc.width), f.height.unwrap_or(sc.height));
+        let ss = sc.ss.clamp(1, 2);
+        // ---- câmera (sensor 36 mm no lado maior, como o Blender em AUTO)
+        let cam = &self.cam;
+        let aspect = w as f32 / h as f32;
+        let half = (18.0 / cam.lens).atan();
+        let fovy = if w >= h { 2.0 * (half.tan() / aspect).atan() } else { 2.0 * half };
+        let up = if (tgt - eye).normalize_or_zero().z.abs() > 0.999 { Vec3::Y } else { Vec3::Z };
+        let view = Mat4::look_at_rh(eye, tgt, up);
+        let proj = Mat4::perspective_infinite_reverse_rh(fovy, aspect, cam.clip[0].max(0.005));
+        let vp = proj * view;
+        let fwd = (tgt - eye).normalize_or_zero();
+
+        // ---- instâncias e desenhos
+        let mut inst: Vec<Instance> = Vec::new();
+        let mut draws: Vec<Draw> = Vec::new();
+        let ident = Mat4::IDENTITY.to_cols_array_2d();
+        let mut transp: Vec<(f32, Draw)> = Vec::new();
+        let mut push = |src: Src, m: Mat4, prm: [f32; 4], shadow: bool, inst: &mut Vec<Instance>, draws: &mut Vec<Draw>, transp: &mut Vec<(f32, Draw)>, meshes: &[MeshRange], gm: &[GpuMat]| {
+            let mr = &meshes[src.mesh];
+            let k = inst.len() as u32;
+            inst.push(Instance { m: m.to_cols_array_2d(), prm });
+            let (lo, hi) = caixa_no_mundo(mr.lo, mr.hi, &m);
+            let d = Draw { first_index: mr.first, index_count: mr.count, base_vertex: mr.base, mat: src.mat, inst: k..k + 1, shadow, lo, hi };
+            if gm[src.mat].blend {
+                transp.push((m.transform_point3(mr.center).distance(eye), d));
+            } else {
+                draws.push(d);
+            }
+        };
+        for b in &self.batches {
+            if self.st[b.rep].hide {
+                continue;
+            }
+            let _ = ident;
+            push(b.src, Mat4::IDENTITY, [b.src.mat as f32, -1.0, 0.0, 0.0], true, &mut inst, &mut draws, &mut transp, &self.meshes, &self.gmats);
+        }
+        for (i, r) in self.rend.iter().enumerate() {
+            let s = &self.st[i];
+            if s.hide {
+                continue;
+            }
+            match r {
+                Rend::Dyn(v) => {
+                    let fl = if self.flame_obj[i] { s.emit_k } else { 0.0 };
+                    let ek = if self.flame_obj[i] { -1.0 } else { s.emit_k };
+                    for src in v {
+                        push(*src, self.world[i], [src.mat as f32, ek, fl, 0.0], true, &mut inst, &mut draws, &mut transp, &self.meshes, &self.gmats);
+                    }
+                }
+                Rend::Text(vars) => {
+                    if let Some(src) = vars.get(&s.body) {
+                        push(*src, self.world[i], [src.mat as f32, -1.0, 0.0, 0.0], true, &mut inst, &mut draws, &mut transp, &self.meshes, &self.gmats);
+                    }
+                }
+                Rend::Rain { src, drops } => {
+                    let mr = &self.meshes[src.mesh];
+                    let k0 = inst.len() as u32;
+                    for d in drops {
+                        let (x, y, z, hh, v) = (d[0], d[1], d[2], d[3].max(0.01), d[4]);
+                        let zz = (z - v * t).rem_euclid(hh);
+                        let m = self.world[i] * Mat4::from_translation(Vec3::new(x + 0.12 * (zz / hh), y, zz));
+                        inst.push(Instance { m: m.to_cols_array_2d(), prm: [src.mat as f32, -1.0, 0.0, 0.0] });
+                    }
+                    let k1 = inst.len() as u32;
+                    // gota não lança sombra: a caixa guardada é só a da malha
+                    draws.push(Draw { first_index: mr.first, index_count: mr.count, base_vertex: mr.base, mat: src.mat, inst: k0..k1, shadow: false, lo: mr.lo, hi: mr.hi });
+                }
+                Rend::None => {}
+            }
+        }
+        transp.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        draws.extend(transp.into_iter().map(|x| x.1));
+
+        // ---- luzes e sombras
+        struct L {
+            u: LightU,
+            kind: u32,
+            imp: f32,
+            shadow: bool,
+            pos: Vec3,
+            dir: Vec3,
+            spot: f32,
+        }
+        let mut ls: Vec<L> = Vec::new();
+        let mut bounce = Vec3::ZERO;
+        for (i, o) in sc.objects.iter().enumerate() {
+            if let Kind::Light { ltype, color, size, spot, blend, shadow, .. } = &o.kind {
+                let s = &self.st[i];
+                if s.hide || s.energy <= 0.0 {
+                    continue;
+                }
+                let wm = self.world[i];
+                let pos = wm.transform_point3(Vec3::ZERO);
+                let dir = wm.transform_vector3(-Vec3::Z).normalize_or_zero();
+                let c = Vec3::from(*color);
+                let (kind, inten) = match ltype.as_str() {
+                    "SUN" => (2u32, c * s.energy),
+                    "SPOT" => (1, c * s.energy / (4.0 * std::f32::consts::PI)),
+                    "AREA" => (3, c * s.energy / std::f32::consts::PI), // emissor lambertiano: I = P/π
+                    _ => (0, c * s.energy / (4.0 * std::f32::consts::PI)),
+                };
+                let lum = inten.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+                let d2 = (pos - eye).length_squared();
+                let imp = if kind == 2 { 1e9 * lum } else { lum / (d2 + 1.0) };
+                let cos_half = (spot * 0.5).cos();
+                if kind != 2 && d2 < 900.0 {
+                    // luz indireta falsa: proporcional à potência que sai de fato (spot = só a fração do cone)
+                    let frac = if kind == 1 { (1.0 - cos_half) * 0.5 } else if kind == 3 { 0.125 } else { 1.0 };
+                    bounce += inten * frac / (d2 + 4.0);
+                }
+                ls.push(L {
+                    u: LightU {
+                        pos: [pos.x, pos.y, pos.z, kind as f32],
+                        dir: [dir.x, dir.y, dir.z, *size],
+                        col: [inten.x, inten.y, inten.z, -1.0],
+                        spot: [cos_half, (1.0 - cos_half) * blend, 1.0, self.gpu.shadow_res as f32],
+                    },
+                    kind,
+                    imp,
+                    shadow: *shadow,
+                    pos,
+                    dir,
+                    spot: *spot,
+                });
+            }
+        }
+        ls.sort_by(|a, b| b.imp.partial_cmp(&a.imp).unwrap_or(std::cmp::Ordering::Equal));
+        ls.truncate(MAX_LIGHTS);
+        let mut smats: Vec<Mat4> = Vec::new();
+        for l in ls.iter_mut() {
+            if !l.shadow || l.imp <= 0.0 {
+                continue;
+            }
+            let need = if l.kind == 0 { 6 } else { 1 };
+            if smats.len() + need > (sc.post.shadow_layers.min(SHADOW_LAYERS - sc.post.sky_probes.min(12))) as usize {
+                continue;
+            }
+            l.u.col[3] = smats.len() as f32;
+            let upv = |d: Vec3| if d.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
+            match l.kind {
+                0 => {
+                    let p = Mat4::perspective_rh(95f32.to_radians(), 1.0, shadow_near(l.u.dir[3]), 120.0);
+                    for (d, u) in [(Vec3::X, -Vec3::Z), (-Vec3::X, -Vec3::Z), (Vec3::Y, -Vec3::Z), (-Vec3::Y, -Vec3::Z), (Vec3::Z, Vec3::Y), (-Vec3::Z, Vec3::Y)] {
+                        smats.push(p * Mat4::look_to_rh(l.pos, d, u));
+                    }
+                }
+                1 | 3 => {
+                    let fov = if l.kind == 1 { (l.spot + 0.15).min(2.7) } else { 2.7 };
+                    smats.push(Mat4::perspective_rh(fov, 1.0, shadow_near(l.u.dir[3]), 150.0) * Mat4::look_to_rh(l.pos, l.dir, upv(l.dir)));
+                }
+                _ => {
+                    let focus = eye + fwd * 18.0;
+                    let r = 30.0;
+                    smats.push(Mat4::orthographic_rh(-r, r, -r, r, 0.1, 300.0) * Mat4::look_to_rh(focus - l.dir * 150.0, l.dir, upv(l.dir)));
+                }
+            }
+        }
+        let mut lights: Vec<LightU> = ls.iter().map(|l| l.u).collect();
+        // ---- oclusão do céu: mapas ortográficos vindos de direções do céu (tipo 4, sem luz própria)
+        let np = sc.post.sky_probes.min(12) as usize;
+        if self.env[0] > 0.0 && np > 0 {
+            let focus = eye + fwd * 6.0;
+            let r = 16.0;
+            for k in 0..np {
+                if smats.len() >= SHADOW_LAYERS as usize || lights.len() >= MAX_LIGHTS {
+                    break;
+                }
+                let hi = k * 3 >= np * 2; // ~1/3 das direções mais altas
+                let (el, n_ring, j) = if hi { (68f32, np - np * 2 / 3, k - np * 2 / 3) } else { (32f32, np * 2 / 3, k) };
+                let az = (j as f32 + if hi { 0.5 } else { 0.0 }) / n_ring.max(1) as f32 * std::f32::consts::TAU;
+                let el = el.to_radians();
+                let sky = Vec3::new(el.cos() * az.cos(), el.cos() * az.sin(), el.sin());
+                let d = -sky;
+                let upv = if d.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
+                lights.push(LightU { pos: [0.0, 0.0, 0.0, 4.0], dir: [d.x, d.y, d.z, 0.5], col: [0.0, 0.0, 0.0, smats.len() as f32], spot: [0.0, 0.0, 0.0, self.gpu.shadow_res as f32] });
+                smats.push(Mat4::orthographic_rh(-r, r, -r, r, 0.1, 300.0) * Mat4::look_to_rh(focus - d * 150.0, d, upv));
+            }
+        }
+
+        // ---- cada camada de sombra só redesenha o que a sua projeção pode enxergar. Com luz pontual
+        // (6 faces) e `sky_probes` a cena inteira é redesenhada dezenas de vezes por quadro, e o que está
+        // fora do mapa não apareceria nele de jeito nenhum.
+        let mut shadow_draws: Vec<Vec<Draw>> = Vec::with_capacity(smats.len());
+        for m in &smats {
+            let planos = planos_de_recorte(m);
+            let mut lista = Vec::new();
+            for d in &draws {
+                if d.shadow && !self.gmats[d.mat].blend && !caixa_fora(&planos, d.lo, d.hi) {
+                    lista.push(d.clone());
+                }
+            }
+            shadow_draws.push(lista);
+        }
+
+        // ---- névoa: caixas visíveis (AABB no mundo), as mais densas primeiro
+        let mut fogs: Vec<(f32, FogU)> = Vec::new();
+        for (i, o) in sc.objects.iter().enumerate() {
+            if let Kind::Fog { size, dens, col, aniso, noise } = &o.kind {
+                if self.st[i].hide || dens[1] <= 0.0 {
+                    continue;
+                }
+                let h = Vec3::from(*size) * 0.5;
+                let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                for sx in [-1.0, 1.0] {
+                    for sy in [-1.0, 1.0] {
+                        for sz in [-1.0, 1.0] {
+                            let p = self.world[i].transform_point3(h * Vec3::new(sx, sy, sz));
+                            lo = lo.min(p);
+                            hi = hi.max(p);
+                        }
+                    }
+                }
+                fogs.push((dens[1], FogU { lo: [lo.x, lo.y, lo.z, dens[0]], hi: [hi.x, hi.y, hi.z, dens[1]], col: [col[0], col[1], col[2], *aniso], p: [*noise, 0.0, 0.0, 0.0] }));
+            }
+        }
+        fogs.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut fu = [FogU::default(); MAX_FOGS];
+        let nf = fogs.len().min(MAX_FOGS);
+        for k in 0..nf {
+            fu[k] = fogs[k].1;
+        }
+        let dawn = sc.world.dawn_color.unwrap_or([0.55, 0.62, 0.72]);
+        let b = bounce * sc.post.bounce;
+        let fr = FrameU {
+            view_proj: vp.to_cols_array_2d(),
+            inv_view_proj: vp.inverse().to_cols_array_2d(),
+            cam_pos: [eye.x, eye.y, eye.z, t],
+            env: self.env,
+            dawn_col: [dawn[0], dawn[1], dawn[2], sc.post.bloom],
+            res: [(w * ss) as f32, (h * ss) as f32, ss as f32, lights.len() as f32],
+            misc: [nf as f32, sc.post.fog_steps as f32, sc.post.bloom_threshold, (self.frame_no % 64) as f32],
+            bounce: [b.x, b.y, b.z, if sc.post.fog_border_dark { 1.0 } else { 0.0 }],
+            cam_bg: self.cam_bg,
+            fogs: fu,
+        };
+        self.frame_no += 1;
+        let expo = 2f32.powf(self.env[3]);
+        let punchy = look_index(&sc.post.look);
+        let lens = cam.lens;
+        let near = cam.clip[0].max(0.005);
+        let mut fxu = crate::gpu::FxU::default();
+        fxu.prm = [1.0, near, sc.post.outline_px * ss as f32, sc.post.outline];
+        let oc = sc.post.outline_color;
+        fxu.ink = [oc[0], oc[1], oc[2], 1.0];
+        if let Some(n) = cam.fstop {
+            let fl = lens / 1000.0;
+            let zf = cam.focus.unwrap_or((tgt - eye).length()).max(fl * 1.5);
+            let px_per_m = (w.max(h) * ss) as f32 / 0.036;
+            let scale = (fl / n.max(0.1)) * fl / (zf - fl) * px_per_m;
+            fxu.dof = [zf, scale, 24.0 * ss as f32, 1.0];
+        }
+        let img = self.gpu.render(w, h, ss, &fr, &lights, &smats, &self.mats, &self.gmats, &inst, &draws, &shadow_draws, (sc.post.bloom, sc.post.bloom_threshold, expo, punchy), &fxu, sub);
+        if sub.0 + 1 < sub.1 {
+            return None;
+        }
+        Some((w, h, img))
+    }
+}
+
+/// near do mapa de sombra = raio da luz (mín. 4 mm, máx. 5 cm): o que fica dentro da esfera da luz não faz sombra,
+/// como no Cycles, onde a esfera de raio R "vaza" por cascas finas (por exemplo, a chama em volta da luz de uma vela).
+pub fn shadow_near(r: f32) -> f32 {
+    r.clamp(0.004, 0.05)
+}
+
+/// Índice do look na LUT do AgX (tools/gerar_lut_agx.py: LOOKS).
+pub fn look_index(l: &str) -> f32 {
+    match l {
+        "agx" | "agx_base" => 0.0,
+        "agx_medium_high_contrast" => 2.0,
+        "agx_high_contrast" => 3.0,
+        "agx_medium_low_contrast" => 4.0,
+        "agx_low_contrast" => 5.0,
+        "standard" => 6.0,
+        _ => 1.0, // agx_punchy (padrão)
+    }
+}
+
+/// Planos do volume de recorte de uma matriz mundo→clip, na forma `n·p + d >= 0` para o que está dentro.
+/// Vale para os mapas de sombra e para a câmera: o lampião usa profundidade 0..1 (reversa infinita na
+/// câmera: perto em z = w, longe em z = 0), então `0 <= z <= w`.
+fn planos_de_recorte(m: &Mat4) -> [glam::Vec4; 6] {
+    let linha = |i: usize| glam::Vec4::new(m.col(0)[i], m.col(1)[i], m.col(2)[i], m.col(3)[i]);
+    let (r0, r1, r2, r3) = (linha(0), linha(1), linha(2), linha(3));
+    [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2]
+}
+
+/// `true` só quando a caixa está inteiramente fora do volume — aí nada dela pode aparecer.
+fn caixa_fora(planos: &[glam::Vec4; 6], lo: Vec3, hi: Vec3) -> bool {
+    for p in planos {
+        // canto mais adiantado no sentido do plano: se ele ficou para trás, a caixa toda ficou
+        let q = Vec3::new(if p.x >= 0.0 { hi.x } else { lo.x }, if p.y >= 0.0 { hi.y } else { lo.y }, if p.z >= 0.0 { hi.z } else { lo.z });
+        if p.x * q.x + p.y * q.y + p.z * q.z + p.w < -1e-6 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Caixa alinhada aos eixos da malha depois da matriz do objeto: 8 cantos transformados, o que continua
+/// conservador com rotação (a caixa cresce em vez de cortar).
+fn caixa_no_mundo(lo: Vec3, hi: Vec3, m: &Mat4) -> (Vec3, Vec3) {
+    let (mut a, mut b) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for i in 0..8 {
+        let p = Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
+        let w = m.transform_point3(p);
+        a = a.min(w);
+        b = b.max(w);
+    }
+    (a, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Câmera como em `draw`: reversa infinita, 50 mm.
+    fn camera(eye: Vec3, tgt: Vec3) -> Mat4 {
+        Mat4::perspective_infinite_reverse_rh(0.8, 1.5, 0.02) * Mat4::look_at_rh(eye, tgt, Vec3::Z)
+    }
+
+    #[test]
+    fn caixa_atras_da_camera_e_descartada() {
+        let planos = planos_de_recorte(&camera(Vec3::new(0.0, 0.0, 1.6), Vec3::new(0.0, 1.0, 1.6)));
+        assert!(!caixa_fora(&planos, Vec3::new(-0.5, 3.0, 1.0), Vec3::new(0.5, 4.0, 2.2)), "à frente tem que ficar");
+        assert!(caixa_fora(&planos, Vec3::new(-0.5, -3.0, 1.0), Vec3::new(0.5, -2.0, 2.2)), "atrás tem que sair");
+        assert!(caixa_fora(&planos, Vec3::new(50.0, 3.0, 1.0), Vec3::new(51.0, 4.0, 2.2)), "lado tem que sair");
+        assert!(!caixa_fora(&planos, Vec3::splat(-10.0), Vec3::splat(10.0)), "caixa que contém a câmera fica");
+    }
+
+    #[test]
+    fn mapa_de_sombra_ortografico_descarta_o_que_esta_fora() {
+        // sol: caixa de ±30 em volta do foco, olho 150 atrás da direção da luz
+        let m = Mat4::orthographic_rh(-30.0, 30.0, -30.0, 30.0, 0.1, 300.0) * Mat4::look_to_rh(Vec3::new(0.0, 0.0, 150.0), -Vec3::Z, Vec3::Y);
+        let planos = planos_de_recorte(&m);
+        assert!(!caixa_fora(&planos, Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0)));
+        assert!(caixa_fora(&planos, Vec3::new(100.0, -1.0, -1.0), Vec3::new(101.0, 1.0, 1.0)), "fora do quadro");
+        assert!(caixa_fora(&planos, Vec3::new(-1.0, -1.0, -400.0), Vec3::new(1.0, 1.0, -401.0)), "além do plano distante");
+    }
+
+    #[test]
+    fn caixa_no_mundo_cobre_os_cantos_girados() {
+        let (lo, hi) = (Vec3::new(-1.0, -2.0, -3.0), Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(caixa_no_mundo(lo, hi, &Mat4::IDENTITY), (lo, hi));
+        let t = Vec3::new(10.0, 0.0, 0.0);
+        assert_eq!(caixa_no_mundo(lo, hi, &Mat4::from_translation(t)), (lo + t, hi + t));
+        let m = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_4);
+        let (a, b) = caixa_no_mundo(lo, hi, &m);
+        for i in 0..8 {
+            let p = Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
+            let w = m.transform_point3(p);
+            assert!(w.cmpge(a).all() && w.cmple(b).all(), "canto {i} ficou fora da caixa");
+        }
+    }
+}

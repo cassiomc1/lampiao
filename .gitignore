@@ -1,0 +1,5 @@
+target/
+out/
+*.jpg
+!docs/*.jpg
+__pycache__/

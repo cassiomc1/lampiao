@@ -120,5 +120,7 @@ fn fs(i: FsOut) -> @location(0) vec4f {
         col = textureLoad(t_color, pc, 0).rgb;
     }
     let fg = textureSampleLevel(t_fog, screen_smp, i.uv, 0.0);
-    return vec4f(col * fg.a + fg.rgb, 1.0);
+    // film transparente: o fundo sai com alfa 0 (o PNG pode ser composto por cima)
+    let a = select(1.0, 0.0, d <= 0.0 && fr.flags.x > 0.5);
+    return vec4f(col * fg.a + fg.rgb, a);
 }

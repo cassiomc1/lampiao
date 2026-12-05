@@ -3,3 +3,5 @@ out/
 *.jpg
 !docs/*.jpg
 __pycache__/
+lampiao_work/
+hero_out/

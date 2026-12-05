@@ -1,0 +1,817 @@
+//! Motor "path" (como o Cycles): path tracing em compute shader (WGSL) sobre uma BVH montada na CPU.
+//! Funciona em qualquer GPU do wgpu (Metal/Vulkan), sem ray query: a travessia é feita no próprio shader.
+use crate::geom::Vertex;
+use crate::gpu::{Gpu, Instance, LightU, MatU};
+use glam::{Mat3, Mat4, Vec3};
+use wgpu::util::DeviceExt;
+
+pub const F_CAM: u32 = 1;
+pub const F_SHADOW: u32 = 2;
+/// lado de cada camada do arranjo de texturas do path tracer
+pub const TEX_SIDE: u32 = 1024;
+const SPP_PER_PASS: u32 = 4;
+const DN_STEPS: u32 = 5;
+
+struct Bufs {
+    aux: wgpu::Buffer,
+    ab: wgpu::BindGroup,
+    ba: wgpu::BindGroup,
+    aovb: wgpu::Buffer,
+    rb: wgpu::Buffer,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Node {
+    pub lo: [f32; 3],
+    pub a: u32,
+    pub hi: [f32; 3],
+    pub b: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Att {
+    pub n0: [f32; 4],
+    pub n1: [f32; 4],
+    pub n2: [f32; 4],
+    pub v: [f32; 4],
+    pub o0: [f32; 4],
+    pub o1: [f32; 4],
+    pub o2: [f32; 4],
+    pub on: [f32; 4],
+    /// x: índice do objeto (passe `object`)
+    pub x: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct PtU {
+    pub cam_to_world: [[f32; 4]; 4],
+    pub cam: [f32; 4],
+    pub res: [f32; 4],
+    pub env: [f32; 4],
+    pub dawn: [f32; 4],
+    pub cam_bg: [f32; 4],
+    pub prm: [f32; 4],
+    pub prm2: [f32; 4],
+}
+
+/// Um triângulo no mundo, antes da BVH.
+pub struct Tri {
+    pub p: [Vec3; 3],
+    pub att: Att,
+}
+
+/// Um pedaço de geometria para o path tracer: faixa de índices + instâncias (as mesmas do raster).
+pub struct Piece {
+    pub first_index: u32,
+    pub index_count: u32,
+    pub base_vertex: i32,
+    pub inst: std::ops::Range<u32>,
+    pub cam: bool,
+    pub shadow: bool,
+    /// objeto dono (u32::MAX = lote estático fundido: o dono vem de `tri_obj`)
+    pub obj: u32,
+}
+
+/// Junta os triângulos de todos os pedaços, no mundo. `tri_obj[t]` = objeto do triângulo t do buffer de índices
+/// (u32::MAX quando o dono é o do pedaço).
+pub fn gather(verts: &[Vertex], idx: &[u32], tri_obj: &[u32], inst: &[Instance], pieces: &[Piece]) -> Vec<Tri> {
+    let mut out = Vec::new();
+    for pc in pieces {
+        let flags = (if pc.cam { F_CAM } else { 0 }) | (if pc.shadow { F_SHADOW } else { 0 });
+        for k in pc.inst.clone() {
+            let ins = &inst[k as usize];
+            let m = Mat4::from_cols_array_2d(&ins.m);
+            let nm = Mat3::from_mat4(m).inverse().transpose();
+            let mat = ins.prm[0];
+            let ek = ins.prm[1];
+            let flame = ins.prm[2];
+            let r = pc.first_index as usize..(pc.first_index + pc.index_count) as usize;
+            let t0 = pc.first_index as usize / 3;
+            for (ti, t) in idx[r].chunks_exact(3).enumerate() {
+                let owner = match tri_obj.get(t0 + ti) { Some(&o) if o != u32::MAX => o, _ => pc.obj };
+                let obj = if owner == u32::MAX { -1.0 } else { owner as f32 };
+                let vs = [0, 1, 2].map(|j| &verts[(t[j] as i64 + pc.base_vertex as i64) as usize]);
+                let p = vs.map(|v| m.transform_point3(Vec3::from(v.pos)));
+                let n = vs.map(|v| (nm * Vec3::from(v.nrm)).normalize_or_zero());
+                let o = vs.map(|v| Vec3::from(v.opos));
+                let on = (o[1] - o[0]).cross(o[2] - o[0]).normalize_or_zero();
+                let gz = (vs[0].gen[2] + vs[1].gen[2] + vs[2].gen[2]) / 3.0;
+                out.push(Tri {
+                    p,
+                    att: Att {
+                        n0: [n[0].x, n[0].y, n[0].z, vs[0].uv[0]],
+                        n1: [n[1].x, n[1].y, n[1].z, vs[1].uv[0]],
+                        n2: [n[2].x, n[2].y, n[2].z, vs[2].uv[0]],
+                        v: [vs[0].uv[1], vs[1].uv[1], vs[2].uv[1], mat],
+                        o0: [o[0].x, o[0].y, o[0].z, flags as f32],
+                        o1: [o[1].x, o[1].y, o[1].z, ek],
+                        o2: [o[2].x, o[2].y, o[2].z, flame],
+                        on: [on.x, on.y, on.z, gz],
+                        x: [obj, 0.0, 0.0, 0.0],
+                    },
+                });
+            }
+        }
+    }
+    out
+}
+
+/// BVH binária por SAH com caixas (12 baldes por eixo). Devolve os nós e a ordem final dos triângulos.
+pub fn build_bvh(tris: &[Tri]) -> (Vec<Node>, Vec<u32>) {
+    let n = tris.len();
+    let mut order: Vec<u32> = (0..n as u32).collect();
+    if n == 0 {
+        return (Vec::new(), order);
+    }
+    let bb: Vec<(Vec3, Vec3, Vec3)> = tris
+        .iter()
+        .map(|t| {
+            let lo = t.p[0].min(t.p[1]).min(t.p[2]);
+            let hi = t.p[0].max(t.p[1]).max(t.p[2]);
+            (lo, hi, (lo + hi) * 0.5)
+        })
+        .collect();
+    let mut nodes: Vec<Node> = Vec::with_capacity(2 * n / 2 + 1);
+    nodes.push(Node::default());
+    // (nó, início, fim)
+    let mut stack = vec![(0usize, 0usize, n)];
+    const BINS: usize = 12;
+    let area = |lo: Vec3, hi: Vec3| {
+        let d = (hi - lo).max(Vec3::ZERO);
+        d.x * d.y + d.y * d.z + d.z * d.x
+    };
+    while let Some((ni, s, e)) = stack.pop() {
+        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        let (mut clo, mut chi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for &t in &order[s..e] {
+            let b = &bb[t as usize];
+            lo = lo.min(b.0);
+            hi = hi.max(b.1);
+            clo = clo.min(b.2);
+            chi = chi.max(b.2);
+        }
+        let cnt = e - s;
+        let leaf = |nodes: &mut Vec<Node>| {
+            nodes[ni] = Node { lo: lo.into(), a: s as u32, hi: hi.into(), b: cnt as u32 };
+        };
+        if cnt <= 2 {
+            leaf(&mut nodes);
+            continue;
+        }
+        // melhor corte por SAH
+        let ext = chi - clo;
+        let mut best = (f32::MAX, 0usize, 0usize);
+        for ax in 0..3 {
+            if ext[ax] <= 1e-9 {
+                continue;
+            }
+            let mut bins = [(Vec3::splat(f32::MAX), Vec3::splat(f32::MIN), 0usize); BINS];
+            let k = BINS as f32 / ext[ax];
+            for &t in &order[s..e] {
+                let b = &bb[t as usize];
+                let i = (((b.2[ax] - clo[ax]) * k) as usize).min(BINS - 1);
+                bins[i].0 = bins[i].0.min(b.0);
+                bins[i].1 = bins[i].1.max(b.1);
+                bins[i].2 += 1;
+            }
+            let mut ra = [0f32; BINS];
+            let mut rc = [0usize; BINS];
+            let (mut l2, mut h2, mut c2) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN), 0usize);
+            for i in (1..BINS).rev() {
+                l2 = l2.min(bins[i].0);
+                h2 = h2.max(bins[i].1);
+                c2 += bins[i].2;
+                ra[i] = if c2 > 0 { area(l2, h2) } else { 0.0 };
+                rc[i] = c2;
+            }
+            let (mut l1, mut h1, mut c1) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN), 0usize);
+            for i in 0..BINS - 1 {
+                l1 = l1.min(bins[i].0);
+                h1 = h1.max(bins[i].1);
+                c1 += bins[i].2;
+                if c1 == 0 || rc[i + 1] == 0 {
+                    continue;
+                }
+                let cost = area(l1, h1) * c1 as f32 + ra[i + 1] * rc[i + 1] as f32;
+                if cost < best.0 {
+                    best = (cost, ax, i + 1);
+                }
+            }
+        }
+        let leaf_cost = area(lo, hi) * cnt as f32;
+        if best.0 == f32::MAX || (cnt <= 4 && best.0 >= leaf_cost) {
+            if cnt <= 8 || best.0 == f32::MAX {
+                if best.0 == f32::MAX && cnt > 8 {
+                    // centros iguais: divide ao meio
+                    let mid = s + cnt / 2;
+                    let l = nodes.len();
+                    nodes.push(Node::default());
+                    nodes.push(Node::default());
+                    nodes[ni] = Node { lo: lo.into(), a: l as u32, hi: hi.into(), b: 0 };
+                    stack.push((l, s, mid));
+                    stack.push((l + 1, mid, e));
+                    continue;
+                }
+                leaf(&mut nodes);
+                continue;
+            }
+        }
+        let (ax, split) = (best.1, best.2);
+        let k = BINS as f32 / ext[ax];
+        let c0 = clo[ax];
+        let slice = &mut order[s..e];
+        let mut i = 0;
+        let mut j = slice.len();
+        while i < j {
+            let b = &bb[slice[i] as usize];
+            let bi = (((b.2[ax] - c0) * k) as usize).min(BINS - 1);
+            if bi < split {
+                i += 1;
+            } else {
+                j -= 1;
+                slice.swap(i, j);
+            }
+        }
+        let mid = s + i;
+        let mid = if mid == s || mid == e { s + cnt / 2 } else { mid };
+        let l = nodes.len();
+        nodes.push(Node::default());
+        nodes.push(Node::default());
+        nodes[ni] = Node { lo: lo.into(), a: l as u32, hi: hi.into(), b: 0 };
+        stack.push((l, s, mid));
+        stack.push((l + 1, mid, e));
+    }
+    (nodes, order)
+}
+
+/// Imagem RGBA8 em CPU (cor/emissão/metal-rugosidade) a pôr no arranjo de texturas.
+pub struct Img {
+    pub w: u32,
+    pub h: u32,
+    pub rgba: Vec<u8>,
+    pub srgb: bool,
+}
+
+/// Redimensiona para TEX_SIDE²: média da área de origem ao reduzir (sem serrilhar), bilinear ao ampliar (sem
+/// degraus, que achatariam a derivada do relevo). Os bytes ficam como estão; a cor sRGB é decodificada no shader.
+pub fn to_layer(im: &Img) -> Vec<u8> {
+    let s = TEX_SIDE as u64;
+    let (iw, ih) = (im.w.max(1) as u64, im.h.max(1) as u64);
+    let mut out = vec![0u8; (s * s * 4) as usize];
+    if iw < s || ih < s {
+        // bilinear com repetição (as texturas repetem em u; em v o efeito na borda é desprezível)
+        let at = |x: i64, y: i64, c: usize| im.rgba[((y.rem_euclid(ih as i64) as u64 * iw + x.rem_euclid(iw as i64) as u64) * 4) as usize + c] as f32;
+        for y in 0..s {
+            let fy = (y as f32 + 0.5) * ih as f32 / s as f32 - 0.5;
+            let (y0, ty) = (fy.floor() as i64, fy - fy.floor());
+            for x in 0..s {
+                let fx = (x as f32 + 0.5) * iw as f32 / s as f32 - 0.5;
+                let (x0, tx) = (fx.floor() as i64, fx - fx.floor());
+                let o = ((y * s + x) * 4) as usize;
+                for c in 0..4 {
+                    let v = (at(x0, y0, c) * (1.0 - tx) + at(x0 + 1, y0, c) * tx) * (1.0 - ty) + (at(x0, y0 + 1, c) * (1.0 - tx) + at(x0 + 1, y0 + 1, c) * tx) * ty;
+                    out[o + c] = (v + 0.5) as u8;
+                }
+            }
+        }
+        return out;
+    }
+    for y in 0..s {
+        let (y0, y1) = (y * ih / s, ((y + 1) * ih / s).max(y * ih / s + 1).min(ih));
+        for x in 0..s {
+            let (x0, x1) = (x * iw / s, ((x + 1) * iw / s).max(x * iw / s + 1).min(iw));
+            let mut acc = [0u32; 4];
+            for yy in y0..y1 {
+                for xx in x0..x1 {
+                    let i = ((yy * iw + xx) * 4) as usize;
+                    for c in 0..4 {
+                        acc[c] += im.rgba[i + c] as u32;
+                    }
+                }
+            }
+            let n = ((y1 - y0) * (x1 - x0)) as u32;
+            let o = ((y * s + x) * 4) as usize;
+            for c in 0..4 {
+                out[o + c] = ((acc[c] + n / 2) / n) as u8;
+            }
+        }
+    }
+    out
+}
+
+pub struct Pt {
+    pipe_trace: wgpu::ComputePipeline,
+    pipe_resolve: wgpu::ComputePipeline,
+    bgl: wgpu::BindGroupLayout,
+    u_buf: wgpu::Buffer,
+    pass_buf: wgpu::Buffer,
+    pass_bind: wgpu::BindGroup,
+    pass_cap: u32,
+    nodes: Option<wgpu::Buffer>,
+    tpos: Option<wgpu::Buffer>,
+    tatt: Option<wgpu::Buffer>,
+    n_nodes: u32,
+    n_tris: u32,
+    geo_sig: u64,
+    lights: wgpu::Buffer,
+    mats: Option<wgpu::Buffer>,
+    tex_view: wgpu::TextureView,
+    layers: wgpu::Buffer,
+    accum: Option<(u32, u32, wgpu::Buffer)>,
+    /// por tamanho: aux, grupos do denoiser (ping→pong, pong→ping), passes AOV e sua leitura
+    bufs: Option<Bufs>,
+    pipe_aov: wgpu::ComputePipeline,
+    dummy_out: wgpu::TextureView,
+    pipe_dn: [wgpu::ComputePipeline; 3],
+    dn_bgl: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    pass_bgl: wgpu::BindGroupLayout,
+}
+
+pub struct PtFrame<'a> {
+    pub w: u32,
+    pub h: u32,
+    pub eye: Vec3,
+    pub tgt: Vec3,
+    pub lens: f32,
+    pub fstop: Option<f32>,
+    pub focus: Option<f32>,
+    pub samples: u32,
+    pub max_bounces: u32,
+    pub clamp: f32,
+    pub seed: u32,
+    pub env: [f32; 4],
+    pub dawn: [f32; 3],
+    pub cam_bg: [f32; 4],
+    pub transparent: bool,
+    pub denoise: bool,
+    pub lights: &'a [LightU],
+    pub mats: &'a [MatU],
+    pub env_view: &'a wgpu::TextureView,
+}
+
+impl Pt {
+    pub fn new(gpu: &Gpu, imgs: &[[Option<std::rc::Rc<Img>>; 3]]) -> anyhow::Result<Pt> {
+        let dev = &gpu.dev;
+        let have = dev.limits().max_storage_buffers_per_shader_stage;
+        anyhow::ensure!(have >= 11, "path tracer/passes precisam de 11 buffers de armazenamento por estágio; esta GPU dá {have}");
+        let sm = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pt"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/pt.wgsl").into()) });
+        let cs = wgpu::ShaderStages::COMPUTE;
+        let st = |b: u32, ro: bool| wgpu::BindGroupLayoutEntry {
+            binding: b,
+            visibility: cs,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: ro }, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        };
+        let bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("pt"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry { binding: 0, visibility: cs, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
+                st(1, true),
+                st(2, true),
+                st(3, true),
+                st(4, true),
+                st(5, true),
+                st(6, false),
+                wgpu::BindGroupLayoutEntry { binding: 7, visibility: cs, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 8, visibility: cs, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+                wgpu::BindGroupLayoutEntry { binding: 9, visibility: cs, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None },
+                st(10, true),
+                wgpu::BindGroupLayoutEntry { binding: 11, visibility: cs, ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: wgpu::TextureFormat::Rgba16Float, view_dimension: wgpu::TextureViewDimension::D2 }, count: None },
+                st(12, false),
+                st(13, false),
+            ],
+        });
+        let dn_bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("pt_dn"), entries: &[st(0, true), st(1, false)] });
+        let pass_bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("pt_pass"),
+            entries: &[wgpu::BindGroupLayoutEntry { binding: 0, visibility: cs, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: wgpu::BufferSize::new(16) }, count: None }],
+        });
+        let pl = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("pt"), bind_group_layouts: &[&bgl, &pass_bgl, &dn_bgl], push_constant_ranges: &[] });
+        let mk = |e: &str| dev.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(e), layout: Some(&pl), module: &sm, entry_point: Some(e), compilation_options: Default::default(), cache: None });
+        let pipe_trace = mk("trace_main");
+        let pipe_resolve = mk("resolve");
+        let pipe_dn = [mk("dn_init"), mk("dn_step"), mk("dn_out")];
+        let pipe_aov = mk("aov_main");
+        let dummy_out = dev
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("pt_dummy_out"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::STORAGE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let u_buf = dev.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_u"), size: std::mem::size_of::<PtU>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let pass_cap = 64u32;
+        let pass_buf = dev.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_pass"), size: pass_cap as u64 * 256, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let pass_bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("pt_pass"),
+            layout: &pass_bgl,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &pass_buf, offset: 0, size: wgpu::BufferSize::new(16) }) }],
+        });
+        let lights = dev.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_lights"), size: (crate::gpu::MAX_LIGHTS * std::mem::size_of::<LightU>()) as u64, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        // arranjo de texturas: uma camada por imagem distinta (até o limite do dispositivo)
+        let max_layers = dev.limits().max_texture_array_layers.min(256) as usize;
+        let mut uniq: Vec<*const Img> = Vec::new();
+        let srgb = |im: &Option<std::rc::Rc<Img>>| im.as_ref().map(|i| i.srgb as i32).unwrap_or(0);
+        let layer_of = |im: &Option<std::rc::Rc<Img>>, uniq: &mut Vec<*const Img>| -> i32 {
+            match im {
+                Some(rc) => {
+                    let p = std::rc::Rc::as_ptr(rc);
+                    if let Some(k) = uniq.iter().position(|q| *q == p) {
+                        return k as i32;
+                    }
+                    if uniq.len() >= max_layers {
+                        return -1;
+                    }
+                    uniq.push(p);
+                    (uniq.len() - 1) as i32
+                }
+                None => -1,
+            }
+        };
+        // por material: [cor, extra, relevo, -] e [sRGB de cada uma]
+        let mut layers: Vec<[i32; 8]> = Vec::with_capacity(imgs.len().max(1));
+        for t in imgs {
+            let (a, b, c) = (layer_of(&t[0], &mut uniq), layer_of(&t[1], &mut uniq), layer_of(&t[2], &mut uniq));
+            layers.push([a, b, c, -1, srgb(&t[0]), srgb(&t[1]), 0, 0]);
+        }
+        if layers.is_empty() {
+            layers.push([-1, -1, -1, -1, 0, 0, 0, 0]);
+        }
+        let nl = uniq.len().max(1) as u32;
+        let tex = dev.create_texture(&wgpu::TextureDescriptor {
+            label: Some("pt_tex"),
+            size: wgpu::Extent3d { width: TEX_SIDE, height: TEX_SIDE, depth_or_array_layers: nl },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        for (k, p) in uniq.iter().enumerate() {
+            // SAFETY: os ponteiros vêm de Rc vivos em `imgs`, emprestado durante toda esta função
+            let im = unsafe { &**p };
+            let data = to_layer(im);
+            gpu.q.write_texture(
+                wgpu::ImageCopyTexture { texture: &tex, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: 0, z: k as u32 }, aspect: wgpu::TextureAspect::All },
+                &data,
+                wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(TEX_SIDE * 4), rows_per_image: Some(TEX_SIDE) },
+                wgpu::Extent3d { width: TEX_SIDE, height: TEX_SIDE, depth_or_array_layers: 1 },
+            );
+        }
+        let tex_view = tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+        let layers = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("pt_layers"), contents: bytemuck::cast_slice(&layers), usage: wgpu::BufferUsages::STORAGE });
+        let sampler = dev.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        Ok(Pt { pipe_trace, pipe_resolve, pipe_dn, pipe_aov, dummy_out, dn_bgl, bufs: None, bgl, u_buf, pass_buf, pass_bind, pass_cap, nodes: None, tpos: None, tatt: None, n_nodes: 0, n_tris: 0, geo_sig: 0, lights, mats: None, tex_view, layers, accum: None, sampler, pass_bgl })
+    }
+
+    /// Envia a geometria (se mudou desde o último quadro, pela assinatura `sig`).
+    pub fn set_geometry(&mut self, gpu: &Gpu, sig: u64, tris: impl FnOnce() -> Vec<Tri>) -> (u32, f32) {
+        if sig == self.geo_sig && self.nodes.is_some() {
+            return (self.n_tris, 0.0);
+        }
+        let t0 = std::time::Instant::now();
+        let tris = tris();
+        let (nodes, order) = build_bvh(&tris);
+        let mut pos: Vec<[f32; 4]> = Vec::with_capacity(order.len() * 3);
+        let mut att: Vec<Att> = Vec::with_capacity(order.len());
+        for &i in &order {
+            let t = &tris[i as usize];
+            // w do 1º vértice = bandeiras (câmera/sombra): a travessia não precisa ler os atributos
+            for (j, p) in t.p.iter().enumerate() {
+                pos.push([p.x, p.y, p.z, if j == 0 { t.att.o0[3] } else { 0.0 }]);
+            }
+            att.push(t.att);
+        }
+        let dummy4 = [[0f32; 4]; 3];
+        let (dn, da) = ([Node::default()], [Att::default()]);
+        let mk = |label: &str, bytes: &[u8]| gpu.dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytes, usage: wgpu::BufferUsages::STORAGE });
+        self.nodes = Some(mk("pt_nodes", if nodes.is_empty() { bytemuck::cast_slice(&dn) } else { bytemuck::cast_slice(&nodes) }));
+        self.tpos = Some(mk("pt_pos", if pos.is_empty() { bytemuck::cast_slice(&dummy4) } else { bytemuck::cast_slice(&pos) }));
+        self.tatt = Some(mk("pt_att", if att.is_empty() { bytemuck::cast_slice(&da) } else { bytemuck::cast_slice(&att) }));
+        self.n_nodes = nodes.len() as u32;
+        self.n_tris = order.len() as u32;
+        self.geo_sig = sig;
+        (self.n_tris, t0.elapsed().as_secs_f32() * 1000.0)
+    }
+
+    /// Buffers por tamanho de quadro, uniformes, materiais, luzes e o grupo de ligação. `out` = saída HDR (ou o
+    /// alvo de 1×1 quando só os passes AOV vão rodar). Devolve o grupo e o nº de passes de amostras.
+    fn prepare(&mut self, gpu: &Gpu, f: &PtFrame, out: Option<&wgpu::TextureView>) -> (wgpu::BindGroup, u32) {
+        let (w, h) = (f.w, f.h);
+        let dev = &gpu.dev;
+        let q = &gpu.q;
+        let npx = (w * h) as u64;
+        if self.accum.as_ref().map(|a| (a.0, a.1)) != Some((w, h)) {
+            let mkb = |label: &str, size: u64, extra: wgpu::BufferUsages| dev.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: wgpu::BufferUsages::STORAGE | extra, mapped_at_creation: false });
+            let none = wgpu::BufferUsages::empty();
+            self.accum = Some((w, h, mkb("pt_accum", npx * 16, none)));
+            let (pa, pb) = (mkb("pt_dn_a", npx * 16, none), mkb("pt_dn_b", npx * 16, none));
+            let g = |src: &wgpu::Buffer, dst: &wgpu::Buffer| {
+                dev.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("pt_dn"),
+                    layout: &self.dn_bgl,
+                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: src.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: dst.as_entire_binding() }],
+                })
+            };
+            let (ab, ba) = (g(&pa, &pb), g(&pb, &pa));
+            let aovb = mkb("pt_aov", npx * 48, wgpu::BufferUsages::COPY_SRC);
+            let rb = dev.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_aov_rb"), size: npx * 48, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+            self.bufs = Some(Bufs { aux: mkb("pt_aux", npx * 48, none), ab, ba, aovb, rb });
+        }
+        let mb = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("pt_mats"), contents: bytemuck::cast_slice(f.mats), usage: wgpu::BufferUsages::STORAGE });
+        self.mats = Some(mb);
+        let nl = f.lights.len().min(crate::gpu::MAX_LIGHTS);
+        if nl > 0 {
+            q.write_buffer(&self.lights, 0, bytemuck::cast_slice(&f.lights[..nl]));
+        }
+        // câmera (sensor 36 mm no lado maior, como o raster)
+        let aspect = w as f32 / h as f32;
+        let half = (18.0 / f.lens).atan();
+        let tany = if w >= h { half.tan() / aspect } else { half.tan() };
+        let tanx = tany * aspect;
+        let up = if (f.tgt - f.eye).normalize_or_zero().z.abs() > 0.999 { Vec3::Y } else { Vec3::Z };
+        let view = Mat4::look_at_rh(f.eye, f.tgt, up);
+        let (mut lens_r, mut focus) = (0.0, (f.tgt - f.eye).length());
+        // f/0 (ou menos) = sem profundidade de campo: no raster o desfoque é limitado, aqui seria uma lente infinita
+        if let Some(n) = f.fstop.filter(|n| *n > 0.0) {
+            let fl = f.lens / 1000.0;
+            focus = f.focus.unwrap_or(focus).max(fl * 1.5);
+            lens_r = fl / n * 0.5;
+        }
+        let spp = f.samples.max(1);
+        let u = PtU {
+            cam_to_world: view.inverse().to_cols_array_2d(),
+            cam: [tanx, tany, lens_r, focus],
+            res: [w as f32, h as f32, spp as f32, nl as f32],
+            env: f.env,
+            dawn: [f.dawn[0], f.dawn[1], f.dawn[2], 0.0],
+            cam_bg: f.cam_bg,
+            prm: [f.max_bounces as f32, if f.transparent { 1.0 } else { 0.0 }, f.seed as f32, f.clamp],
+            prm2: [self.n_nodes as f32, self.n_tris as f32, 0.0, 0.0],
+        };
+        q.write_buffer(&self.u_buf, 0, bytemuck::bytes_of(&u));
+        let passes = spp.div_ceil(SPP_PER_PASS);
+        if passes + DN_STEPS > self.pass_cap {
+            self.pass_cap = (passes + DN_STEPS).next_power_of_two();
+            self.pass_buf = dev.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_pass"), size: self.pass_cap as u64 * 256, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+            self.pass_bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("pt_pass"),
+                layout: &self.pass_bgl,
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.pass_buf, offset: 0, size: wgpu::BufferSize::new(16) }) }],
+            });
+        }
+        let mut pb = vec![0u8; (passes + DN_STEPS) as usize * 256];
+        for p in 0..passes {
+            let base = p * SPP_PER_PASS;
+            let cnt = SPP_PER_PASS.min(spp - base);
+            pb[p as usize * 256..p as usize * 256 + 8].copy_from_slice(bytemuck::cast_slice(&[base, cnt]));
+        }
+        for i in 0..DN_STEPS {
+            let o = (passes + i) as usize * 256;
+            pb[o..o + 8].copy_from_slice(bytemuck::cast_slice(&[i, 0u32]));
+        }
+        q.write_buffer(&self.pass_buf, 0, &pb);
+        let accum = &self.accum.as_ref().unwrap().2;
+        let b = self.bufs.as_ref().unwrap();
+        let bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("pt"),
+            layout: &self.bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.u_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: self.nodes.as_ref().unwrap().as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: self.tpos.as_ref().unwrap().as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: self.tatt.as_ref().unwrap().as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: self.mats.as_ref().unwrap().as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: self.lights.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 6, resource: accum.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(f.env_view) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&self.tex_view) },
+                wgpu::BindGroupEntry { binding: 10, resource: self.layers.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(out.unwrap_or(&self.dummy_out)) },
+                wgpu::BindGroupEntry { binding: 12, resource: b.aux.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 13, resource: b.aovb.as_entire_binding() },
+            ],
+        });
+        (bind, passes)
+    }
+
+    /// Renderiza `samples` amostras por pixel no `fog_out` do Gpu (HDR, resolução de saída) e devolve o RGBA8 final.
+    pub fn render(&mut self, gpu: &mut Gpu, f: &PtFrame, post: (f32, f32, f32, f32)) -> Vec<u8> {
+        let (w, h) = (f.w, f.h);
+        let out_view = gpu.pt_target(w, h);
+        let (bind, passes) = self.prepare(gpu, f, Some(&out_view));
+        let (dev, q) = (&gpu.dev, &gpu.q);
+        let b = self.bufs.as_ref().unwrap();
+        let (ab, ba) = (&b.ab, &b.ba);
+        let (gx, gy) = (w.div_ceil(8), h.div_ceil(8));
+        // uma submissão por passe: evita estourar o tempo limite da GPU em quadros pesados
+        for p in 0..passes {
+            let mut enc = dev.create_command_encoder(&Default::default());
+            {
+                let mut cp = enc.begin_compute_pass(&Default::default());
+                cp.set_pipeline(&self.pipe_trace);
+                cp.set_bind_group(0, &bind, &[]);
+                cp.set_bind_group(1, &self.pass_bind, &[p * 256]);
+                cp.set_bind_group(2, ab, &[]);
+                cp.dispatch_workgroups(gx, gy, 1);
+            }
+            q.submit(Some(enc.finish()));
+        }
+        let mut enc = dev.create_command_encoder(&Default::default());
+        {
+            let mut cp = enc.begin_compute_pass(&Default::default());
+            cp.set_bind_group(0, &bind, &[]);
+            if f.denoise {
+                // init → ping; cada passo alterna; a saída lê o último escrito
+                cp.set_pipeline(&self.pipe_dn[0]);
+                cp.set_bind_group(1, &self.pass_bind, &[0]);
+                cp.set_bind_group(2, ba, &[]);
+                cp.dispatch_workgroups(gx, gy, 1);
+                let mut in_a = true;
+                cp.set_pipeline(&self.pipe_dn[1]);
+                for i in 0..DN_STEPS {
+                    cp.set_bind_group(1, &self.pass_bind, &[(passes + i) * 256]);
+                    cp.set_bind_group(2, if in_a { ab } else { ba }, &[]);
+                    cp.dispatch_workgroups(gx, gy, 1);
+                    in_a = !in_a;
+                }
+                cp.set_pipeline(&self.pipe_dn[2]);
+                cp.set_bind_group(1, &self.pass_bind, &[0]);
+                cp.set_bind_group(2, if in_a { ab } else { ba }, &[]);
+                cp.dispatch_workgroups(gx, gy, 1);
+            } else {
+                cp.set_pipeline(&self.pipe_resolve);
+                cp.set_bind_group(1, &self.pass_bind, &[0]);
+                cp.set_bind_group(2, ab, &[]);
+                cp.dispatch_workgroups(gx, gy, 1);
+            }
+        }
+        gpu.finish_post(enc, w, h, post)
+    }
+
+    /// Passes (AOV) do quadro: um raio no centro de cada pixel, sem profundidade de campo. Vale para os dois motores.
+    pub fn aov(&mut self, gpu: &Gpu, f: &PtFrame) -> Vec<[f32; 4]> {
+        let (w, h) = (f.w, f.h);
+        let (bind, _) = self.prepare(gpu, f, None);
+        let (dev, q) = (&gpu.dev, &gpu.q);
+        let b = self.bufs.as_ref().unwrap();
+        let mut enc = dev.create_command_encoder(&Default::default());
+        {
+            let mut cp = enc.begin_compute_pass(&Default::default());
+            cp.set_pipeline(&self.pipe_aov);
+            cp.set_bind_group(0, &bind, &[]);
+            cp.set_bind_group(1, &self.pass_bind, &[0]);
+            cp.set_bind_group(2, &b.ab, &[]);
+            cp.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+        }
+        let size = (w * h) as u64 * 48;
+        enc.copy_buffer_to_buffer(&b.aovb, 0, &b.rb, 0, size);
+        q.submit(Some(enc.finish()));
+        let slice = b.rb.slice(..size);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        dev.poll(wgpu::Maintain::Wait);
+        let out: Vec<[f32; 4]> = bytemuck::cast_slice(&slice.get_mapped_range()).to_vec();
+        b.rb.unmap();
+        out
+    }
+}
+
+/// Uma imagem de passe pronta para gravar (`<quadro>.<nome>.png`).
+pub struct AovImg {
+    pub name: &'static str,
+    pub w: u32,
+    pub h: u32,
+    /// 16 bits por canal (profundidade e ids) ou 8 bits RGB (normal, albedo)
+    pub l16: Option<Vec<u16>>,
+    pub rgb8: Option<Vec<u8>>,
+}
+
+pub const AOV_NAMES: [&str; 5] = ["depth", "normal", "albedo", "object", "material"];
+
+/// Converte o buffer do passe nas imagens pedidas. Profundidade: distância ao plano da câmera em cm (65535 = céu);
+/// normal: mundo, (n + 1) / 2; albedo: sRGB; objeto/material: índice + 1 (0 = fundo).
+pub fn aov_images(raw: &[[f32; 4]], w: u32, h: u32, want: &[String]) -> Vec<AovImg> {
+    let srgb = |x: f32| {
+        let x = x.clamp(0.0, 1.0);
+        let v = if x <= 0.0031308 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 };
+        (v * 255.0 + 0.5) as u8
+    };
+    let px = |k: usize| &raw[k * 3..k * 3 + 3];
+    let n = (w * h) as usize;
+    let mut out = Vec::new();
+    for name in AOV_NAMES {
+        if !want.iter().any(|x| x == name) {
+            continue;
+        }
+        let mut img = AovImg { name, w, h, l16: None, rgb8: None };
+        match name {
+            "depth" => img.l16 = Some((0..n).map(|k| { let z = px(k)[0][0]; if z < 0.0 { 65535 } else { (z * 100.0).round().clamp(0.0, 65534.0) as u16 } }).collect()),
+            "object" => img.l16 = Some((0..n).map(|k| px(k)[0][1].round().clamp(0.0, 65535.0) as u16).collect()),
+            "material" => img.l16 = Some((0..n).map(|k| px(k)[0][2].round().clamp(0.0, 65535.0) as u16).collect()),
+            "normal" => img.rgb8 = Some((0..n).flat_map(|k| { let v = px(k)[1]; [0, 1, 2].map(|c| ((v[c] * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u8) }).collect()),
+            _ => img.rgb8 = Some((0..n).flat_map(|k| { let v = px(k)[2]; [srgb(v[0]), srgb(v[1]), srgb(v[2])] }).collect()),
+        }
+        out.push(img);
+    }
+    out
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wgpu::naga;
+
+    fn tri_at(x: f32) -> Tri {
+        Tri { p: [Vec3::new(x, 0.0, 0.0), Vec3::new(x + 0.5, 0.0, 0.0), Vec3::new(x, 0.5, 0.0)], att: Att::default() }
+    }
+
+    #[test]
+    fn bvh_cobre_todos_os_triangulos_uma_vez() {
+        let tris: Vec<Tri> = (0..1000).map(|i| tri_at((i * 7 % 1000) as f32)).collect();
+        let (nodes, order) = build_bvh(&tris);
+        let mut seen = vec![0u32; tris.len()];
+        let mut stack = vec![0usize];
+        while let Some(i) = stack.pop() {
+            let n = nodes[i];
+            if n.b > 0 {
+                for k in n.a..n.a + n.b {
+                    seen[order[k as usize] as usize] += 1;
+                }
+            } else {
+                stack.push(n.a as usize);
+                stack.push(n.a as usize + 1);
+            }
+        }
+        assert!(seen.iter().all(|&c| c == 1));
+        // folhas pequenas: a SAH dividiu de verdade
+        assert!(nodes.iter().filter(|n| n.b > 0).all(|n| n.b <= 8));
+    }
+
+    #[test]
+    fn bvh_de_triangulos_no_mesmo_lugar_termina() {
+        let tris: Vec<Tri> = (0..100).map(|_| tri_at(0.0)).collect();
+        let (nodes, order) = build_bvh(&tris);
+        assert_eq!(order.len(), 100);
+        assert!(!nodes.is_empty());
+    }
+
+    #[test]
+    fn camada_reduz_pela_media_e_mantem_os_bytes() {
+        // 2048×2048 em xadrez preto/branco por pixel → reduzido à metade: cinza médio, sem serrilhar
+        let n = 2048u32;
+        let rgba: Vec<u8> = (0..n * n).flat_map(|i| { let v = if (i % n + i / n) % 2 == 0 { 0 } else { 255 }; [v, v, v, 255] }).collect();
+        let l = to_layer(&Img { w: n, h: n, rgba, srgb: true });
+        assert!(l.chunks_exact(4).all(|p| (p[0] as i32 - 128).abs() <= 1 && p[3] == 255));
+        // tons escuros sRGB não colapsam: 1..16 continuam distintos
+        let rgba: Vec<u8> = (0..16u8).flat_map(|v| [v + 1, v + 1, v + 1, 255]).collect();
+        let l = to_layer(&Img { w: 16, h: 1, rgba, srgb: true });
+        // ampliado por bilinear: perto do centro de cada texel de origem o valor é o original
+        let step = TEX_SIDE as usize / 16;
+        let vals: Vec<u8> = (0..16).map(|k| l[(k * step + step / 2) * 4]).collect();
+        assert!(vals.iter().zip(1..=16u8).all(|(a, b)| (*a as i32 - b as i32).abs() <= 1), "{vals:?}");
+        assert!(vals.windows(2).all(|w| w[1] > w[0]));
+    }
+
+    #[test]
+    fn passes_codificam_profundidade_em_cm_e_ids_com_fundo_zero() {
+        // pixel 0: céu; pixel 1: objeto 4, material 2, a 3,215 m, normal +Z, albedo branco
+        let raw = vec![
+            [-1.0, 0.0, 0.0, 0.0], [0.0; 4], [0.0; 4],
+            [3.215, 5.0, 3.0, 1.0], [0.0, 0.0, 1.0, 0.0], [1.0, 1.0, 1.0, 0.0],
+        ];
+        let want: Vec<String> = AOV_NAMES.iter().map(|s| s.to_string()).collect();
+        let imgs = aov_images(&raw, 2, 1, &want);
+        let get = |n: &str| imgs.iter().find(|i| i.name == n).unwrap();
+        assert_eq!(get("depth").l16.as_ref().unwrap(), &vec![65535, 322]);
+        assert_eq!(get("object").l16.as_ref().unwrap(), &vec![0, 5]);
+        assert_eq!(get("material").l16.as_ref().unwrap(), &vec![0, 3]);
+        assert_eq!(&get("normal").rgb8.as_ref().unwrap()[3..], &[128, 128, 255]);
+        assert_eq!(&get("albedo").rgb8.as_ref().unwrap()[..], &[0, 0, 0, 255, 255, 255]);
+        // só os pedidos
+        assert_eq!(aov_images(&raw, 2, 1, &["depth".to_string()]).len(), 1);
+    }
+
+    #[test]
+    fn shader_do_path_tracer_valida() {
+        let m = naga::front::wgsl::parse_str(include_str!("shaders/pt.wgsl")).expect("WGSL");
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&m).expect("válido");
+    }
+}

@@ -2,6 +2,7 @@
 //! Entrada: scene.json + frames.jsonl. Saída: JPEGs + eventos JSON (uma linha por evento) no stderr.
 mod anim;
 mod physics;
+mod pt;
 mod geom;
 mod gpu;
 mod scene;
@@ -120,6 +121,27 @@ fn write_png(path: &str, w: u32, h: u32, rgba: &[u8]) -> anyhow::Result<()> {
     result.with_context(|| format!("PNG {path}"))
 }
 
+/// `pasta/f0001.jpg` + `depth` → `pasta/f0001.depth.png`
+fn aov_path(frame: &str, name: &str) -> String {
+    let p = std::path::Path::new(frame);
+    let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "quadro".into());
+    p.with_file_name(format!("{stem}.{name}.png")).to_string_lossy().to_string()
+}
+
+/// Passe (AOV) em PNG: 16 bits cinza (profundidade em cm, ids) ou 8 bits RGB (normal, albedo).
+fn write_aov(path: &str, a: &pt::AovImg) -> anyhow::Result<()> {
+    if let Some(d) = std::path::Path::new(path).parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let tmp = format!("{path}.{}.tmp.png", std::process::id());
+    if let Some(v) = &a.l16 {
+        image::ImageBuffer::<image::Luma<u16>, _>::from_raw(a.w, a.h, v.clone()).ok_or_else(|| anyhow::anyhow!("passe {}", a.name))?.save(&tmp)?;
+    } else if let Some(v) = &a.rgb8 {
+        image::ImageBuffer::<image::Rgb<u8>, _>::from_raw(a.w, a.h, v.clone()).ok_or_else(|| anyhow::anyhow!("passe {}", a.name))?.save(&tmp)?;
+    }
+    std::fs::rename(&tmp, path).with_context(|| format!("passe {path}"))
+}
+
 fn write_image(path: &str, w: u32, h: u32, rgba: &[u8], quality: u8) -> anyhow::Result<()> {
     if path.to_ascii_lowercase().ends_with(".png") {
         write_png(path, w, h, rgba)
@@ -190,7 +212,14 @@ fn render(a: &[String]) -> anyhow::Result<()> {
     let frames = scene::load_frames(fp)?;
     let base = std::path::Path::new(sp).parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
     let quality = sc.quality;
+    let aov_ids = sc.post.aov.iter().any(|a| a == "object" || a == "material");
+    let obj_names: Vec<String> = sc.objects.iter().map(|o| o.name.clone()).collect();
     let mut w = world::World::load(sc, &frames, &base)?;
+    if aov_ids {
+        // tabela dos ids dos passes object/material (valor no PNG = índice + 1; 0 = fundo)
+        let ids = serde_json::json!({"objects": obj_names, "materials": w.mat_names});
+        std::fs::write(format!("{out}/aov_ids.json"), serde_json::to_string_pretty(&ids)?)?;
+    }
 
     // codificação JPEG em paralelo (a GPU segue renderizando), com fila limitada
     let (tx, workers) = jpeg_workers(threads, quality);
@@ -201,6 +230,9 @@ fn render(a: &[String]) -> anyhow::Result<()> {
             let path = f.out.clone().unwrap_or_else(|| format!("{out}/f{:04}.jpg", f.f));
             let want = !f.skip && only.map_or(true, |(lo, hi)| f.f >= lo && f.f <= hi) && k % every == 0 && !(skip && std::path::Path::new(&path).exists());
             if let Some((fw, fh, img)) = w.frame(f, want) {
+                for a in std::mem::take(&mut w.aov_out) {
+                    write_aov(&aov_path(&path, a.name), &a)?;
+                }
                 tx.send((path, fw, fh, img)).map_err(|_| anyhow::anyhow!("workers JPEG encerraram antes de concluir o envio"))?;
                 queued += 1;
                 if queued % 25 == 0 {

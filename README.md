@@ -1,22 +1,24 @@
 # lampião
 
-Renderizador 3D **headless** em Rust (wgpu: Metal no Mac, Vulkan no Linux/Colab), feito para **agentes**:
-sem interface gráfica, entrada em JSON, saída em JPEG/PNG + eventos JSON. Uma alternativa rápida ao Blender/Cycles
-para quadros e vídeos com luz direta, sombras e névoa — e, quando você pede (`post.gi`), **um rebatimento de luz
-indireta por tela**, que traz a cor da parede e do chão para dentro da sombra.
+Renderizador 3D **headless** em Rust (wgpu: Metal no Mac, Vulkan no Linux/Colab) para **agentes**: a cena é um
+arquivo, o comando é outro, e o resultado são imagens + eventos JSON no stderr. Sem interface gráfica, sem `.blend` e sem
+programa com janela — substitui o Blender/Cycles onde não há mão humana no meio (quadros, vídeos, variações e conferências
+em lote), com um formato próprio, determinístico: o mesmo arquivo dá a mesma imagem.
 
-- **Entrada:** `scene.json` (cena) + `frames.jsonl` (um quadro por linha, só o que muda). Formato: [`docs/FORMATO.md`](docs/FORMATO.md) ou `lampiao spec`.
-  Saída `.jpg` = JPEG; `.png` = PNG com alfa (`post.transparent`).
-- **Ponte do Blender:** `py/lampiao_blender.py` roda um script de cena do Blender no Blender headless e exporta o estado
-  de cada quadro (transformações, câmera, luzes, materiais, mundo, ossos, shape keys) em vez de renderizar.
-- **DuMalEngine:** `lampiao snapshot snapshot.json --out quadro.png [--width N --height N --samples N]` renderiza direto o
-  `RemoteSceneSnapshot` do DuMalEngine (Three.js, Y para cima). Aceita `-` para ler o JSON do stdin. Código em `src/snapshot.rs`.
+- **Entrada:** `scene.json` (cena inteira) + `frames.jsonl` (um quadro por linha, só o que muda; mudanças persistem).
+  Formato completo em [`docs/FORMATO.md`](docs/FORMATO.md) ou `lampiao spec` — metros, Z para cima, radianos, lente em mm.
+- **Malhas:** GLB/glTF (textura, normal map, metal/rugosidade, esqueleto, shape keys), primitivas (caixa, plano,
+  cone/cilindro, esfera), malha bruta (`prim: "raw"`), texto TTF, capim, chuva e instâncias (`kind: "instance"`).
+- **Saída:** `<pasta>/fNNNN.jpg` (JPEG) ou `.png` (PNG com alfa, `post.transparent`), mais eventos JSON no stderr.
+- **Snapshot:** `lampiao snapshot snapshot.json --out quadro.png` renderiza um `RemoteSceneSnapshot` do DuMalEngine
+  (Three.js, Y para cima) ou qualquer JSON no mesmo formato; aceita `-` para ler do stdin.
 - **Agentes:** veja [`AGENTS.md`](AGENTS.md).
 
 ```bash
 cargo build --release
 ./target/release/lampiao render scene.json frames.jsonl --out frames
 ./target/release/lampiao snapshot snapshot.json --out quadro.png
+./target/release/lampiao spec
 ```
 
 ## Exemplo
@@ -61,62 +63,77 @@ um objeto invisível à câmera mas ainda fazendo sombra (shadow catcher). Com `
 
 | recurso | como |
 |---|---|
-| GLB com textura, normal map e metal/rugosidade | `gltf`, Y-up → Z-up como o importador do Blender |
-| primitivas iguais às do Blender | caixa, plano, cone/cilindro, esfera |
+| GLB com textura, normal map e metal/rugosidade | `gltf`, Y-up → Z-up |
+| primitivas | caixa, plano, cone/cilindro, esfera, malha bruta (`prim: "raw"`) |
 | materiais | PBR (GGX), textura + relevo (UV ou triplanar), reboco procedural, chão molhado, vidro/embaçado, emissão, chama pintada, subsurface (`sss`, `sss_radius`) |
-| luzes | ponto, spot, sol e área em watts do Blender, sombras (cubo para pontuais, PCF), sombra recortada pelo alfa (folhas, grades) |
-| céu | HDRI equiretangular + irradiância difusa, mistura de amanhecer, giro |
+| luzes | ponto, spot, sol e área em watts, sombras (cubo para pontuais, PCF) e sombra recortada pelo alfa (folhas, grades) |
+| céu | HDRI equiretangular + irradiância difusa, mistura de amanhecer, giro e cor de fundo só-câmera |
 | névoa volumétrica | raymarch com espalhamento de Henyey-Greenstein e sombras das luzes |
-| chuva e capim | instâncias calculadas no próprio lampião |
+| chuva, capim e instâncias | `kind: "rain"`, `"grass"` e `"instance"`: a malha é uma só e as cópias são matrizes na GPU |
 | texto 3D | letras rasterizadas (TTF) num plano |
 | câmera | profundidade de campo (f/, foco no alvo), borrão de movimento por sub-quadros |
 | estilo | cel/toon por material, contorno de tinta nas silhuetas |
 | personagens | esqueleto/skin glTF, animação de nós, shape keys (morph targets) e pose de ossos por quadro |
 | física | corpo rígido pré-calculado (rapier3d): quedas, quiques, rampas, gravidade ajustável |
-| luz | oclusão do céu (interiores escuros), luz esférica com raio (como o Blender), indireta por tela (`gi`, um rebatimento como o do Cycles) |
-| visibilidade aos raios | `vis` por objeto (câmera/sombra/difusa/brilho), como o Object > Visibility do Cycles |
-| instâncias | `kind: "instance"` (Alt+D / coleção instanciada): a malha é uma só e as cópias são matrizes na GPU |
-| pós | bloom em cadeia de mips, exposição, AgX por LUT 3D tirada do OCIO do Blender (base, Punchy, contrastes, Standard), superamostragem 2×, film transparente (PNG com alfa) |
-| saída | JPEG/PNG paralelo, `--skip-existing`, `--only A-B`, resolução própria por quadro |
+| luz | oclusão do céu (interiores escuros), luz esférica com raio, indireta por tela (`gi`, um rebatimento) |
+| path tracing | `post.engine: "path"`: rebatimentos reais, vidro com refração, sombras macias, DoF de lente fina, relevo e normal map, denoiser; determinístico |
+| passes (AOV) | `post.aov`: profundidade (cm), normal, albedo, id de objeto e de material em PNG ao lado de cada quadro, nos dois motores |
+| visibilidade aos raios | `vis` por objeto (câmera, sombra, difusa, brilho) |
+| pós | bloom em cadeia de mips, exposição, AgX (LUT 3D), superamostragem 2×, film transparente (PNG com alfa) |
+| saída | JPEG/PNG em paralelo, `--skip-existing`, `--only A-B`, `--every N`, `--threads N`, resolução própria por quadro |
 
 ## Velocidade (medida)
 
-| cena | lampião (Apple M2 integrado) | Cycles 32 spp + OIDN (NVIDIA L4) |
+| cena | lampião (Apple M2 integrado) | ray tracer de referência (32 spp + denoise, NVIDIA L4) |
 |---|---|---|
 | exterior 1280×720, névoa + faróis + chuva | **0,15 s/quadro** | ~5 s/quadro |
 | exterior 720×1280, mesma cena | **0,21 s/quadro** | ~3–5 s/quadro |
 | exterior 1280×720 com borrão de movimento (5 sub-quadros) | ~1 s/quadro | — |
 
-(com oclusão do céu e sombras macias ligadas; o borrão de movimento multiplica o custo pelo nº de sub-quadros; sem denoiser —
-o render é determinístico, não faz falta. O `gi` custa um passe a meia resolução e uma soma no HDR, só quando ligado.)
+(com oclusão do céu e sombras macias ligadas; o borrão de movimento multiplica o custo pelo nº de sub-quadros; sem
+denoiser — o render é determinístico, não faz falta. O `gi` custa um passe a meia resolução e uma soma no HDR, só quando
+ligado.)
 
-## O que ainda NÃO faz
+## Limites
 
-- iluminação global de verdade: o `gi` é um rebatimento por tela (só vê o que está no quadro e não faz cáusticas);
-- subsurface aproximado (difusão por wrap/translucidez, não o "random walk" do Cycles);
-- passes/AOV (profundidade, normal, albedo, id, névoa) para composição, formas de luz de área (retângulo/disco),
-  absorção volumétrica, deslocamento e portais de luz;
+- no raster, iluminação global de um rebatimento por tela (`post.gi`): só vê o que está no quadro — tetos, cantos e
+  interiores fechados ficam mais escuros; use `post.engine: "path"` quando a luz rebatida importar (mais lento,
+  sem névoa/borrão de movimento/contorno por enquanto — veja `docs/FORMATO.md`);
+- subsurface aproximado (difusão por wrap e translucidez, não um "random walk");
+- passes só de profundidade, normal, albedo e ids (sem névoa, sombra ou vetor de movimento; sem EXR); formas de luz de área (retângulo/disco), absorção
+  volumétrica, deslocamento e portais de luz;
 - `instance`: a cópia parte da posição do protótipo no carregamento (uma pose de esqueleto animada não vai junto);
-- na ponte do Blender: modificadores animados (exceto armature/shape keys) saem congelados; texturas procedurais
-  viram cor média; texto 3D que muda por quadro;
-- nós de material arbitrários, modificadores (bevel é ignorado).
-
-## Diferenças vs. Cycles
-
-- Calibrado contra o Cycles: ponto, esfera grande, área e sol batem a ±2 níveis de 8 bits; a curva AgX é a do OCIO do
-  Blender. Spot: a borda do cone sai ~10 níveis mais clara que no Cycles.
-- A luz indireta do `gi` é um rebatimento por tela: tetos, cantos e interiores fechados ainda ficam mais escuros que
-  no Cycles, e o que está fora do quadro não ilumina. O subsurface é aproximado (não é o random walk do Cycles).
-- O Cycles não usa glare: a ponte do Blender deixa `bloom` em 0.
-- A sombra recortada pelo alfa é binária (alfa < 0,5): o Cycles faz sombra parcial de vidro; aqui o vidro faz sombra
-  opaca e só `alpha_test` recorta.
-- Luz dentro de uma casca fina (por exemplo, a ponta de uma chama): no Cycles a esfera da luz "vaza" pela casca. Aqui o
+- sem modificador procedural (bevel é ignorado) e sem nós de material arbitrários: o material é o que está no formato;
+- a sombra recortada pelo alfa é binária (alfa < 0,5): o vidro faz sombra opaca;
+- calibrado contra um ray tracer de referência: ponto, esfera grande, área e sol batem a ±2 níveis de 8 bits; a borda do
+  cone do spot sai ~10 níveis mais clara;
+- luz dentro de uma casca fina (por exemplo, a ponta de uma chama): a esfera da luz "vaza" pela casca na referência. Aqui o
   mapa de sombra ignora o que está dentro do raio da luz, e as sombras macias (PCSS) valem para qualquer raio.
+
+## Rumo a Blender + Cycles
+
+O plano para cobrir o que o Blender e o Cycles fazem, sem interface e sem programa externo, está em
+[`docs/ROTEIRO.md`](docs/ROTEIRO.md).
+
+## Vindo de uma cena do Blender (opcional)
+
+Se a cena já existe como script do Blender, a ponte roda o script **no Blender instalado** (headless, `blender -b`), avalia
+cada quadro e grava `scene.json` + `frames.jsonl` (transformações, câmera, luzes, materiais, mundo, ossos e shape keys); o
+lampião renderiza sozinho depois. É o único ponto do projeto que usa outro programa: serve para migrar cenas prontas — uma
+cena nova vai direto no `scene.json`, sem Blender.
+
+```bash
+blender -b -P py/lampiao_blender.py -- cena.py --out pasta
+./target/release/lampiao render pasta/scene.json pasta/frames.jsonl --out frames
+```
+
+Limites ao migrar: modificadores animados (exceto armature/shape keys) saem congelados; texturas procedurais viram cor
+média; texto 3D que muda por quadro não é seguido.
 
 ## Testes
 
-`cargo test --release` — 30 testes: validação WGSL de todos os shaders, ordem dos campos do uniforme do quadro,
-instâncias, visibilidade aos raios e PNG com alfa.
+`cargo test --release` — 36 testes: validação WGSL de todos os shaders, ordem dos campos do uniforme do quadro,
+instâncias, visibilidade aos raios, PNG com alfa, BVH, shader do path tracer, codificação dos passes e derivadas de tela antes de qualquer saída nos fragment shaders.
 
 ## Colab / Linux
 

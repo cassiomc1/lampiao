@@ -104,7 +104,27 @@ pub struct Post {
     pub gravity: f32,
     #[serde(default)]
     pub outline_color: [f32; 3],
+    /// motor: "raster" (padrão, rápido) ou "path" (path tracing, como o Cycles)
+    #[serde(default = "d_engine")]
+    pub engine: String,
+    /// path: amostras por pixel, rebatimentos máximos e limite de brilho do indireto (0 = sem limite)
+    #[serde(default = "d_samples")]
+    pub samples: u32,
+    #[serde(default = "d_max_bounces")]
+    pub max_bounces: u32,
+    #[serde(default = "d_clamp")]
+    pub clamp: f32,
+    /// path: denoiser (à-trous guiado por normal/albedo/profundidade)
+    #[serde(default = "d_true")]
+    pub denoise: bool,
+    /// passes gravados ao lado de cada quadro (`<quadro>.<passe>.png`): depth, normal, albedo, object, material
+    #[serde(default)]
+    pub aov: Vec<String>,
 }
+fn d_engine() -> String { "raster".into() }
+fn d_samples() -> u32 { 64 }
+fn d_max_bounces() -> u32 { 8 }
+fn d_clamp() -> f32 { 10.0 }
 fn d_mb_samples() -> u32 { 6 }
 fn d_outline_px() -> f32 { 1.5 }
 fn d_sky_probes() -> u32 { 8 }
@@ -117,7 +137,7 @@ fn d_fog_steps() -> u32 { 48 }
 fn d_shadow_res() -> u32 { 1024 }
 impl Default for Post {
     fn default() -> Self {
-        Post { bloom: d_bloom(), bloom_threshold: d_bloom_th(), look: d_look(), bounce: d_bounce(), gi: 0.0, transparent: false, fog_steps: d_fog_steps(), shadow_res: d_shadow_res(), shadow_layers: d_shadow_layers(), fog_border_dark: false, sky_probes: d_sky_probes(), motion_blur: 0.0, mb_samples: d_mb_samples(), outline: 0.0, outline_px: d_outline_px(), gravity: 1.0, outline_color: [0.0; 3] }
+        Post { bloom: d_bloom(), bloom_threshold: d_bloom_th(), look: d_look(), bounce: d_bounce(), gi: 0.0, transparent: false, fog_steps: d_fog_steps(), shadow_res: d_shadow_res(), shadow_layers: d_shadow_layers(), fog_border_dark: false, sky_probes: d_sky_probes(), motion_blur: 0.0, mb_samples: d_mb_samples(), outline: 0.0, outline_px: d_outline_px(), gravity: 1.0, outline_color: [0.0; 3], engine: d_engine(), samples: d_samples(), max_bounces: d_max_bounces(), clamp: d_clamp(), denoise: true, aov: Vec::new() }
     }
 }
 

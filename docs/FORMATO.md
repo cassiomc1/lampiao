@@ -128,9 +128,14 @@ Each graph node has a `type` (see below), inputs (name → `"other_node.output"`
 accepts, parameters (`"stops"`, `"interp"`, `"wave"`, `"direction"`, `"profile"`, `"metric"`, `"feature"`, `"kind"`, `"op"`,
 `"mode"`, `"clamp"`).
 
-The graph works in both engines (`raster` and `path`). In raster, the graph's `alpha` output controls transparency
-**but does not enter shadow cutout** (only `alpha_test` cuts shadows). In path, `alpha` < 0.5 discards the point on any ray
-(shadow included).
+The graph works in both engines (`raster` and `path`). A graph that links `alpha` or `transm` makes the material
+transparent (blended), unless `alpha_test` is on. With `alpha_test`, `alpha` < 0.5 cuts the surface; without it, the
+path engine lets the ray pass with probability 1 − `alpha`. In raster, graph `alpha` **does not cut shadows** (the
+shadow pass only sees the albedo texture's alpha); in path it does, on every ray.
+
+With a graph, the material's textures (`albedo_tex`, `bump_tex`, `emit_tex`) are no longer applied automatically: read them
+with the `image` node. A graph that links `emit` with `emit_k` 0 (the default) gets strength 1; `emit_k` set in a frame
+still scales (or turns off) the emission. `height` bumps the normal by `bump_dist` meters per height unit.
 
 | type | inputs | outputs | parameters | what it does |
 |---|---|---|---|---|
@@ -140,37 +145,56 @@ The graph works in both engines (`raster` and `path`). In raster, the graph's `a
 | `rgb` | `color` (color, [0.8,0.8,0.8]) | `color` | — | constant color |
 | `noise` | `vector` (vector), `scale` (5), `detail` (2), `roughness` (0.5), `distortion` (0), `lacunarity` (2) | `fac` (number), `color` (color) | — | Perlin-like noise |
 | `white_noise` | `vector` (vector) | `value` (number), `color` (color) | — | white noise per grid cell |
-| `voronoi` | `vector` (vector), `scale` (5), `randomness` (1) | `distance` (number), `color` (color), `position` (vector) | `metric` (euclidean/manhattan/chebyshev), `feature` (distance_to_edge/...) | Voronoi cell |
-| `wave` | `vector` (vector), `scale` (5), `distortion` (0), `detail` (2), `detail_scale` (1), `detail_roughness` (0.5), `phase` (0) | `color` (color), `fac` (number) | `wave` (bands/rings), `direction` (x/y/xy/z), `profile` (sin/saw/tri) | wave pattern |
+| `voronoi` | `vector` (vector), `scale` (5), `randomness` (1) | `distance` (number), `color` (color), `position` (vector) | `metric` (euclidean/manhattan/chebyshev), `feature` (f1/f2/distance_to_edge, alias edge) | Voronoi cell |
+| `wave` | `vector` (vector), `scale` (5), `distortion` (0), `detail` (2), `detail_scale` (1), `detail_roughness` (0.5), `phase` (0) | `color` (color), `fac` (number) | `wave` (bands/rings), `direction` (x/y/z/diagonal; spherical = diagonal; default x for bands, spherical for rings), `profile` (sin/saw/tri) | wave pattern |
 | `checker` | `vector` (vector), `color1` ([0.8,0.8,0.8]), `color2` ([0.2,0.2,0.2]), `scale` (5) | `color` (color), `fac` (number) | — | checkerboard |
-| `gradient` | `vector` (vector) | `color` (color), `fac` (number) | `kind` (linear/radial/diagonal/quadratic/spherical) | gradient |
+| `gradient` | `vector` (vector) | `color` (color), `fac` (number) | `kind` (linear/quadratic/easing/diagonal/spherical/quadratic_sphere/radial) | gradient |
 | `brick` | `vector` (vector), `color1`, `color2`, `mortar`, `scale` (5), `mortar_size` (0.02), `mortar_smooth` (0.1), `bias` (0), `brick_width` (0.5), `row_height` (0.25), `offset` (0.5), `offset_frequency` (2), `squash` (1), `squash_frequency` (2) | `color` (color), `fac` (number) | — | brick wall |
-| `image` | `vector` (vector, default UV) | `color` (color), `alpha` (number) | `tex` (material texture name) | samples a material image |
-| `ramp` | `fac` (number, 0.5) | `color` (color), `alpha` (number) | `stops` (list [[pos,color],...]), `interp` (linear/constant/smooth) | color ramp |
-| `math` | `a` (0.5), `b` (0.5), `c` (0.5) | `value` (number) | `op` (add/subtract/multiply/…), `clamp` | numeric operation |
-| `vmath` | `a` `b` `c` (vector, 0), `scale` (1) | `vector` (vector), `value` (number) | `op` (add/subtract/multiply/…/cross/dot/…) | vector operation |
-| `mix` | `fac` (0.5), `a` (color, 0.5), `b` (color, 0.5) | `color` (color) | `mode` (mix/add/multiply/screen/…), `clamp` | mixes two colors |
+| `image` | `vector` (vector, default UV) | `color` (color), `alpha` (number) | `tex` (albedo/emit/bump; the material must have that `*_tex`) | samples a material texture (linear color; a linked `vector` samples without mip filtering) |
+| `ramp` | `fac` (number, 0.5) | `color` (color), `alpha` (number) | `stops` (list [[pos,color],...]), `interp` (linear/constant/ease) | color ramp (stop colors may be `[r,g,b]` or `[r,g,b,a]`) |
+| `math` | `a` (0.5), `b` (0.5), `c` (0.5) | `value` (number) | `op` (Blender Math names: add, subtract, multiply, divide, multiply_add, power, logarithm, sqrt, inverse_sqrt, absolute, exponent, minimum, maximum, less_than, greater_than, sign, compare, smooth_min, smooth_max, round, floor, ceil, truncate, fraction, modulo, floored_modulo, wrap, snap, pingpong, sine, cosine, tangent, arcsine, arccosine, arctangent, arctan2, sinh, cosh, tanh, radians, degrees; short aliases + - * / sub mul div pow log abs exp min max lt gt mod fract sin cos tan asin acos atan), `clamp` (true/false, 0..1) | numeric operation |
+| `vmath` | `a` `b` `c` (vector, 0), `scale` (1) | `vector` (vector), `value` (number) | `op` (add, subtract, multiply, divide, multiply_add, cross_product, project, reflect, dot_product, distance, length, scale, normalize, absolute, minimum, maximum, floor, ceil, fraction, modulo, wrap, snap, sine, cosine, tangent; aliases cross, dot, abs, min, max, fract, mod, sin, cos, tan) | vector operation (`value` holds dot/distance/length) |
+| `mix` | `fac` (0.5), `a` (color, 0.5), `b` (color, 0.5) | `color` (color) | `mode` (mix, add, multiply, screen, overlay, subtract, divide, difference, darken, lighten, dodge, burn, soft_light, linear_light, exclusion), `clamp` | mixes two colors (fac clamped to 0..1) |
 | `hsv` | `hue` (0.5), `saturation` (1), `value` (1), `fac` (1), `color` ([0.8,0.8,0.8]) | `color` (color) | — | HSV adjustment |
 | `invert` | `fac` (1), `color` ([0,0,0]) | `color` (color) | — | inverts color (fac controls how much) |
 | `bright_contrast` | `color` ([1,1,1]), `bright` (0), `contrast` (0) | `color` (color) | — | brightness/contrast |
 | `gamma` | `color` ([1,1,1]), `gamma` (1) | `color` (color) | — | gamma correction |
 | `rgb_to_bw` | `color` ([0.5,0.5,0.5]) | `value` (number) | — | luminance (gray) |
-| `separate` | `vector` (vector, 0) | `x`/`y`/`z`/`r`/`g`/`b` (numbers) | — | separates components |
-| `combine` | `x`/`y`/`z` (numbers, 0) | `vector` (vector), `color` (color) | — | combines components |
-| `mapping` | `vector` (vector), `location` (vector, 0), `rotation` (vector, 0), `scale` (vector, 1) | `vector` (vector) | `kind` (point/texture/vector) | transforms coordinates |
-| `map_range` | `value` (1), `from_min` (0), `from_max` (1), `to_min` (0), `to_max` (1), `steps` (4) | `result` (number) | `interp` (linear/step/smooth), `clamp` | remaps range |
-| `clamp` | `value` (1), `min` (0), `max` (1) | `result` (number) | `kind` (clamp/wrap/mod/snap/…) | clamps a number |
+| `separate` | `vector` (vector, 0) | `x`/`y`/`z` (= `r`/`g`/`b`) (numbers) | — | separates components |
+| `combine` | `x`/`y`/`z` (numbers, 0; aliases `r`/`g`/`b`) | `vector` (vector), `color` (color) | — | combines components |
+| `mapping` | `vector` (vector), `location` (vector, 0), `rotation` (vector, 0), `scale` (vector, 1) | `vector` (vector) | `kind` (point/texture/vector/normal) | transforms coordinates (Euler XYZ, radians) |
+| `map_range` | `value` (1), `from_min` (0), `from_max` (1), `to_min` (0), `to_max` (1), `steps` (4) | `result` (number) | `interp` (linear/stepped/smoothstep/smootherstep), `clamp` (default true) | remaps range |
+| `clamp` | `value` (1), `min` (0), `max` (1) | `result` (number) | `kind` (minmax/range) | clamps a number (`range` accepts min > max) |
 | `fresnel` | `ior` (1.45) | `fac` (number) | — | Fresnel reflection by view angle |
 | `layer_weight` | `blend` (0.5) | `fresnel` (number), `facing` (number) | — | layer weight / incidence angle |
 
-Vector-typed inputs accept color output (becomes a number via average) and vice versa. Links use `"node.output"`; omitting
-the output uses the node's first output.
+Types convert automatically: a number into a vector/color repeats it in all three components; a vector into a number is
+the average of its components; a color into a number is its luminance; vector and color convert freely. A literal input is
+a number or `[x, y, z]` (a 4th item is ignored). Links use `"node.output"`; omitting the output uses the node's first
+output. Unknown types, fields, outputs, enum values and cycles are load errors naming the material and node.
+
+Graph values are fixed at load: frames cannot change node inputs. Animate a graph through the `time` node (seconds).
+
+Example — rusty metal:
+
+```json
+"ferrugem": {
+  "nodes": {
+    "n": {"type": "noise", "scale": 6, "detail": 5},
+    "m": {"type": "map_range", "value": "n", "from_min": 0.45, "from_max": 0.6},
+    "c": {"type": "mix", "fac": "m", "a": [0.6, 0.6, 0.62], "b": [0.35, 0.12, 0.04]},
+    "r": {"type": "math", "op": "multiply_add", "a": "m", "b": 0.6, "c": 0.25},
+    "k": {"type": "math", "op": "subtract", "a": 1, "b": "m"}
+  },
+  "out": {"base": "c", "metal": "k", "rough": "r", "height": "n"},
+  "bump_dist": 0.004
+}
+```
 
 ### Time
 
-In `frames.jsonl`, field `t` is frame time in **seconds**. When absent, it equals `f / fps`. It is the only value that
-animates per frame — the `time` node reads `t` and everything else (`loc`, `rot`, `scale`, `mat.*`, `env.*`) stays fixed
-between frames unless explicitly redefined in each line.
+In `frames.jsonl`, field `t` is frame time in **seconds**; when absent it equals `f / fps`. It drives rain, GLB
+animation (unless the object sets `anim_t`) and the `time` node of material graphs.
 
 ### object
 
@@ -215,7 +239,7 @@ One line per frame. Everything that changes **persists** in following frames.
  "width": 1080, "height": 1920, "out": "/path/capa.jpg", "skip": false}
 ```
 
-- `t`: time in seconds (rain); default `f / fps`.
+- `t`: time in seconds (rain, GLB animation, `time` node); default `f / fps`.
 - `env.world`: sky strength; `dawn`: blend with `dawn_color`; `env_rot`: HDRI rotation (rad); `exposure`: stops.
 - `width`/`height`/`out`: only for this frame (covers). `out` ending in `.png` writes PNG with alpha (rest is JPEG).
 - `cam.fstop` enables depth of field (f/, focus at target); `cam.focus` = focus distance in m

@@ -114,11 +114,21 @@ no denoiser needed. `gi` costs a half-res pass and HDR sum, only when enabled.)
   absorption, displacement and light portals);
 - `instance`: copy takes prototype position on load (an animated skeleton pose does not come along);
 - no procedural modifier (bevel is ignored);
-- alpha-cut shadow is binary (alpha < 0.5): glass casts opaque shadow;
+- alpha-cut shadow is binary (alpha < 0.5): glass casts opaque shadow; in raster a node graph's `alpha` does not cut shadows;
 - calibrated against reference ray tracer: point, large sphere, area and sun match within ±2 8-bit levels; spot cone edge
   ~10 levels lighter;
 - light inside a thin shell (e.g., flame tip): reference light "leaks" through the shell. Here the shadow map ignores what's
   inside the light radius, and soft shadows (PCSS) apply to any ray.
+
+## MCP server
+
+`lampiao mcp` speaks MCP (JSON-RPC 2.0 over stdio) with tools `spec`, `probe`, `render` (same options as the CLI:
+`only`, `every`, `skip_existing`, `threads`) and `snapshot`. `render` returns the JSON events; failures come back as tool
+errors with the exit code. Relative paths resolve against the server's working directory, so prefer absolute paths.
+
+```bash
+claude mcp add lampiao -- /path/to/lampiao/target/release/lampiao mcp
+```
 
 ## Roadmap to Blender + Cycles
 
@@ -145,21 +155,9 @@ lampião write real frames there.
 Limits: animated modifiers other than armature/shape keys come out frozen; procedural textures become average color; 3D text that
 changes per frame is not tracked.
 
-## Limits
-
-- no raster, screen-space GI (`post.gi`): only sees what's in the frame
-- approximated subsurface
-- passes only depth, normal, albedo and ids (no fog, shadow or motion vector; area light shapes: rectangle/disc, volumetric
-  absorption, displacement and light portals)
-- `instance`: copy takes prototype position on load (an animated skeleton pose does not come along)
-- no procedural modifier (bevel ignored)
-- alpha-cut shadow is binary (alpha < 0.5): glass casts opaque shadow
-- calibrated against reference ray tracer
-- light inside a thin shell leaks in reference
-
 ## Tests
 
-`cargo test --release` — 40 tests: WGSL validation of all shaders, frame uniform field order,
+`cargo test --release` — 44 tests: WGSL validation of all shaders, material node compiler, MCP protocol, frame uniform field order,
 instances, ray visibility, PNG with alpha, BVH, path tracer shader, pass encoding and screen-space derivatives before any
 output in fragment shaders.
 

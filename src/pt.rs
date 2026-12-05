@@ -42,6 +42,10 @@ pub struct Att {
     pub on: [f32; 4],
     /// x: índice do objeto (passe `object`)
     pub x: [f32; 4],
+    /// coordenada "generated" de cada vértice (nós de material)
+    pub g0: [f32; 4],
+    pub g1: [f32; 4],
+    pub g2: [f32; 4],
 }
 
 #[repr(C)]
@@ -111,6 +115,9 @@ pub fn gather(verts: &[Vertex], idx: &[u32], tri_obj: &[u32], inst: &[Instance],
                         o2: [o[2].x, o[2].y, o[2].z, flame],
                         on: [on.x, on.y, on.z, gz],
                         x: [obj, 0.0, 0.0, 0.0],
+                        g0: [vs[0].gen[0], vs[0].gen[1], vs[0].gen[2], 0.0],
+                        g1: [vs[1].gen[0], vs[1].gen[1], vs[1].gen[2], 0.0],
+                        g2: [vs[2].gen[0], vs[2].gen[1], vs[2].gen[2], 0.0],
                     },
                 });
             }
@@ -348,17 +355,24 @@ pub struct PtFrame<'a> {
     pub cam_bg: [f32; 4],
     pub transparent: bool,
     pub denoise: bool,
+    /// tempo do quadro (s), para o nó `time`
+    pub time: f32,
     pub lights: &'a [LightU],
     pub mats: &'a [MatU],
     pub env_view: &'a wgpu::TextureView,
 }
 
+/// Shader do path tracer: pt.wgsl + biblioteca de nós + grafos dos materiais (gerados).
+pub fn pt_src(graphs: &str) -> String {
+    format!("{}\n{}\n{graphs}", include_str!("shaders/pt.wgsl"), crate::nodes::LIB)
+}
+
 impl Pt {
-    pub fn new(gpu: &Gpu, imgs: &[[Option<std::rc::Rc<Img>>; 3]]) -> anyhow::Result<Pt> {
+    pub fn new(gpu: &Gpu, imgs: &[[Option<std::rc::Rc<Img>>; 3]], graphs: &str) -> anyhow::Result<Pt> {
         let dev = &gpu.dev;
         let have = dev.limits().max_storage_buffers_per_shader_stage;
         anyhow::ensure!(have >= 11, "path tracer/passes precisam de 11 buffers de armazenamento por estágio; esta GPU dá {have}");
-        let sm = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pt"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/pt.wgsl").into()) });
+        let sm = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pt"), source: wgpu::ShaderSource::Wgsl(pt_src(graphs).into()) });
         let cs = wgpu::ShaderStages::COMPUTE;
         let st = |b: u32, ro: bool| wgpu::BindGroupLayoutEntry {
             binding: b,
@@ -563,7 +577,7 @@ impl Pt {
             dawn: [f.dawn[0], f.dawn[1], f.dawn[2], 0.0],
             cam_bg: f.cam_bg,
             prm: [f.max_bounces as f32, if f.transparent { 1.0 } else { 0.0 }, f.seed as f32, f.clamp],
-            prm2: [self.n_nodes as f32, self.n_tris as f32, 0.0, 0.0],
+            prm2: [self.n_nodes as f32, self.n_tris as f32, f.time, 0.0],
         };
         q.write_buffer(&self.u_buf, 0, bytemuck::bytes_of(&u));
         let passes = spp.div_ceil(SPP_PER_PASS);
@@ -811,7 +825,7 @@ mod tests {
 
     #[test]
     fn shader_do_path_tracer_valida() {
-        let m = naga::front::wgsl::parse_str(include_str!("shaders/pt.wgsl")).expect("WGSL");
+        let m = naga::front::wgsl::parse_str(&pt_src(&crate::nodes::empty())).expect("WGSL");
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&m).expect("válido");
     }
 }

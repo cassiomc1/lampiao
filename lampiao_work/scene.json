@@ -1,0 +1,478 @@
+{
+ "width": 1024,
+ "height": 1280,
+ "ss": 2,
+ "fps": 20,
+ "quality": 94,
+ "world": {
+  "color": [
+   0.055,
+   0.062,
+   0.078
+  ],
+  "dawn_color": [
+   0.5,
+   0.55,
+   0.65
+  ],
+  "cam_color": [
+   0.1,
+   0.12,
+   0.16
+  ]
+ },
+ "post": {
+  "bloom": 0.035,
+  "look": "agx_punchy",
+  "bounce": 0.05,
+  "shadow_res": 1024,
+  "shadow_layers": 12,
+  "sky_probes": 0,
+  "motion_blur": 0,
+  "outline": 0
+ },
+ "materials": {
+  "m_chao": {
+   "base": [
+    0.16,
+    0.165,
+    0.18
+   ],
+   "rough": 0.55
+  },
+  "m_parede": {
+   "base": [
+    0.2,
+    0.225,
+    0.28
+   ],
+   "rough": 0.9
+  },
+  "m_nome": {
+   "base": [
+    0.92,
+    0.92,
+    0.95
+   ],
+   "rough": 0.5,
+   "emit": [
+    1,
+    1,
+    1
+   ],
+   "emit_k": 0.9
+  }
+ },
+ "objects": [
+  {
+   "name": "chao",
+   "kind": "mesh",
+   "loc": [
+    0,
+    0,
+    0
+   ],
+   "mesh": {
+    "prim": "plane",
+    "size": [
+     40,
+     40
+    ]
+   },
+   "mat": "m_chao"
+  },
+  {
+   "name": "parede",
+   "kind": "mesh",
+   "loc": [
+    0,
+    2.9,
+    2.4
+   ],
+   "rot": [
+    1.5707963267948966,
+    0,
+    0
+   ],
+   "mesh": {
+    "prim": "plane",
+    "size": [
+     26,
+     7
+    ]
+   },
+   "mat": "m_parede"
+  },
+  {
+   "name": "key",
+   "kind": "light",
+   "type": "POINT",
+   "loc": [
+    -2.4,
+    -2.6,
+    3.0
+   ],
+   "energy": 950,
+   "color": [
+    1.0,
+    0.95,
+    0.88
+   ],
+   "size": 1.5
+  },
+  {
+   "name": "fill",
+   "kind": "light",
+   "type": "POINT",
+   "loc": [
+    3.0,
+    -2.8,
+    1.9
+   ],
+   "energy": 280,
+   "color": [
+    0.82,
+    0.88,
+    1.0
+   ],
+   "size": 2.0
+  },
+  {
+   "name": "rim",
+   "kind": "light",
+   "type": "POINT",
+   "loc": [
+    0.4,
+    2.3,
+    2.7
+   ],
+   "energy": 520,
+   "color": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "size": 1.0
+  },
+  {
+   "name": "piv_garoto",
+   "kind": "empty",
+   "loc": [
+    -5.425,
+    0,
+    0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  },
+  {
+   "name": "garoto",
+   "kind": "glb",
+   "parent": 5,
+   "path": "chars/garoto.glb"
+  },
+  {
+   "name": "txt_garoto",
+   "kind": "text",
+   "parent": 5,
+   "loc": [
+    0,
+    2.78,
+    1.75
+   ],
+   "rot": [
+    1.5707963267948966,
+    0,
+    0
+   ],
+   "body": "GAROTO",
+   "size": 0.2,
+   "font": "/Users/cassiomarquescampos/Documents/Projetos/skills-social/ricksclips-style/tools/fonts/LilitaOne.ttf",
+   "align_x": "CENTER",
+   "mat": "m_nome"
+  },
+  {
+   "name": "piv_garota",
+   "kind": "empty",
+   "loc": [
+    -3.875,
+    0,
+    0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  },
+  {
+   "name": "garota",
+   "kind": "glb",
+   "parent": 8,
+   "path": "chars/garota.glb"
+  },
+  {
+   "name": "txt_garota",
+   "kind": "text",
+   "parent": 8,
+   "loc": [
+    0,
+    2.78,
+    1.75
+   ],
+   "rot": [
+    1.5707963267948966,
+    0,
+    0
+   ],
+   "body": "GAROTA",
+   "size": 0.2,
+   "font": "/Users/cassiomarquescampos/Documents/Projetos/skills-social/ricksclips-style/tools/fonts/LilitaOne.ttf",
+   "align_x": "CENTER",
+   "mat": "m_nome"
+  },
+  {
+   "name": "piv_pai",
+   "kind": "empty",
+   "loc": [
+    -2.325,
+    0,
+    0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  },
+  {
+   "name": "pai",
+   "kind": "glb",
+   "parent": 11,
+   "path": "chars/pai.glb"
+  },
+  {
+   "name": "txt_pai",
+   "kind": "text",
+   "parent": 11,
+   "loc": [
+    0,
+    2.78,
+    1.75
+   ],
+   "rot": [
+    1.5707963267948966,
+    0,
+    0
+   ],
+   "body": "PAI",
+   "size": 0.2,
+   "font": "/Users/cassiomarquescampos/Documents/Projetos/skills-social/ricksclips-style/tools/fonts/LilitaOne.ttf",
+   "align_x": "CENTER",
+   "mat": "m_nome"
+  },
+  {
+   "name": "piv_mae",
+   "kind": "empty",
+   "loc": [
+    -0.775,
+    0,
+    0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  },
+  {
+   "name": "mae",
+   "kind": "glb",
+   "parent": 14,
+   "path": "chars/mae.glb"
+  },
+  {
+   "name": "txt_mae",
+   "kind": "text",
+   "parent": 14,
+   "loc": [
+    0,
+    2.78,
+    1.75
+   ],
+   "rot": [
+    1.5707963267948966,
+    0,
+    0
+   ],
+   "body": "M\u00c3\u0083E",
+   "size": 0.2,
+   "font": "/Users/cassiomarquescampos/Documents/Projetos/skills-social/ricksclips-style/tools/fonts/LilitaOne.ttf",
+   "align_x": "CENTER",
+   "mat": "m_nome"
+  },
+  {
+   "name": "piv_avo",
+   "kind": "empty",
+   "loc": [
+    0.775,
+    0,
+    0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  },
+  {
+   "name": "avo",
+   "kind": "glb",
+   "parent": 17,
+   "path": "chars/avo.glb"
+  },
+  {
+   "name": "txt_avo",
+   "kind": "text",
+   "parent": 17,
+   "loc": [
+    0,
+    2.78,
+    1.75
+   ],
+   "rot": [
+    1.5707963267948966,
+    0,
+    0
+   ],
+   "body": "AV\u00d4",
+   "size": 0.2,
+   "font": "/Users/cassiomarquescampos/Documents/Projetos/skills-social/ricksclips-style/tools/fonts/LilitaOne.ttf",
+   "align_x": "CENTER",
+   "mat": "m_nome"
+  },
+  {
+   "name": "piv_ava",
+   "kind": "empty",
+   "loc": [
+    2.325,
+    0,
+    0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  },
+  {
+   "name": "ava",
+   "kind": "glb",
+   "parent": 20,
+   "path": "chars/ava.glb"
+  },
+  {
+   "name": "txt_ava",
+   "kind": "text",
+   "parent": 20,
+   "loc": [
+    0,
+    2.78,
+    1.75
+   ],
+   "rot": [
+    1.5707963267948966,
+    0,
+    0
+   ],
+   "body": "AV\u00d3",
+   "size": 0.2,
+   "font": "/Users/cassiomarquescampos/Documents/Projetos/skills-social/ricksclips-style/tools/fonts/LilitaOne.ttf",
+   "align_x": "CENTER",
+   "mat": "m_nome"
+  },
+  {
+   "name": "piv_tio",
+   "kind": "empty",
+   "loc": [
+    3.875,
+    0,
+    0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  },
+  {
+   "name": "tio",
+   "kind": "glb",
+   "parent": 23,
+   "path": "chars/tio.glb"
+  },
+  {
+   "name": "txt_tio",
+   "kind": "text",
+   "parent": 23,
+   "loc": [
+    0,
+    2.78,
+    1.75
+   ],
+   "rot": [
+    1.5707963267948966,
+    0,
+    0
+   ],
+   "body": "TIO",
+   "size": 0.2,
+   "font": "/Users/cassiomarquescampos/Documents/Projetos/skills-social/ricksclips-style/tools/fonts/LilitaOne.ttf",
+   "align_x": "CENTER",
+   "mat": "m_nome"
+  },
+  {
+   "name": "piv_carteiro",
+   "kind": "empty",
+   "loc": [
+    5.425,
+    0,
+    0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  },
+  {
+   "name": "carteiro",
+   "kind": "glb",
+   "parent": 26,
+   "path": "chars/carteiro.glb"
+  },
+  {
+   "name": "txt_carteiro",
+   "kind": "text",
+   "parent": 26,
+   "loc": [
+    0,
+    2.78,
+    1.75
+   ],
+   "rot": [
+    1.5707963267948966,
+    0,
+    0
+   ],
+   "body": "CARTEIRO",
+   "size": 0.2,
+   "font": "/Users/cassiomarquescampos/Documents/Projetos/skills-social/ricksclips-style/tools/fonts/LilitaOne.ttf",
+   "align_x": "CENTER",
+   "mat": "m_nome"
+  }
+ ]
+}

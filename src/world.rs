@@ -255,15 +255,25 @@ impl World {
         let path = sc.post.engine == "path";
         if path {
             // o que o motor path ainda não faz (relevo e normal map já fazem): avisa em vez de ignorar calado
+            // rótulos vêm da matriz de paridade (src/parity.rs), a mesma que gera a tabela do FORMATO.md
             let mut ign: Vec<&str> = Vec::new();
-            if sc.objects.iter().any(|o| matches!(o.kind, Kind::Fog { .. })) { ign.push("fog"); }
-            if sc.post.motion_blur > 0.0 { ign.push("post.motion_blur"); }
-            if sc.post.outline > 0.0 { ign.push("post.outline"); }
-            if sc.post.gi > 0.0 { ign.push("post.gi (o path já faz a luz rebatida)"); }
-            if sc.materials.values().any(|m| m.toon > 0) { ign.push("material.toon"); }
-            if sc.objects.iter().any(|o| !o.vis.diffuse || !o.vis.glossy) { ign.push("vis.diffuse/glossy"); }
+            if sc.objects.iter().any(|o| matches!(o.kind, Kind::Fog { .. })) { ign.push(crate::parity::label("fog")); }
+            if sc.post.motion_blur > 0.0 { ign.push(crate::parity::label("motion_blur")); }
+            if sc.post.outline > 0.0 { ign.push(crate::parity::label("outline")); }
+            if sc.post.gi > 0.0 { ign.push(crate::parity::label("gi")); }
+            if sc.materials.values().any(|m| m.toon > 0) { ign.push(crate::parity::label("toon")); }
+            if sc.objects.iter().any(|o| !o.vis.diffuse || !o.vis.glossy) { ign.push(crate::parity::label("vis_diffuse_glossy")); }
             if !ign.is_empty() {
                 eprintln!("{}", serde_json::json!({"ev": "warn", "msg": "ignorado no engine path", "what": ign}));
+            }
+        } else {
+            let ign: Vec<&str> = if sc.materials.values().any(|m| m.alpha_test && m.out.as_ref().is_some_and(|o| o.contains_key("alpha"))) {
+                vec![crate::parity::label("graph_alpha_shadow")]
+            } else {
+                vec![]
+            };
+            if !ign.is_empty() {
+                eprintln!("{}", serde_json::json!({"ev": "warn", "msg": "ignorado no engine raster", "what": ign}));
             }
         }
         anyhow::ensure!(path || sc.post.engine == "raster", "post.engine: \"{}\" (use \"raster\" ou \"path\")", sc.post.engine);

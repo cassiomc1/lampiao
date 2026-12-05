@@ -42,6 +42,9 @@ pub struct Scene {
     pub objects: Vec<Object>,
     #[serde(default)]
     pub post: Post,
+    /// curvas de animação (F-Curves): alvo + chaves no tempo, avaliadas antes do render (src/curves.rs)
+    #[serde(default)]
+    pub anim: Vec<crate::curves::CurveSpec>,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]

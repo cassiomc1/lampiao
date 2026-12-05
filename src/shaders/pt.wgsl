@@ -9,7 +9,7 @@ struct U {
     dawn: vec4f,    // cor do amanhecer
     cam_bg: vec4f,  // fundo só-câmera (rgb), w liga
     prm: vec4f,     // máx. rebatimentos, film transparente, semente (quadro), limite de brilho indireto (0 = sem)
-    prm2: vec4f,    // nº de nós da BVH, nº de triângulos, -, -
+    prm2: vec4f,    // nº de nós da BVH, nº de triângulos, tempo (s), -
 };
 struct Pass { base: u32, count: u32, _a: u32, _b: u32 };
 struct Node { lo: vec3f, a: u32, hi: vec3f, b: u32 };   // b > 0: folha (a = 1º triângulo, b = qtde); senão a = filho esquerdo
@@ -19,11 +19,12 @@ struct Att {
     o0: vec4f, o1: vec4f, o2: vec4f,   // posição no objeto + (bandeiras, emissão do objeto, -)
     on: vec4f,                         // normal geométrica no objeto
     x: vec4f,                          // índice do objeto (AOV), -, -, -
+    g0: vec4f, g1: vec4f, g2: vec4f,   // coordenada "generated" de cada vértice (nós de material)
 };
 struct Lay { l: vec4i, s: vec4i };   // l: camada da cor, extra (emissão ou metal/rug.), relevo; s: sRGB de cada uma
 struct Light { pos: vec4f, dir: vec4f, col: vec4f, spot: vec4f };
 struct Mat {
-    base: vec4f, emit: vec4f, p0: vec4f, p1: vec4f, tint: vec4f, plaster: vec4f, f: vec4f, flame: vec4f, g: vec4f,
+    base: vec4f, emit: vec4f, p0: vec4f, p1: vec4f, tint: vec4f, plaster: vec4f, f: vec4f, flame: vec4f, g: vec4f, x: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -242,7 +243,46 @@ fn box_uv(op: vec3f, on: vec3f, layer: i32) -> vec4f {
     return tex(layer, vec2f(s.x * op.y, -op.z)) * w.x + tex(layer, vec2f(s.y * op.x, -op.z)) * w.y + tex(layer, vec2f(s.z * op.y, -op.x)) * w.z;
 }
 
-fn surface(h: Hit, ro: vec3f, rd: vec3f) -> Surf {
+// textura do material para o nó `image` (0 cor, 1 emissão/extra, 2 relevo), já linear
+fn n_img(slot: u32, uv: vec2f, lk: u32, c: NCtx) -> vec4f {
+    let ly = layers[c.mi];
+    var l = ly.l.x; var sr = ly.s.x;
+    if (slot == 1u) { l = ly.l.y; sr = ly.s.y; }
+    if (slot == 2u) { l = ly.l.z; sr = ly.s.z; }
+    if (l < 0) { return vec4f(1.0); }
+    return tex_c(l, uv, sr);
+}
+// contexto dos nós no ponto baricêntrico (b1, b2) do triângulo
+fn nctx(a: Att, b1: f32, b2: f32, p: vec3f, n: vec3f, v: vec3f, mi: u32) -> NCtx {
+    let b0 = 1.0 - b1 - b2;
+    var c: NCtx;
+    c.gen = a.g0.xyz * b0 + a.g1.xyz * b1 + a.g2.xyz * b2;
+    c.obj = a.o0.xyz * b0 + a.o1.xyz * b1 + a.o2.xyz * b2;
+    c.uv = vec2f(a.n0.w, a.v.x) * b0 + vec2f(a.n1.w, a.v.y) * b1 + vec2f(a.n2.w, a.v.z) * b2;
+    c.wpos = p; c.n = n; c.v = v; c.t = u.prm2.z; c.mi = mi;
+    c.duvx = vec2f(0.0); c.duvy = vec2f(0.0);
+    return c;
+}
+// relevo da saída `height` do grafo: diferenças finitas de 0,5 mm ao longo das arestas, como bump_normal
+fn graph_bump(n: vec3f, h: Hit, a: Att, c0: NCtx, gid: u32, hk: f32, e1: vec3f, e2: vec3f) -> vec3f {
+    let s1 = clamp(0.0005 / max(length(e1), 1e-6), 1e-5, 0.25);
+    let s2 = clamp(0.0005 / max(length(e2), 1e-6), 1e-5, 0.25);
+    let h0 = node_height(gid, c0);
+    let g1 = (node_height(gid, nctx(a, h.b1 + s1, h.b2, c0.wpos + e1 * s1, c0.n, c0.v, c0.mi)) - h0) / s1 * hk;
+    let g2 = (node_height(gid, nctx(a, h.b1, h.b2 + s2, c0.wpos + e2 * s2, c0.n, c0.v, c0.mi)) - h0) / s2 * hk;
+    let a11 = dot(e1, e1); let a12 = dot(e1, e2); let a22 = dot(e2, e2);
+    let det = a11 * a22 - a12 * a12;
+    if (abs(det) < 1e-20) { return n; }
+    let ca = (g1 * a22 - g2 * a12) / det;
+    let cb = (g2 * a11 - g1 * a12) / det;
+    var gr = ca * e1 + cb * e2;
+    gr -= n * dot(gr, n);
+    let nn = normalize(n - gr);
+    return select(n, nn, all(nn == nn));
+}
+
+// shade = false: só o que os raios de sombra usam (corte, transmissão, cor), sem relevo
+fn surface(h: Hit, ro: vec3f, rd: vec3f, shade: bool) -> Surf {
     let k = h.tri;
     let a = tatt[k];
     let b0 = 1.0 - h.b1 - h.b2;
@@ -282,6 +322,16 @@ fn surface(h: Hit, ro: vec3f, rd: vec3f) -> Surf {
     } else if (m.tint.w > 0.5) {
         s.albedo = m.tint.rgb;
     }
+    // nós de material (grafo do JSON): sobrepõem as saídas que o grafo liga
+    let gid = u32(m.x.x + 0.5);
+    var gf = 0u; var gemit = vec3f(0.0);
+    var cx: NCtx;
+    if (gid > 0u) {
+        cx = nctx(a, h.b1, h.b2, s.p, n, -rd, mi);
+        let go = node_graph(gid, cx, NOut(s.albedo, s.alpha, s.rough, s.metal, vec3f(0.0), 0.0, s.transm, 0u));
+        s.albedo = go.base; s.alpha = go.alpha; s.rough = go.rough; s.metal = go.metal; s.transm = go.transm;
+        gf = go.flags; gemit = go.emit;
+    }
     s.cut = false;
     if (m.g.x > 0.5) {
         s.cut = s.alpha < 0.5;
@@ -310,13 +360,15 @@ fn surface(h: Hit, ro: vec3f, rd: vec3f) -> Surf {
     if (m.f.z > 0.5 && ly.l.y >= 0) {
         s.emission = tex_c(ly.l.y, uv, ly.s.y).rgb * ek;
     }
+    if ((gf & NF_EMIT) != 0u) { s.emission = gemit * ek; }
     if (m.flame.y > 0.0 && a.o2.w > 0.0) {   // chama pintada (força no objeto)
         let lum = dot(texc, vec3f(0.2126, 0.7152, 0.0722));
         let zg = a.on.w;
         let mk = clamp((lum - m.flame.x) / (m.flame.y - m.flame.x), 0.0, 1.0) * clamp((zg - m.flame.z) / (m.flame.w - m.flame.z), 0.0, 1.0);
         s.emission += texc * mk * a.o2.w;
     }
-    // relevo: normal map do GLB, textura de altura (UV ou caixa) ou reboco procedural
+    // relevo: normal map do GLB, textura de altura (UV ou caixa), reboco procedural ou saída height do grafo
+    if (!shade) { s.n = n; return s; }
     let e1 = p1 - p0; let e2 = p2 - p0;
     if (m.f.x > 0.5 && ly.l.z >= 0 && m.f.y > 0.5) {
         let duv1 = (vec2f(a.n1.w, a.v.y) - vec2f(a.n0.w, a.v.x)) * sc;
@@ -337,6 +389,9 @@ fn surface(h: Hit, ro: vec3f, rd: vec3f) -> Surf {
         n = bump_normal(n, h, a, m, ly, select(0u, 1u, m.p1.z > 0.5), m.p1.x * 0.0005 / max(sc, 0.1), e1, e2);
     } else if (m.p1.w > 0.5) {
         n = bump_normal(n, h, a, m, ly, 2u, 0.0006, e1, e2);
+    }
+    if ((gf & NF_HEIGHT) != 0u) {
+        n = graph_bump(n, h, a, cx, gid, m.x.y, e1, e2);
     }
     // a normal inclinada não pode passar para o outro lado da face
     let ddn = dot(n, ng);
@@ -470,7 +525,7 @@ fn shadow_tr(p: vec3f, d: vec3f, dist: f32) -> vec3f {
     for (var k = 0; k < 8; k++) {
         let h = trace(ro, d, 1e-4, left, F_SHADOW, true);
         if (h.tri == 0xffffffffu) { return tr; }
-        let s = surface(h, ro, d);
+        let s = surface(h, ro, d, false);
         if (s.cut) {
         } else if (s.transm > 0.0) {
             tr *= mix(vec3f(1.0), s.albedo * 0.9, s.transm * (1.0 - s.metal)) * s.transm * (1.0 - s.metal);
@@ -589,7 +644,7 @@ fn path(px: vec2f) -> vec4f {
             }
             break;
         }
-        let s = surface(hh, ro, rd);
+        let s = surface(hh, ro, rd, true);
         if (s.cut) {   // recorte/transparência: segue reto sem contar rebatimento
             ro = s.p + rd * 1e-4;
             skips++;
@@ -738,7 +793,7 @@ fn aov_main(@builtin(global_invocation_id) gid: vec3u) {
     for (var k = 0; k < 32; k++) {
         let hh = trace(ro, rd, 1e-5, BIG, F_CAM, false);
         if (hh.tri == 0xffffffffu) { break; }
-        let s = surface(hh, ro, rd);
+        let s = surface(hh, ro, rd, true);
         dist += hh.t;
         if (s.cut) { ro = s.p + rd * 1e-4; dist += 1e-4; continue; }
         o0 = vec4f(dist * -dc.z, s.obj + 1.0, f32(s.mat) + 1.0, 1.0);

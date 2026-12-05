@@ -1,0 +1,21 @@
+{
+  "materials": [
+    "glass",
+    "ground",
+    "metal_gold",
+    "neon",
+    "polished_wood",
+    "rough_stone",
+    "(padrão)"
+  ],
+  "objects": [
+    "ground",
+    "cube1",
+    "cube2",
+    "sphere1",
+    "sphere2",
+    "light1",
+    "light2",
+    "neon"
+  ]
+}

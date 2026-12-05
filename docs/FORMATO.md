@@ -1,152 +1,209 @@
-# Formato de entrada do lampião
+# Lampião input format
 
-Dois arquivos: `scene.json` (a cena inteira, estado inicial) e `frames.jsonl` (um quadro por linha, só o que muda).
-Unidades e eixos: metros, **Z para cima**, ângulos em **radianos** (Euler XYZ), lente em mm com sensor de 36 mm no
-lado maior da imagem.
+Two files: `scene.json` (the whole scene, initial state) and `frames.jsonl` (one line per frame, only what changes).
+
+Units and axes: meters, **Z up**, angles in **radians** (Euler XYZ), lens in mm with a 36 mm sensor on the longer side of the image.
 
 ```
-lampiao render scene.json frames.jsonl --out <pasta> [--only A-B] [--every N] [--skip-existing] [--threads N]
-lampiao probe          # GPU encontrada
-lampiao spec           # este texto
+lampiao render scene.json frames.jsonl --out <folder> [--only A-B] [--every N] [--skip-existing] [--threads N]
+lampiao probe          # show GPU found
+lampiao spec           # this text
 ```
 
-O programa escreve `<pasta>/fNNNN.jpg` (ou o `out` do quadro) e eventos JSON no stderr, um por linha:
-`{"ev":"load",...}`, `{"ev":"frame","f":..,"ms_per_frame":..}` (a cada 25), `{"ev":"done",...}`, `{"ev":"error","msg":..}`.
-Se o caminho terminar em `.png`, a saída é PNG com alfa (para o `post.transparent`); senão é JPEG.
-Código de saída 0 = ok.
+The program writes `<folder>/fNNNN.jpg` (or the frame's `out`) and JSON events on stderr, one per line:
+`{"ev":"load",...}`, `{"ev":"frame","f":..,"ms_per_frame":..}` (every 25 frames), `{"ev":"done",...}`, `{"ev":"error","msg":..}`.
+If the path ends in `.png`, output is PNG with alpha (for `post.transparent`); otherwise JPEG.
+Exit code 0 = ok.
 
 ## scene.json
 
 ```json
 {
   "width": 1280, "height": 720, "ss": 2, "fps": 20, "quality": 93,
-  "world": {"hdr": "/caminho/ceu.hdr", "color": [0.02,0.03,0.05], "dawn_color": [0.55,0.62,0.72], "cam_color": [0.01,0.02,0.05]},
+  "world": {"hdr": "/path/sky.hdr", "color": [0.02,0.03,0.05], "dawn_color": [0.55,0.62,0.72], "cam_color": [0.01,0.02,0.05]},
   "post": {"bloom": 0.06, "bloom_threshold": 1.0, "look": "agx_punchy", "bounce": 0.02, "gi": 0.0,
            "transparent": false,
            "fog_steps": 48, "shadow_res": 1024, "shadow_layers": 32, "sky_probes": 8,
            "motion_blur": 0, "mb_samples": 6, "outline": 0, "outline_px": 1.5, "outline_color": [0,0,0],
            "gravity": 1.0, "fog_border_dark": false},
-  "materials": { "<nome>": { ...material... } },
-  "objects": [ { ...objeto... } ]
+  "materials": { "<name>": { ...material... } },
+  "objects": [ { ...object... } ]
 }
 ```
 
-- `engine`: `"raster"` (padrão, rápido, o de sempre) ou `"path"` (path tracing, como o Cycles; veja abaixo).
-- `ss`: superamostragem (1 ou 2). 2 = renderiza no dobro e reduz (antisserrilhado). Ignorado no `path`.
-- `look`: `agx_punchy` (padrão), `agx`, `agx_medium_high_contrast`, `agx_high_contrast`, `agx_medium_low_contrast`,
-  `agx_low_contrast` ou `standard` — LUT 3D AgX gerada do OCIO aberto (`tools/gerar_lut_agx.py`).
-- `world.cam_color`: fundo visto só pela câmera; o HDRI/`color` segue iluminando.
-- `bounce`: luz ambiente aproximada (constante, somada ao que o `gi` traz).
-- `gi`: luz indireta **por tela** (SSGI, um rebatimento): a cor já iluminada do que está
-  em volta vira luz no objeto, com a cor da parede/chão vazando (0 = desliga; 0,3–0,6 é natural). Custa um passe a
-  meia resolução e uma soma no HDR; não vê o que está fora do quadro.
-- `transparent`: film transparente: o fundo (céu e `cam_color`) sai com alfa 0. Só
-  aparece em saída `.png` (JPEG não tem alfa).
-- `shadow_layers`: orçamento de mapas de sombra por quadro (luz pontual 6, spot/área/sol 1). Menos é mais rápido.
-- `sky_probes`: oclusão do céu (mapas de sombra vindos de N direções do céu): interiores deixam de receber o céu. 0 desliga.
-- `motion_blur`: fração do quadro com obturador aberto (0 = desliga; 0.5 = metade do quadro). Renderiza `mb_samples`
-  sub-quadros interpolando posição/rotação/câmera entre o quadro anterior e o atual; cortes (troca de visibilidade
-  ou salto de câmera) saem sem borrão. Custo ≈ `mb_samples`×.
-- `outline`: contorno de tinta nas silhuetas (limiar relativo de profundidade, ~0.05–0.1; 0 desliga).
-- `gravity`: gravidade da física em múltiplos de 9,81 (0.5 metade, 0.38 Marte, 0.165 Lua).
-- `fog_border_dark`: superfícies exatamente na face de uma caixa de névoa não recebem luz direta (artefato de borda de
-  névoa; liga por padrão para bater com os vídeos já feitos).
+- `engine`: `"raster"` (default, fast, the usual one) or `"path"` (path tracing, like Cycles; see below).
+- `ss`: supersampling (1 or 2). 2 = render at double resolution and downscale (anti-aliasing). Ignored in `path`.
+- `look`: `agx_punchy` (default), `agx`, `agx_medium_high_contrast`, `agx_high_contrast`, `agx_medium_low_contrast`,
+  `agx_low_contrast` or `standard` — 3D AgX LUT generated from open OCIO (`tools/gerar_lut_agx.py`).
+- `world.cam_color`: background seen only by the camera; HDRI/`color` still light the scene.
+- `bounce`: approximate ambient light (constant, added to what `gi` brings).
+- `gi`: screen-space indirect light (SSGI, one bounce): the already-lit color of what is
+  around becomes light on the object, with wall/floor color leaking (0 = off; 0.3–0.6 is natural). Costs a half-res pass
+  and an HDR sum; cannot see outside the frame.
+- `transparent`: film transparent: background (sky and `cam_color`) comes out with alpha 0. Only
+  appears on `.png` output (JPEG has no alpha).
+- `shadow_layers`: shadow map budget per frame (point light 6, spot/area/sun 1). Less is faster.
+- `sky_probes`: sky occlusion (shadow maps from N sky directions): interiors stop receiving sky light. 0 disables.
+- `motion_blur`: fraction of frame with shutter open (0 = off; 0.5 = half frame). Renders `mb_samples`
+  sub-frames interpolating position/rotation/camera between previous and current frame; cuts (visibility swap or camera
+  jump) come out without blur. Cost ≈ `mb_samples`×.
+- `outline`: ink outline on silhouettes (relative depth threshold, ~0.05–0.1; 0 disables).
+- `gravity`: gravity in multiples of 9.81 (0.5 half, 0.38 Mars, 0.165 Moon).
+- `fog_border_dark`: surfaces exactly on a fog box face receive no direct light (fog border artifact; on by default to
+  match already-made videos).
 
 ### motor `path` (path tracing)
 
-`"post": {"engine": "path", "samples": 64, "max_bounces": 8, "clamp": 10, "denoise": true}`
+```json
+"post": {"engine": "path", "samples": 64, "max_bounces": 8, "clamp": 10, "denoise": true}
+```
 
-Traça caminhos de luz de verdade (BVH na CPU, travessia em compute shader; Metal e Vulkan, sem ray query):
-iluminação global com quantos rebatimentos quiser (interiores, tetos e cantos acesos pela luz rebatida,
-sangramento de cor), luz e reflexo do que está fora do quadro, vidro com refração (IOR 1,45, áspero = embaçado),
-metal/espelho, sombras macias pelo tamanho da luz (ponto/spot = esfera, área = quadrado, sol = disco angular),
-sombra colorida e atenuada através do vidro, recorte por alfa, profundidade de campo de lente fina e emissão que
-ilumina a cena, relevo por textura de altura (UV ou caixa), reboco procedural e normal map do GLB. Mesma calibração de luzes, céu, materiais e pós (AgX, bloom, exposição) do raster (medido: só a luz
-direta, ponto/spot/sol/área batem com o raster a ±1 nível de 8 bits na média).
+Traces real light paths (BVH on CPU, traversal in compute shader; Metal and Vulkan, no ray query):
+global illumination with as many bounces as you want (interiors, ceilings and corners lit by bounced light,
+color bleeding), light and reflections from outside the frame, glass with refraction (IOR 1.45, rough = blurry),
+metal/mirror, soft shadows from light size (point/spot = sphere, area = square, sun = angular disk), colored and
+attenuated shadow through glass, alpha cutout, thin-lens DoF, and emission that lights the scene, height relief
+from height texture (UV or box), procedural plaster, and GLB normal maps. Same light/sky/material/post calibration
+(AgX, bloom, exposure) as raster (measured: direct light only, point/sphere/area/sun match raster within ±1 8-bit level on average).
 
-- `samples`: amostras por pixel (32–128 com o denoiser ligado); `max_bounces`: rebatimentos da luz indireta
-  (0 = só luz direta; padrão 8);
-  `clamp`: limite de brilho do indireto (anti-vagalume, como o "Clamp Indirect" do Cycles; 0 desliga).
-- `denoise`: filtro à-trous guiado por normal, albedo e profundidade da 1ª superfície (padrão ligado). Borra um
-  pouco reflexos nítidos e o que se vê através do vidro; para esses planos, desligue e suba `samples`.
-- Recursos da cena que o `path` ainda ignora geram `{"ev":"warn","what":[...]}` no carregamento.
-- Determinístico: a semente é o número do quadro (`--only`/`--every` dão a mesma imagem).
-- A BVH só é refeita quando a geometria do quadro muda (evento `{"ev":"bvh",...}` no stderr).
-- Ainda não no `path`: névoa volumétrica, borrão de movimento, contorno de tinta, cel/toon,
-  `vis.diffuse`/`vis.glossy`, luz de área visível à câmera; `cam.fstop` ≤ 0 = sem profundidade de campo.
-  Custo: ~2 s num quadro 640×480 de 32 amostras e ~11 s num 1024×1280 de 48 amostras com 450 mil triângulos (M2).
+- `samples`: samples per pixel (32–128 with denoiser on); `max_bounces`: indirect light bounces
+  (0 = direct light only; default 8);
+- `clamp`: indirect brightness clamp (anti-firefly, like Cycles "Clamp Indirect"; 0 disables).
+- `denoise`: à-trous filter guided by normal, albedo, and first-surface depth (on by default). Blurs sharp
+  reflections and what you see through glass; for those shots, turn it off and raise `samples`.
+- Scene features the `path` engine still ignores produce `{"ev":"warn","what":[...]}` on load.
+- Deterministic: the seed is the frame number (`--only`/`--every` produce the same image).
+- BVH is rebuilt only when frame geometry changes (event `{"ev":"bvh",...}` on stderr).
+- Not yet in `path`: volumetric fog, motion blur, ink outline, cel/toon,
+  `vis.diffuse`/`vis.glossy`, camera-visible area light; `cam.fstop` ≤ 0 = no depth of field.
+  Cost: ~2 s for a 640×480 32-sample frame and ~11 s for a 1024×1280 48-sample frame with 450k triangles (M2).
 
-### passes (AOV), nos dois motores
+### passes (AOV), both engines
 
-`"post": {"aov": ["depth", "normal", "albedo", "object", "material"]}` grava, ao lado de cada quadro
-(`f0001.jpg` → `f0001.depth.png`, `f0001.normal.png`, ...), um raio no centro de cada pixel, sem profundidade de campo:
+```json
+"post": {"aov": ["depth", "normal", "albedo", "object", "material"]}
+```
+writes next to each frame (`f0001.jpg` → `f0001.depth.png`, `f0001.normal.png`, ...), one ray at the center of each pixel,
+no depth of field:
 
-| passe | PNG | valor |
+| pass | PNG | value |
 |---|---|---|
-| `depth` | cinza 16 bits | distância ao plano da câmera em **centímetros** (65535 = céu) |
-| `normal` | RGB 8 bits | normal no mundo (com relevo), `(n + 1) / 2` |
-| `albedo` | RGB 8 bits | cor da superfície (sRGB), sem luz; céu = preto |
-| `object` | cinza 16 bits | índice do objeto em `objects` + 1 (0 = fundo); o mesmo id de `frames.jsonl` |
-| `material` | cinza 16 bits | índice do material + 1; nomes em `<pasta>/aov_ids.json` |
+| `depth` | gray 16-bit | distance to camera plane in **centimeters** (65535 = sky) |
+| `normal` | RGB 8-bit | world normal (with relief), `(n + 1) / 2` |
+| `albedo` | RGB 8-bit | surface color (sRGB), no light; sky = black |
+| `object` | gray 16-bit | object index in `objects` + 1 (0 = background); same id as `frames.jsonl` |
+| `material` | gray 16-bit | material index + 1; names in `<folder>/aov_ids.json` |
 
-Com `object` ou `material`, `<pasta>/aov_ids.json` traz `{"objects": [...], "materials": [...]}` na ordem dos ids.
-Os passes usam a BVH do path tracer (construída só quando a geometria muda); no raster, a imagem não muda.
-Útil para conferir enquadramento e oclusão por número: "o objeto 7 ocupa quantos pixels?", "o que está na frente?".
+With `object` or `material`, `<folder>/aov_ids.json` contains `{"objects": [...], "materials": [...]}` in id order.
+Passes use the path tracer BVH (built only when geometry changes); in raster, the image does not change.
+Useful for checking framing and occlusion by number: "how many pixels does object 7 occupy?", "what is in front?".
 
 ### material
 
-| campo | padrão | o que é |
+| field | default | what it is |
 |---|---|---|
-| `base` | [0.8,0.8,0.8] | cor base (linear) |
-| `rough`, `metal` | 0.5, 0 | rugosidade, metal |
-| `emit`, `emit_k` | [0,0,0], 0 | cor e força da emissão (força 1 = valor 1 na imagem) |
-| `alpha`, `transm` | 1, 0 | transparência; `transm>0` = vidro (fica mais opaco quanto mais rugoso: embaçado) |
-| `albedo_tex`, `bump_tex`, `emit_tex` | — | caminhos de imagem (relativos ao scene.json ou absolutos) |
-| `tex_scale` | 1 | repetição da textura |
-| `box` | false | projeção caixa (triplanar) nas coordenadas do objeto em vez de UV |
-| `tint` | [1,1,1] | multiplica a textura de cor |
-| `bump` | 0.6 | força do relevo |
-| `wet` | 0 | chão molhado: poças lisas e escuras (0..1) |
-| `plaster` | — | reboco procedural com manchas nesta cor |
-| `alpha_test` | false | recorte pelo alfa da textura (cartões 2D, letras); a **sombra também é recortada** (sombra vazada) |
-| `toon` | 0 | cel/toon: nº de faixas de luz (2–4); 0 = sombreado normal |
-| `unlit` | false | só emissão: sem luz nem reflexo |
-| `sss`, `sss_radius` | 0, 0.01 | subsurface: `sss` = peso 0..1 (luz que entra na pele/cera e sai manchada), `sss_radius` = raio de difusão em metros (pele ~0.01, cera ~0.02) |
+| `base` | [0.8,0.8,0.8] | base color (linear) |
+| `rough`, `metal` | 0.5, 0 | roughness, metal |
+| `emit`, `emit_k` | [0,0,0], 0 | emission color and strength (strength 1 = value 1 in image) |
+| `alpha`, `transm` | 1, 0 | transparency; `transm > 0` = glass (gets more opaque when rougher: blurry) |
+| `albedo_tex`, `bump_tex`, `emit_tex` | — | image paths (relative to scene.json or absolute) |
+| `tex_scale` | 1 | texture repetition |
+| `box` | false | box (triplanar) projection in object coordinates instead of UV |
+| `tint` | [1,1,1] | multiplies texture color |
+| `bump` | 0.6 | relief strength |
+| `wet` | 0 | wet ground: smooth dark puddles (0..1) |
+| `plaster` | — | procedural plaster with patches in this color |
+| `alpha_test` | false | alpha cutout from texture (2D cards, letters); **shadow is also cut out** (leaky shadow) |
+| `toon` | 0 | cel/toon: number of light bands (2–4); 0 = normal shading |
+| `unlit` | false | emission only: no light or reflection |
+| `sss`, `sss_radius` | 0, 0.01 | subsurface: `sss` = weight 0..1 (light entering skin/wax and coming out mottled), `sss_radius` = diffusion radius in meters (skin ~0.01, wax ~0.02) |
+| `nodes` | — | material node graph: name → `{"type":…, inputs:…}` (see table below) |
+| `out` | — | graph outputs: `base`/`alpha`/`rough`/`metal`/`emit`/`height`/`transm` → `"node.output"` or literal number/color |
+| `bump_dist` | 0.01 | meters of displacement per height unit from the graph's `height` output |
 
-### objeto
+### Material node graph
 
-Campos comuns: `name`, `kind`, `parent` (índice de outro objeto), `loc`, `rot`, `scale`, `hide`.
-O índice do objeto na lista é o id usado em `frames.jsonl`.
+A material with `nodes` + `out` replaces fixed outputs (`base`, `rough`, etc.) with a WGSL function generated from the graph.
+Each graph node has a `type` (see below), inputs (name → `"other_node.output"` or literal value), and, when the type
+accepts, parameters (`"stops"`, `"interp"`, `"wave"`, `"direction"`, `"profile"`, `"metric"`, `"feature"`, `"kind"`, `"op"`,
+`"mode"`, `"clamp"`).
 
-| `kind` | campos |
+The graph works in both engines (`raster` and `path`). In raster, the graph's `alpha` output controls transparency
+**but does not enter shadow cutout** (only `alpha_test` cuts shadows). In path, `alpha` < 0.5 discards the point on any ray
+(shadow included).
+
+| type | inputs | outputs | parameters | what it does |
+|---|---|---|---|---|
+| `coord` | — | `generated` `object` `uv` `position` `normal` `incoming` `reflection` (vector) | — | shaded point coordinates |
+| `time` | — | `value` (number) | — | frame time in seconds (the only per-frame animated value) |
+| `value` | `value` (number, 0.5) | `value` | — | constant number |
+| `rgb` | `color` (color, [0.8,0.8,0.8]) | `color` | — | constant color |
+| `noise` | `vector` (vector), `scale` (5), `detail` (2), `roughness` (0.5), `distortion` (0), `lacunarity` (2) | `fac` (number), `color` (color) | — | Perlin-like noise |
+| `white_noise` | `vector` (vector) | `value` (number), `color` (color) | — | white noise per grid cell |
+| `voronoi` | `vector` (vector), `scale` (5), `randomness` (1) | `distance` (number), `color` (color), `position` (vector) | `metric` (euclidean/manhattan/chebyshev), `feature` (distance_to_edge/...) | Voronoi cell |
+| `wave` | `vector` (vector), `scale` (5), `distortion` (0), `detail` (2), `detail_scale` (1), `detail_roughness` (0.5), `phase` (0) | `color` (color), `fac` (number) | `wave` (bands/rings), `direction` (x/y/xy/z), `profile` (sin/saw/tri) | wave pattern |
+| `checker` | `vector` (vector), `color1` ([0.8,0.8,0.8]), `color2` ([0.2,0.2,0.2]), `scale` (5) | `color` (color), `fac` (number) | — | checkerboard |
+| `gradient` | `vector` (vector) | `color` (color), `fac` (number) | `kind` (linear/radial/diagonal/quadratic/spherical) | gradient |
+| `brick` | `vector` (vector), `color1`, `color2`, `mortar`, `scale` (5), `mortar_size` (0.02), `mortar_smooth` (0.1), `bias` (0), `brick_width` (0.5), `row_height` (0.25), `offset` (0.5), `offset_frequency` (2), `squash` (1), `squash_frequency` (2) | `color` (color), `fac` (number) | — | brick wall |
+| `image` | `vector` (vector, default UV) | `color` (color), `alpha` (number) | `tex` (material texture name) | samples a material image |
+| `ramp` | `fac` (number, 0.5) | `color` (color), `alpha` (number) | `stops` (list [[pos,color],...]), `interp` (linear/constant/smooth) | color ramp |
+| `math` | `a` (0.5), `b` (0.5), `c` (0.5) | `value` (number) | `op` (add/subtract/multiply/…), `clamp` | numeric operation |
+| `vmath` | `a` `b` `c` (vector, 0), `scale` (1) | `vector` (vector), `value` (number) | `op` (add/subtract/multiply/…/cross/dot/…) | vector operation |
+| `mix` | `fac` (0.5), `a` (color, 0.5), `b` (color, 0.5) | `color` (color) | `mode` (mix/add/multiply/screen/…), `clamp` | mixes two colors |
+| `hsv` | `hue` (0.5), `saturation` (1), `value` (1), `fac` (1), `color` ([0.8,0.8,0.8]) | `color` (color) | — | HSV adjustment |
+| `invert` | `fac` (1), `color` ([0,0,0]) | `color` (color) | — | inverts color (fac controls how much) |
+| `bright_contrast` | `color` ([1,1,1]), `bright` (0), `contrast` (0) | `color` (color) | — | brightness/contrast |
+| `gamma` | `color` ([1,1,1]), `gamma` (1) | `color` (color) | — | gamma correction |
+| `rgb_to_bw` | `color` ([0.5,0.5,0.5]) | `value` (number) | — | luminance (gray) |
+| `separate` | `vector` (vector, 0) | `x`/`y`/`z`/`r`/`g`/`b` (numbers) | — | separates components |
+| `combine` | `x`/`y`/`z` (numbers, 0) | `vector` (vector), `color` (color) | — | combines components |
+| `mapping` | `vector` (vector), `location` (vector, 0), `rotation` (vector, 0), `scale` (vector, 1) | `vector` (vector) | `kind` (point/texture/vector) | transforms coordinates |
+| `map_range` | `value` (1), `from_min` (0), `from_max` (1), `to_min` (0), `to_max` (1), `steps` (4) | `result` (number) | `interp` (linear/step/smooth), `clamp` | remaps range |
+| `clamp` | `value` (1), `min` (0), `max` (1) | `result` (number) | `kind` (clamp/wrap/mod/snap/…) | clamps a number |
+| `fresnel` | `ior` (1.45) | `fac` (number) | — | Fresnel reflection by view angle |
+| `layer_weight` | `blend` (0.5) | `fresnel` (number), `facing` (number) | — | layer weight / incidence angle |
+
+Vector-typed inputs accept color output (becomes a number via average) and vice versa. Links use `"node.output"`; omitting
+the output uses the node's first output.
+
+### Time
+
+In `frames.jsonl`, field `t` is frame time in **seconds**. When absent, it equals `f / fps`. It is the only value that
+animates per frame — the `time` node reads `t` and everything else (`loc`, `rot`, `scale`, `mat.*`, `env.*`) stays fixed
+between frames unless explicitly redefined in each line.
+
+### object
+
+Common fields: `name`, `kind`, `parent` (index of another object), `loc`, `rot`, `scale`, `hide`.
+The object's index in the list is the id used in `frames.jsonl`.
+
+| `kind` | fields |
 |---|---|
-| `empty` | — (grupo / pivô) |
-| `mesh` | `mesh`: `{"prim":"box","size":[x,y,z]}` · `{"prim":"plane","size":[x,y]}` · `{"prim":"cyl","r":..,"r2":..,"h":..,"v":12}` · `{"prim":"sphere","r":..,"segs":24}` · `{"prim":"raw","path":"malhas/x.bin"}` (malha bruta: u32 nv, u32 ni, nv×(pos3, nrm3, uv2) f32, ni×u32, little-endian; UV com origem em cima); `mat` |
-| `glb` | `path`; `anim` (nome ou índice da animação do arquivo: esqueleto/skin e animação de nós), `anim_speed` (1), `anim_offset` (s), `anim_loop` (true); `flame`: `[brilho0, brilho1, altura0, altura1]` faz a parte clara e alta da textura virar emissão (chama pintada) com força `emit_k` |
-| `light` | `type` POINT/SPOT/SUN/AREA, `energy` (W), `color`, `size`, `spot` (ângulo total, rad), `blend`, `shadow` — calibradas contra a referência (queda 1/(d²+r²), área = emissor lambertiano P/π) |
-| `fog` | caixa de névoa volumétrica: `size`, `dens` [mín, máx], `col`, `aniso`, `noise` |
-| `text` | `body`, `size` (altura em m), `font` (.ttf), `align_x` LEFT/CENTER/RIGHT, `align_y`, `mat` — plano com as letras, de frente para +Z |
-| `grass` | capim (lâminas) num retângulo: `size` [x,y], `count`, `length`, `radius`, `mat`, `seed` |
-| `rain` | chuva: `drops` = lista de `[x, y, z0, altura, velocidade]`; cada gota cai com o tempo do quadro; `mat` |
-| `instance` | cópia de outro objeto (instância): `of` (índice de um objeto anterior), `grid` (`[nx,ny,nz]`), `spacing` (m entre cópias, centradas na origem do objeto), `jitter` (m), `spin` (rad), `seed` — a malha é uma só e as cópias são matrizes na GPU, na posição do protótipo (`loc/rot/scale` e pais, no carregamento); a origem pode ter `hide: true` e servir só de protótipo |
+| `empty` | — (group / pivot) |
+| `mesh` | `mesh`: `{"prim":"box","size":[x,y,z]}` · `{"prim":"plane","size":[x,y]}` · `{"prim":"cyl","r":..,"r2":..,"h":..,"v":12}` · `{"prim":"sphere","r":..,"segs":24}` · `{"prim":"raw","path":"meshes/x.bin"}` (raw mesh: u32 nv, u32 ni, nv×(pos3,nrm3,uv2) f32, ni×u32, little-endian; UV origin top); `mat` |
+| `glb` | `path`; `anim` (name or index of file animation: skeleton/skin and node animation), `anim_speed` (1), `anim_offset` (s), `anim_loop` (true); `flame`: `[bright0, bright1, height0, height1]` makes the light-and-high part of the texture become emission (painted flame) with strength `emit_k` |
+| `light` | `type` POINT/SPOT/SUN/AREA, `energy` (W), `color`, `size`, `spot` (total angle, rad), `blend`, `shadow` — calibrated against reference (1/(d²+r²) falloff, area = lambertian emitter P/π) |
+| `fog` | volumetric fog box: `size`, `dens` [min, max], `col`, `aniso`, `noise` |
+| `text` | `body`, `size` (height in m), `font` (.ttf), `align_x` LEFT/CENTER/RIGHT, `align_y`, `mat` — plane with the letters, facing +Z |
+| `grass` | grass blades in a rectangle: `size` [x,y], `count`, `length`, `radius`, `mat`, `seed` |
+| `rain` | rain: `drops` = list of `[x, y, z0, height, speed]`; each drop falls over frame time; `mat` |
+| `instance` | copy of another object (instance): `of` (index of a previous object), `grid` (`[nx,ny,nz]`), `spacing` (m between copies, centered on object origin), `jitter` (m), `spin` (rad), `seed` — mesh is one, copies are GPU matrices at prototype position (`loc/rot/scale` and parents, on load); origin may have `hide: true` and serve only as prototype |
 
-Visibilidade aos raios, comum a qualquer objeto:
-`"vis": {"cam": true, "shadow": true, "diffuse": true, "glossy": true}` — `cam: false` esconde da câmera (o objeto
-continua fazendo sombra), `shadow: false` não faz sombra, `diffuse`/`glossy: false` = o objeto não recebe luz
-difusa/especular (só céu e emissão).
+Ray visibility, common to any object:
+`"vis": {"cam": true, "shadow": true, "diffuse": true, "glossy": true}` — `cam: false` hides from camera (object
+still casts shadow), `shadow: false` casts no shadow, `diffuse`/`glossy: false` = object receives no diffuse/specular
+light (sky and emission only).
 
-Física: qualquer objeto sem pai pode ter `"rigid": {"type": "active"|"passive", "size": [x,y,z] | "radius": r,
-"center": [..], "bounce": 0.35, "friction": 0.5, "mass": 1, "vel": [..], "spin": [..]}`. Sem `size`/`radius` usa a
-primitiva da malha (caixa, plano, esfera, cilindro). A simulação (rapier3d) é pré-calculada no carregamento para
-todos os quadros do `frames.jsonl`, então `--only`/`--every` dão o mesmo resultado. Corpos ativos ignoram `loc`/`rot`
-dos quadros.
+Physics: any parentless object can have `"rigid": {"type": "active"\|"passive", "size": [x,y,z] \| "radius": r,
+"center": [..], "bounce": 0.35, "friction": 0.5, "mass": 1, "vel": [..], "spin": [..]}`. Without `size`/`radius` uses the
+mesh primitive (box, plane, sphere, cylinder). Simulation (rapier3d) is pre-calculated on load for all
+`frames.jsonl` frames, so `--only`/`--every` give the same result. Active bodies ignore `loc`/`rot` from frames.
 
-GLB: Y-up é convertido para Z-up; para "apoiar no chão com altura H", use um
-`empty` pai com `scale` e `loc`.
+GLB: Y-up is converted to Z-up; to "rest on the floor at height H", use a parent `empty` with `scale` and `loc`.
 
 ## frames.jsonl
 
-Uma linha por quadro. Tudo que muda **persiste** nos quadros seguintes.
+One line per frame. Everything that changes **persists** in following frames.
 
 ```json
 {"f": 120, "t": 6.0,
@@ -155,33 +212,26 @@ Uma linha por quadro. Tudo que muda **persiste** nos quadros seguintes.
  "set": {"17": {"loc": [..], "rot": [..], "hide": false, "energy": 40, "emit_k": 28, "body": "obri", "anim_t": 1.5},
          "30": {"bones": {"Braco.L": {"rot": [0.8, 0, 0.3], "loc": [0, 0, 0], "scale": [1, 1, 1]}}, "morph": {"Sorriso": 0.7}}},
  "mat": {"m_fresta": {"emit_k": 4.2, "rough": 0.3}},
- "width": 1080, "height": 1920, "out": "/caminho/capa.jpg", "skip": false}
+ "width": 1080, "height": 1920, "out": "/path/capa.jpg", "skip": false}
 ```
 
-- `t`: tempo em segundos (chuva); padrão `f / fps`.
-- `env.world`: força do céu; `dawn`: mistura com `dawn_color`; `env_rot`: giro do HDRI (rad); `exposure`: stops.
-- `width`/`height`/`out`: só para este quadro (capas). `out` terminando em `.png` grava PNG com alfa (o resto é JPEG).
-- `cam.fstop` liga a profundidade de campo (abertura f/, sensor de 36 mm); `cam.focus` = distância de foco em m
-  (padrão: distância até o `target`, foco no alvo).
-- `anim_t`: tempo da animação de um GLB (s), em vez de `t × anim_speed + anim_offset`.
-- `bones` (GLB): pose por osso/nó, pelo nome — `rot` (Euler XYZ, rad) e `loc` no espaço do
-  próprio osso, somados ao repouso (ou à animação, se houver); `scale` multiplica. Persiste até mudar.
-- `morph` (GLB): pesos de shape keys por nome (`extras.targetNames`) ou índice.
-- `env.cam_color`: troca o fundo só-câmera neste quadro.
+- `t`: time in seconds (rain); default `f / fps`.
+- `env.world`: sky strength; `dawn`: blend with `dawn_color`; `env_rot`: HDRI rotation (rad); `exposure`: stops.
+- `width`/`height`/`out`: only for this frame (covers). `out` ending in `.png` writes PNG with alpha (rest is JPEG).
+- `cam.fstop` enables depth of field (f/, focus at target); `cam.focus` = focus distance in m
+  (default: distance to `target`, focus on target).
+- `anim_t`: GLB animation time (s), instead of `t × anim_speed + anim_offset`.
+- `bones` (GLB): pose by bone/node, by name — `rot` (Euler XYZ, rad) and `loc` in the bone's own space, added to rest
+  (or animation, if present); `scale` multiplies. Persists until changed.
+- `morph` (GLB): shape key weights by name (`extras.targetNames`) or index.
+- `env.cam_color`: swaps the camera-only background this frame.
 
-## Vindo de uma cena do Blender (opcional)
+## From a Blender scene (optional)
 
-Roda o script no Blender instalado (`blender -b`), avalia cada quadro e grava `scene.json` + `frames.jsonl`; é o único
-ponto do projeto que usa outro programa — uma cena nova vai direto no `scene.json`, sem Blender.
+Run the script in an installed Blender (`blender -b`), evaluate each frame and write `scene.json` + `frames.jsonl`; it is the only
+project point that uses another program — a new scene goes straight into `scene.json`, without Blender.
 
-`blender -b -P py/lampiao_blender.py -- <script.py> --out <pasta> [--frames-dir <pasta> | --no-lugar] [--so-exportar] -- <args do script>`
+`blender -b -P py/lampiao_blender.py -- <script.py> --out <folder> [--frames-dir <folder> | --no-lugar] [--so-exportar] -- <script args>`
 
-`bpy.ops.render.render` vira um exportador do estado avaliado do quadro: transformações (F-Curves, restrições, drivers, parentescos), visibilidade, câmera (lente, DOF), luzes,
-materiais (Principled/Emission/cel; texturas), mundo (HDRI, Light Path "Is Camera Ray"), look do AgX,
-pose de ossos de qualquer armature (inclusive montada por código) e pesos de shape keys. Malhas comuns viram
-`prim: raw`; armatures (com as malhas filhas) e malhas com shape keys viram GLB em repouso + `bones`/`morph` por quadro.
-As cascas de contorno do `add_ink` viram o contorno de pós (`post.outline`). No caminho pedido pelo script fica um JPEG
-1×1 provisório (o script pode conferir o arquivo); `--no-lugar` faz o lampião gravar os quadros reais ali.
-Limites: modificadores animados que não sejam armature/shape keys saem congelados; nós de material arbitrários
-(ruído, madeira procedural) viram a cor média; troca de texto 3D por quadro não é seguida.
-
+`bpy.ops.render.render` becomes an exporter of the evaluated frame state: transforms (F-Curves, constraints, parenting), visibility, camera (lens, DOF), lights, materials (Principled/Emission/cel; textures), world (HDRI, Light Path "Is Camera Ray"), AgX look, bone pose of any armature (including code-built ones) and shape key weights. Common meshes become `prim: raw`; armatures (with child meshes) and meshes with shape keys become rest-pose GLB + `bones`/`morph` per frame. `add_ink` outline shells become post outline (`post.outline`). The path requested by the script gets a temporary 1×1 JPEG (the script can check the file); `--no-lugar` makes lampião write real frames there.
+Limits: animated modifiers other than armature/shape keys come out frozen; arbitrary material nodes (noise, procedural wood) become average color; per-frame 3D text change is not tracked.

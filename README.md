@@ -2,7 +2,8 @@
 
 Renderizador 3D **headless** em Rust (wgpu: Metal no Mac, Vulkan no Linux/Colab), feito para **agentes**:
 sem interface gráfica, entrada em JSON, saída em JPEG/PNG + eventos JSON. Uma alternativa rápida ao Blender/Cycles
-para quadros e vídeos que não precisam de iluminação global.
+para quadros e vídeos com luz direta, sombras e névoa — e, quando você pede (`post.gi`), **um rebatimento de luz
+indireta por tela**, que traz a cor da parede e do chão para dentro da sombra.
 
 - **Entrada:** `scene.json` (cena) + `frames.jsonl` (um quadro por linha, só o que muda). Formato: [`docs/FORMATO.md`](docs/FORMATO.md) ou `lampiao spec`.
   Saída `.jpg` = JPEG; `.png` = PNG com alfa (`post.transparent`).
@@ -17,6 +18,44 @@ cargo build --release
 ./target/release/lampiao render scene.json frames.jsonl --out frames
 ./target/release/lampiao snapshot snapshot.json --out quadro.png
 ```
+
+## Exemplo
+
+`scene.json` (cena inteira; caminhos relativos à pasta dele):
+
+```json
+{
+  "width": 960, "height": 540, "ss": 2,
+  "post": {"gi": 0.4, "bounce": 0.02},
+  "world": {"color": [0.02, 0.03, 0.05]},
+  "materials": {
+    "chao": {"base": [0.82, 0.82, 0.82], "rough": 0.6},
+    "parede": {"base": [0.12, 0.65, 0.2], "rough": 0.6},
+    "pele": {"base": [1.0, 0.74, 0.62], "rough": 0.45, "sss": 0.6, "sss_radius": 0.012}
+  },
+  "objects": [
+    {"name": "chao", "kind": "mesh", "mesh": {"prim": "plane", "size": [16, 16]}, "mat": "chao"},
+    {"name": "parede", "kind": "mesh", "mesh": {"prim": "box", "size": [10, 0.2, 4]}, "loc": [0, 3.5, 2], "mat": "parede"},
+    {"name": "sol", "kind": "light", "type": "SUN", "energy": 4, "size": 0.08, "rot": [0.9, 0.2, 0.5]},
+    {"name": "esfera", "kind": "mesh", "mesh": {"prim": "sphere", "r": 0.5}, "loc": [0, 0, 0.5], "mat": "pele"},
+    {"name": "tronco", "kind": "mesh", "mesh": {"prim": "cyl", "r": 0.07, "h": 1.8}, "loc": [0, 0, 0.9], "hide": true},
+    {"name": "arvores", "kind": "instance", "of": 4, "grid": [4, 3, 1], "spacing": [1.2, 1.2, 0],
+     "jitter": 0.3, "spin": 3.14, "seed": 7, "loc": [-3.4, 1.8, 0]}
+  ]
+}
+```
+
+`frames.jsonl` (só o que muda, uma linha por quadro; `mat` por material e `set` por objeto):
+
+```jsonl
+{"f": 1, "cam": {"pos": [-5, -6, 2.5], "target": [0, 0, 0.9], "lens": 42}}
+{"f": 2, "cam": {"pos": [0, -7, 2.5], "target": [0, 0, 0.9], "lens": 42}, "env": {"dawn": 0.3}}
+```
+
+A árvore (`of: 4`) é só um protótipo `hide`: a malha é uma e as 12 cópias são matrizes na GPU, na posição do
+protótipo (`loc`), com deslocamento e giro determinísticos (`jitter`, `spin`, `seed`). `"vis": {"cam": false}` deixa
+um objeto invisível à câmera mas ainda fazendo sombra (shadow catcher). Com `post.transparent`, grave `.png` (ponha
+`out` terminando em `.png` em cada quadro) para o alfa 0 do fundo aparecer — `.jpg` não tem alfa.
 
 ## O que faz
 
@@ -48,12 +87,16 @@ cargo build --release
 | exterior 720×1280, mesma cena | **0,21 s/quadro** | ~3–5 s/quadro |
 | exterior 1280×720 com borrão de movimento (5 sub-quadros) | ~1 s/quadro | — |
 
-(com oclusão do céu e sombras macias ligadas; o borrão de movimento multiplica o custo pelo nº de sub-quadros; sem denoiser)
+(com oclusão do céu e sombras macias ligadas; o borrão de movimento multiplica o custo pelo nº de sub-quadros; sem denoiser —
+o render é determinístico, não faz falta. O `gi` custa um passe a meia resolução e uma soma no HDR, só quando ligado.)
 
 ## O que ainda NÃO faz
 
 - iluminação global de verdade: o `gi` é um rebatimento por tela (só vê o que está no quadro e não faz cáusticas);
 - subsurface aproximado (difusão por wrap/translucidez, não o "random walk" do Cycles);
+- passes/AOV (profundidade, normal, albedo, id, névoa) para composição, formas de luz de área (retângulo/disco),
+  absorção volumétrica, deslocamento e portais de luz;
+- `instance`: a cópia parte da posição do protótipo no carregamento (uma pose de esqueleto animada não vai junto);
 - na ponte do Blender: modificadores animados (exceto armature/shape keys) saem congelados; texturas procedurais
   viram cor média; texto 3D que muda por quadro;
 - nós de material arbitrários, modificadores (bevel é ignorado).
@@ -65,8 +108,15 @@ cargo build --release
 - A luz indireta do `gi` é um rebatimento por tela: tetos, cantos e interiores fechados ainda ficam mais escuros que
   no Cycles, e o que está fora do quadro não ilumina. O subsurface é aproximado (não é o random walk do Cycles).
 - O Cycles não usa glare: a ponte do Blender deixa `bloom` em 0.
+- A sombra recortada pelo alfa é binária (alfa < 0,5): o Cycles faz sombra parcial de vidro; aqui o vidro faz sombra
+  opaca e só `alpha_test` recorta.
 - Luz dentro de uma casca fina (por exemplo, a ponta de uma chama): no Cycles a esfera da luz "vaza" pela casca. Aqui o
   mapa de sombra ignora o que está dentro do raio da luz, e as sombras macias (PCSS) valem para qualquer raio.
+
+## Testes
+
+`cargo test --release` — 30 testes: validação WGSL de todos os shaders, ordem dos campos do uniforme do quadro,
+instâncias, visibilidade aos raios e PNG com alfa.
 
 ## Colab / Linux
 

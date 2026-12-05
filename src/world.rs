@@ -400,7 +400,13 @@ impl World {
                     let src = proto[*of].clone().ok_or_else(|| anyhow::anyhow!(
                         "instância {i}: objeto {of} não é uma malha (empty, luz, névoa, texto, chuva ou outra instância)"
                     ))?;
-                    let places = placements(*grid, *spacing, *jitter, *spin, *seed);
+                    // as cópias partem da posição do protótipo (o `loc/rot/scale` e os pais dele, no carregamento);
+                    // a grade é a deste objeto instanciado
+                    let base = world[*of];
+                    let places: Vec<Mat4> = placements(*grid, *spacing, *jitter, *spin, *seed)
+                        .into_iter()
+                        .map(|p| base * p)
+                        .collect();
                     anyhow::ensure!(places.len() <= 65536, "instância {i}: {} cópias (máx. 65536)", places.len());
                     let mut v = Vec::new();
                     for (k, (md, m)) in src.iter().enumerate() {

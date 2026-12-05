@@ -74,9 +74,38 @@ from height texture (UV or box), procedural plaster, and GLB normal maps. Same l
 - Scene features the `path` engine still ignores produce `{"ev":"warn","what":[...]}` on load.
 - Deterministic: the seed is the frame number (`--only`/`--every` produce the same image).
 - BVH is rebuilt only when frame geometry changes (event `{"ev":"bvh",...}` on stderr).
-- Not yet in `path`: volumetric fog, motion blur, ink outline, cel/toon,
-  `vis.diffuse`/`vis.glossy`, camera-visible area light; `cam.fstop` ≤ 0 = no depth of field.
-  Cost: ~2 s for a 640×480 32-sample frame and ~11 s for a 1024×1280 48-sample frame with 450k triangles (M2).
+- What each engine does is in the parity table below (generated from `src/parity.rs`); `cam.fstop` ≤ 0 = no depth
+  of field. Cost: ~2 s for a 640×480 32-sample frame and ~11 s for a 1024×1280 48-sample frame with 450k triangles (M2).
+
+### engine parity
+
+<!-- parity:begin -->
+| feature | raster | path |
+|---|---|---|
+| PBR materials (base, rough, metal, emission, alpha) | yes | yes |
+| material node graphs (`nodes` + `out`) | yes | yes |
+| node-graph `alpha` cutting shadows | **no** (warn) | yes |
+| textures, box mapping, normal map, height bump, plaster, wet floor | yes | approx. (1024² per texture, no mipmaps) |
+| glass (`transm`) | approx. (alpha blend with Fresnel, no refraction) | yes |
+| subsurface (`sss`) | approx. (wrap lighting + back light) | approx. (diffuse transmission, not random walk) |
+| cel/toon (`toon`) | yes | **no** (warn) |
+| emission only (`unlit`) | yes | yes |
+| point, spot, sun, area lights with soft shadows | approx. (shadow maps + PCSS) | yes |
+| bounced (indirect) light | approx. (`post.gi`: one screen-space bounce) | yes |
+| `post.gi` | yes | **no** (warn) |
+| HDRI, dawn mix, camera-only background | yes | yes |
+| volumetric fog box (`kind: fog`) | yes | **no** (warn) |
+| motion blur (`post.motion_blur`) | yes | **no** (warn) |
+| ink outline (`post.outline`) | yes | **no** (warn) |
+| depth of field (`fstop`) | approx. (post blur by depth) | yes |
+| `vis.cam`, `vis.shadow` | yes | yes |
+| `vis.diffuse`, `vis.glossy` | yes | **no** (warn) |
+| primitives, GLB (skin, shape keys), raw, text, grass, rain, instances | yes | yes |
+| AOV passes (`post.aov`) | yes | yes |
+| bloom, exposure, AgX looks, transparent film | yes | yes |
+<!-- parity:end -->
+
+"no (warn)" means the scene loads and the feature is skipped with `{"ev":"warn","msg":…,"what":[…]}` on stderr.
 
 ### passes (AOV), both engines
 
@@ -195,6 +224,37 @@ Example — rusty metal:
 
 In `frames.jsonl`, field `t` is frame time in **seconds**; when absent it equals `f / fps`. It drives rain, GLB
 animation (unless the object sets `anim_t`) and the `time` node of material graphs.
+
+### anim (keyframe curves)
+
+`"anim"` in scene.json animates values with keyframes, like Blender's F-Curves. Before rendering, each curve is
+evaluated at every frame (at `t × fps`) and written into that frame, as if it were in frames.jsonl — so moving objects,
+motion blur and physics treat it the same. For the same field, **the curve wins** over frames.jsonl.
+
+```json
+"anim": [
+  {"path": "objects.caixa.loc", "keys": [[1, [-2, 0, 0.4]], [12, [0, 1, 0.4]], [24, [2, 0, 0.4]]]},
+  {"path": "objects.bola.loc", "keys": [[1, [1.5, 0, 2.5]], [24, [1.5, 0, 0.4]]], "interp": "bounce_out"},
+  {"path": "objects.sol.energy", "keys": [[1, 1], [8, 4, "constant"], [24, 2]], "extrap": "linear"},
+  {"path": "camera.lens", "keys": [[1, 28], [24, 40]], "interp": "sine"}
+]
+```
+
+- `path`: `objects.<name or index>.{loc,rot,scale,energy,emit_k,anim_t,hide,morph.<key>,bones.<bone>.rot,bones.<bone>.loc}`,
+  `materials.<name>.{base,rough,alpha,emit_k}`, `camera.{pos,target,lens,fstop,focus}`,
+  `env.{world,exposure,dawn,env_rot,cam_color}`. Vectors take `[x, y, z]`; `hide` takes true/false (or ≥ 0.5).
+  Object names may contain dots; an unknown target is a load error.
+- `keys`: `[frame, value]` or `[frame, value, "interp"]`; frames may be fractional; the key's interpolation lasts until
+  the next key.
+- `interp` (default for keys without their own): `bezier` (default; automatic clamped handles: flat at the ends and at
+  local peaks, no overshoot), `linear`, `constant`, or an easing `sine`, `quad`, `cubic`, `quart`, `quint`, `expo`,
+  `circ`, `back`, `bounce`, `elastic` with `_in`, `_out` or `_in_out` (no suffix: `_out` for back/bounce/elastic,
+  `_in_out` for the others, like Blender's automatic easing).
+- `extrap`: before the first and after the last key — `constant` (default), `linear` (continues the end segment) or
+  `cycle` (repeats the key range).
+- The camera keeps its last value between frames: a curve on `camera.lens` changes only the lens of the camera set
+  in frames.jsonl (or the default camera).
+- Material node graph inputs are not animatable yet (use the `time` node).
 
 ### object
 

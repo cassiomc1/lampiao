@@ -1,0 +1,78 @@
+{
+ "width": 320,
+ "height": 180,
+ "ss": 1,
+ "post": {
+  "motion_blur": 0.5,
+  "mb_samples": 4
+ },
+ "world": {
+  "color": [
+   0.2,
+   0.22,
+   0.25
+  ]
+ },
+ "materials": {
+  "chao": {
+   "base": [
+    0.6,
+    0.6,
+    0.6
+   ],
+   "rough": 0.7
+  },
+  "verm": {
+   "base": [
+    0.8,
+    0.1,
+    0.08
+   ],
+   "rough": 0.4
+  }
+ },
+ "objects": [
+  {
+   "name": "chao",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "plane",
+    "size": [
+     14,
+     14
+    ]
+   },
+   "mat": "chao"
+  },
+  {
+   "name": "sol",
+   "kind": "light",
+   "type": "SUN",
+   "energy": 3.5,
+   "size": 0.05,
+   "rot": [
+    0.9,
+    0.2,
+    0.6
+   ]
+  },
+  {
+   "name": "caixa",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "box",
+    "size": [
+     0.8,
+     0.8,
+     0.8
+    ]
+   },
+   "loc": [
+    -2,
+    0,
+    0.4
+   ],
+   "mat": "verm"
+  }
+ ]
+}

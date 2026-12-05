@@ -1,0 +1,231 @@
+{
+ "width": 240,
+ "height": 240,
+ "ss": 1,
+ "post": {
+  "engine": "path",
+  "samples": 16,
+  "aov": [
+   "depth",
+   "normal",
+   "albedo",
+   "object",
+   "material"
+  ]
+ },
+ "world": {
+  "color": [
+   0,
+   0,
+   0
+  ]
+ },
+ "materials": {
+  "branco": {
+   "base": [
+    0.75,
+    0.75,
+    0.75
+   ],
+   "rough": 0.8
+  },
+  "verm": {
+   "base": [
+    0.7,
+    0.08,
+    0.06
+   ],
+   "rough": 0.8
+  },
+  "verde": {
+   "base": [
+    0.1,
+    0.6,
+    0.12
+   ],
+   "rough": 0.8
+  },
+  "luz": {
+   "emit": [
+    1,
+    0.9,
+    0.75
+   ],
+   "emit_k": 12,
+   "unlit": true
+  },
+  "vidro": {
+   "base": [
+    1,
+    1,
+    1
+   ],
+   "rough": 0.02,
+   "transm": 1
+  },
+  "ouro": {
+   "base": [
+    1,
+    0.76,
+    0.33
+   ],
+   "rough": 0.2,
+   "metal": 1
+  }
+ },
+ "objects": [
+  {
+   "name": "chao",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "box",
+    "size": [
+     4,
+     4,
+     0.1
+    ]
+   },
+   "loc": [
+    0,
+    0,
+    -0.05
+   ],
+   "mat": "branco"
+  },
+  {
+   "name": "teto",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "box",
+    "size": [
+     4,
+     4,
+     0.1
+    ]
+   },
+   "loc": [
+    0,
+    0,
+    4.05
+   ],
+   "mat": "branco"
+  },
+  {
+   "name": "fundo",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "box",
+    "size": [
+     4,
+     0.1,
+     4
+    ]
+   },
+   "loc": [
+    0,
+    2.05,
+    2
+   ],
+   "mat": "branco"
+  },
+  {
+   "name": "esq",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "box",
+    "size": [
+     0.1,
+     4,
+     4
+    ]
+   },
+   "loc": [
+    -2.05,
+    0,
+    2
+   ],
+   "mat": "verm"
+  },
+  {
+   "name": "dir",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "box",
+    "size": [
+     0.1,
+     4,
+     4
+    ]
+   },
+   "loc": [
+    2.05,
+    0,
+    2
+   ],
+   "mat": "verde"
+  },
+  {
+   "name": "painel",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "box",
+    "size": [
+     1,
+     1,
+     0.02
+    ]
+   },
+   "loc": [
+    0,
+    0,
+    3.98
+   ],
+   "mat": "luz"
+  },
+  {
+   "name": "luz",
+   "kind": "light",
+   "type": "AREA",
+   "energy": 150,
+   "size": 1,
+   "loc": [
+    0,
+    0,
+    3.95
+   ],
+   "rot": [
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "name": "vidro",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "sphere",
+    "r": 0.6
+   },
+   "loc": [
+    -0.8,
+    -0.3,
+    0.6
+   ],
+   "mat": "vidro"
+  },
+  {
+   "name": "ouro",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "sphere",
+    "r": 0.6
+   },
+   "loc": [
+    0.8,
+    0.4,
+    0.6
+   ],
+   "mat": "ouro"
+  }
+ ]
+}

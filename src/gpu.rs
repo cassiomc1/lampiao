@@ -1184,6 +1184,26 @@ mod tests {
         module
     }
 
+    /// Toda cópia do struct `Mat` nos shaders precisa ter o tamanho do `MatU` (o buffer é um só): uma cópia
+    /// desatualizada lê os materiais com o passo errado (era o que apagava sombras no passe de sombra).
+    #[test]
+    fn todas_as_copias_de_mat_tem_o_tamanho_do_matu() {
+        let fontes = [
+            ("main", main_src(&crate::nodes::empty())),
+            ("shadow", include_str!("shaders/shadow.wgsl").to_string()),
+            ("pt", crate::pt::pt_src(&crate::nodes::empty())),
+            ("gi", format!("{}\n{}", include_str!("shaders/common.wgsl"), include_str!("shaders/gi.wgsl"))),
+            ("fog", format!("{}\n{}", include_str!("shaders/common.wgsl"), include_str!("shaders/fog.wgsl"))),
+        ];
+        for (nome, src) in fontes {
+            let m = validate_shader(&src);
+            let h = m.types.iter().find(|(_, t)| t.name.as_deref() == Some("Mat")).unwrap_or_else(|| panic!("{nome}: sem Mat")).0;
+            let mut layouter = naga::proc::Layouter::default();
+            layouter.update(m.to_ctx()).unwrap();
+            assert_eq!(layouter[h].size as usize, std::mem::size_of::<MatU>(), "{nome}.wgsl: struct Mat com tamanho diferente do MatU");
+        }
+    }
+
     #[test]
     fn frame_uniform_tem_512_bytes_com_as_bandeiras() {
         assert_eq!(std::mem::size_of::<FrameU>(), 512);

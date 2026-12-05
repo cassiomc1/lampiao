@@ -1,8 +1,10 @@
 //! lampião — renderizador 3D headless para agentes (sem interface gráfica).
 //! Entrada: scene.json + frames.jsonl. Saída: JPEGs + eventos JSON (uma linha por evento) no stderr.
 mod anim;
+mod curves;
 mod physics;
 mod nodes;
+mod parity;
 mod pt;
 mod geom;
 mod mcp;
@@ -213,7 +215,8 @@ fn render(a: &[String]) -> anyhow::Result<()> {
     let threads = arg(a, "--threads").and_then(|s| s.parse().ok()).unwrap_or(4usize).max(1);
 
     let sc: scene::Scene = serde_json::from_str(&std::fs::read_to_string(sp)?).map_err(|e| anyhow::anyhow!("{sp}: {e}"))?;
-    let frames = scene::load_frames(fp)?;
+    let mut frames = scene::load_frames(fp)?;
+    curves::apply(&sc, &mut frames)?;
     let base = std::path::Path::new(sp).parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
     let quality = sc.quality;
     let aov_ids = sc.post.aov.iter().any(|a| a == "object" || a == "material");

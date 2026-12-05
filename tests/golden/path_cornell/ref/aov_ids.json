@@ -1,0 +1,22 @@
+{
+  "materials": [
+    "branco",
+    "luz",
+    "ouro",
+    "verde",
+    "verm",
+    "vidro",
+    "(padrão)"
+  ],
+  "objects": [
+    "chao",
+    "teto",
+    "fundo",
+    "esq",
+    "dir",
+    "painel",
+    "luz",
+    "vidro",
+    "ouro"
+  ]
+}

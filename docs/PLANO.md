@@ -7,6 +7,28 @@ not wish lists: a phase only starts when what it stands on exists.
 Sizes: **S** = one working session, **M** = 2–3 sessions, **L** = about a week, **XL** = several weeks or a research
 risk. Totals at the end.
 
+## Progress log
+
+Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
+
+- **2026-12-05 — Phase 0 started** (branch `fase0`):
+  - ✅ 0.1 golden suite: 9 scenes in `tests/golden/` (basic, node graphs, fog/rain/grass, toon/outline/SSS/GI/PNG
+    alpha, instances + rigid bodies, motion blur, curves, path Cornell box with all AOVs, path node graphs), runner in
+    `tests/golden.rs` (`cargo test --release --test golden -- --ignored`), byte-exact by default, PSNR mode for other GPUs.
+    Not done: CI on lavapipe.
+  - Bug found by the suite and fixed: `shadow.wgsl` kept a 144-byte copy of the material struct after #8 grew it to
+    160 bytes, so every material after the first was read at the wrong offset in the shadow pass (shadows vanished or
+    cut wrongly, also in scenes without node graphs). New unit test checks every shader's `Mat` against `MatU`. With
+    the fix, every non-graph golden scene is byte-identical to the build before #8 (raster and path).
+  - ✅ 0.5 parity matrix: `src/parity.rs` is the single source; FORMATO's table is generated from it (test fails if the
+    document drifts) and the load warnings use its labels; raster now warns when a graph `alpha` won't cut shadows.
+  - 🟡 0.3 animatable values: `"anim"` keyframe curves (`src/curves.rs`) on objects, bones, shape keys, materials,
+    camera and world, with bezier (auto-clamped), linear, constant, 10 easings × in/out/in-out and constant/linear/cycle
+    extrapolation; evaluated into each frame before render. Not done: animating material node graph inputs (needs a
+    per-material parameter buffer).
+  - 🟡 2.1 F-Curves (moved ahead because 0.3 is the same evaluator): automatic handles and easings done; explicit
+    handle types, cycles/noise modifiers and checking against Blender-sampled fixtures still to do.
+
 ## Rules that apply to every item
 
 1. **Format first.** Every feature is a field in `scene.json` / `frames.jsonl` (or a new `lampiao <command>`), written
@@ -32,11 +54,11 @@ risk. Totals at the end.
 
 | # | item | approach | size |
 |---|---|---|---|
-| 0.1 | **Golden suite** | `tests/golden/*.json` scenes (one per feature) + `cargo xtask golden`: raster frames compared by hash, path by PSNR ≥ 40 dB against stored PNGs; contact sheet on failure. Runs locally (GPU needed); CI runs it on lavapipe (Vulkan CPU) at low res. | M |
+| 0.1 ✅ | **Golden suite** | `tests/golden/<scene>/` (one per feature) + `cargo test --release --test golden -- --ignored`: raster frames compared by hash, path by PSNR ≥ 40 dB against stored PNGs; contact sheet on failure. Runs locally (GPU needed); CI runs it on lavapipe (Vulkan CPU) at low res. | M |
 | 0.2 | **Polygon mesh core** (`src/mesh/`) | Today a mesh is a triangle soup with split vertices (`MeshData`). Add a half-edge mesh with n-gons, welded positions and per-corner attributes (UV, normal), per-edge attributes (crease, bevel weight, sharp, seam), per-vertex groups (weights) and per-face material index. Conversions: primitives/GLB/raw → half-edge (weld by position + attribute equality) and half-edge → `MeshData` (triangulate, split by sharp/seam, auto-smooth by angle). Everything in phases 1, 5 and 7 builds on this. | L |
-| 0.3 | **Animatable values** | One mechanism for "a number that changes over time": every numeric field in `frames.jsonl` can also be a key list `{"keys": [[t, v, "bezier"|"linear"|"constant", handles…]]}` in `scene.json`. Same evaluator used by F-Curves (phase 2) and by graph inputs (so node values stop being load-time constants). | M |
+| 0.3 🟡 | **Animatable values** | One mechanism for "a number that changes over time": every numeric field in `frames.jsonl` can also be a key list `{"keys": [[t, v, "bezier"|"linear"|"constant", handles…]]}` in `scene.json`. Same evaluator used by F-Curves (phase 2) and by graph inputs (so node values stop being load-time constants). | M |
 | 0.4 | **Float image pipeline** | Passes and beauty kept as `rgba32f` GPU buffers until the end; writers for PNG16, EXR (crate `exr`, pure Rust, multi-layer). Needed by passes, compositor and bake. | M |
-| 0.5 | **Engine parity matrix** | Table in FORMATO (feature × raster/path) generated from code (a `const` list the warn logic also reads), so docs and warnings never drift. | S |
+| 0.5 ✅ | **Engine parity matrix** | Table in FORMATO (feature × raster/path) generated from code (a `const` list the warn logic also reads), so docs and warnings never drift. | S |
 
 **Done when:** every current feature has a golden scene; existing scenes load into the half-edge mesh and come back
 byte-identical; `post.aov` writes EXR on request.
@@ -75,7 +97,7 @@ stack.
 
 | # | item | approach | size |
 |---|---|---|---|
-| 2.1 | **F-Curves** on any animatable value: bezier with handles (auto/auto-clamped/vector/aligned/free), easing presets (sine…bounce, back, elastic), extrapolation, cycles modifier, noise modifier | Built on 0.3. Evaluator matches Blender curves by reference tests (sampled values exported from Blender once, stored as fixtures). | M |
+| 2.1 🟡 | **F-Curves** on any animatable value: bezier with handles (auto/auto-clamped/vector/aligned/free), easing presets (sine…bounce, back, elastic), extrapolation, cycles modifier, noise modifier | Built on 0.3. Evaluator matches Blender curves by reference tests (sampled values exported from Blender once, stored as fixtures). | M |
 | 2.2 | **Constraints**: copy loc/rot/scale/transforms, limit loc/rot/scale/distance, track-to, damped track, locked track, look-at camera, follow path (with curve objects), child-of (with influence, set inverse), floor, clamp-to, stretch-to | Evaluated in a dependency graph per frame after parenting; topological order with cycle errors. | L |
 | 2.3 | **Drivers** | `{"driver": "expr", "vars": {"a": "obj.loc.z", …}}` with a small safe expression evaluator (arith, min/max/clamp/sin/…, no I/O) compiled at load. | M |
 | 2.4 | **Curve objects** (bezier/NURBS paths) | Needed by follow path and phase 5 curves; evaluation, length parametrisation, tilt. | M |

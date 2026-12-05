@@ -79,6 +79,7 @@ per frame) for the 0 alpha of the background to appear — `.jpg` has no alpha.
 | camera | depth of field (f/, focus at target), motion blur per sub-frames |
 | style | cel/toon per material, ink outline on silhouettes |
 | characters | skeleton/skin glTF, node animation, shape keys (morph targets) and per-frame bone pose |
+| keyframes | `anim` curves on objects, bones, shape keys, materials, camera and world: bezier, linear, constant and easings (sine…elastic), extrapolation |
 | physics | pre-calculated rigid body simulation (rapier3d): falls, kicks, ramps, adjustable gravity |
 | light | sky occlusion (dark interiors), spherical light with radius, screen-space indirect (`gi`, one bounce) |
 | path tracing | `post.engine: "path"`: real bounces, glass with refraction, soft shadows, thin-lens DoF, relief and normal map,
@@ -157,9 +158,14 @@ changes per frame is not tracked.
 
 ## Tests
 
-`cargo test --release` — 44 tests: WGSL validation of all shaders, material node compiler, MCP protocol, frame uniform field order,
-instances, ray visibility, PNG with alpha, BVH, path tracer shader, pass encoding and screen-space derivatives before any
-output in fragment shaders.
+`cargo test --release` — 52 tests: WGSL validation of all shaders, material struct size in every shader, material node
+compiler, keyframe curves, engine parity table, MCP protocol, frame uniform field order, instances, ray visibility, PNG with
+alpha, BVH, path tracer shader, pass encoding and screen-space derivatives before any output in fragment shaders.
+
+Golden images (needs a GPU): `cargo test --release --test golden -- --ignored` renders every scene in `tests/golden/`
+and compares with `ref/` (bytes equal; `LAMPIAO_GOLDEN_PSNR=40` accepts small differences on another GPU,
+`LAMPIAO_GOLDEN_UPDATE=1` rewrites the references after you check the images, `LAMPIAO_GOLDEN_ONLY=name` filters).
+References were recorded on an Apple M2. Run it before every merge that touches rendering.
 
 ## Colab / Linux
 

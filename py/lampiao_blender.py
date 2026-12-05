@@ -1,7 +1,6 @@
 """Ponte universal Blender → lampião (roda DENTRO do Blender, sem renderizar nada no Blender).
 
-Roda o script de cena original (blender_studio: Rolou o Dado, Roll the What If, Mini Mundi Lab, Nellinha Blox…)
-no Blender headless, mas troca `bpy.ops.render.render` por um exportador do estado AVALIADO do quadro:
+Roda o script de cena original no Blender headless, mas troca `bpy.ops.render.render` por um exportador do estado AVALIADO do quadro:
 transformações (F-Curves, restrições, drivers), visibilidade, câmera, luzes, materiais, poses de ossos de
 qualquer rig (inclusive montado por código) e pesos de shape keys. No fim grava scene.json + frames.jsonl e
 chama `lampiao render`.
@@ -157,7 +156,7 @@ def convert_mat(m):
     if out is None or not out.inputs['Surface'].is_linked:
         return d
     sh = out.inputs['Surface'].links[0].from_node
-    if sh.type == 'VALTORGB':      # cel do blender_studio: Diffuse → ShaderToRGB → ColorRamp(CONSTANT)
+    if sh.type == 'VALTORGB':      # cel/toon: Diffuse → ShaderToRGB → ColorRamp(CONSTANT)
         els = sh.color_ramp.elements
         d['base'] = rnd(els[-1].color[:3])
         d['rough'] = 1.0
@@ -666,7 +665,7 @@ def _out_name(p):
 
 def _final_out():
     """Mesmo nome de arquivo que o script pediu, sempre .jpg, dentro de FRAMES_DIR; se o script grava em várias
-    pastas (Nellinha: uma por cena), mantém o nome da pasta como subpasta."""
+    pastas (uma por cena), mantém o nome da pasta como subpasta."""
     if '--no-lugar' in ours:       # quadros reais exatamente onde o script pediu (só .jpg)
         for fr in St.frames:
             fr['out'] = os.path.splitext(fr['out'])[0] + '.jpg'

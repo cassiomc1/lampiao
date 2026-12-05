@@ -87,7 +87,7 @@ todos os quadros do `frames.jsonl`, então `--only`/`--every` dão o mesmo resul
 dos quadros.
 
 GLB: Y-up é convertido para Z-up como no importador do Blender; para "apoiar no chão com altura H", use um
-`empty` pai com `scale` e `loc` (o `py/lampiao_real.py` faz isso igual ao `import_asset`).
+`empty` pai com `scale` e `loc`.
 
 ## frames.jsonl
 
@@ -116,13 +116,13 @@ Uma linha por quadro. Tudo que muda **persiste** nos quadros seguintes.
 
 ## Ponte com os scripts do Blender
 
-### Qualquer script (blender_studio: Rolou o Dado, Roll the What If, Mini Mundi Lab, Nellinha Blox)
+### Qualquer script de cena do Blender
 
 `blender -b -P py/lampiao_blender.py -- <script.py> --out <pasta> [--frames-dir <pasta> | --no-lugar] [--so-exportar] -- <args do script>`
 
 Roda o script **no Blender de verdade** (headless), mas `bpy.ops.render.render` vira um exportador do estado avaliado
 do quadro: transformações (F-Curves, restrições, drivers, parentescos), visibilidade, câmera (lente, DOF), luzes,
-materiais (Principled/Emission/cel do blender_studio; texturas), mundo (HDRI, Light Path "Is Camera Ray"), look do AgX,
+materiais (Principled/Emission/cel; texturas), mundo (HDRI, Light Path "Is Camera Ray"), look do AgX,
 pose de ossos de qualquer armature (inclusive montada por código) e pesos de shape keys. Malhas comuns viram
 `prim: raw`; armatures (com as malhas filhas) e malhas com shape keys viram GLB em repouso + `bones`/`morph` por quadro.
 As cascas de contorno do `add_ink` viram o contorno de pós (`post.outline`). No caminho pedido pelo script fica um JPEG
@@ -130,9 +130,3 @@ As cascas de contorno do `add_ink` viram o contorno de pós (`post.outline`). No
 Limites: modificadores animados que não sejam armature/shape keys saem congelados; nós de material arbitrários
 (ruído, madeira procedural) viram a cor média; troca de texto 3D por quadro não é seguida.
 
-### Scripts do fósforo (API do `real.py`)
-
-`python3 py/rodar.py <cenas_real.py> --out <pasta> -- --mode long|short [--qa] [--capa] [--start N --end N]`
-(borrão de movimento 0,4 ligado fora do QA/capa; `LAMPIAO_MB=0` desliga, `LAMPIAO_MB_N` = sub-quadros, padrão 5)
-roda um script de cena escrito para o Blender (API do `real.py`) **sem mudar nada nele**: troca `bpy`, `mathutils`
-e `real` por versões que gravam `scene.json` + `frames.jsonl` e chama o `lampiao render`.

@@ -2,7 +2,7 @@
 name = "lampiao"
 version = "0.1.0"
 edition = "2021"
-description = "Renderizador 3D headless em Rust (wgpu) para agentes: cena JSON + quadros JSONL -> JPEG. Substitui o Blender/Cycles no pipeline do O Último Fósforo."
+description = "Renderizador 3D headless em Rust (wgpu) para agentes: cena JSON + quadros JSONL -> JPEG. Alternativa rápida ao Blender/Cycles."
 license = "PolyForm-Noncommercial-1.0.0"
 publish = false
 

@@ -829,7 +829,7 @@ impl World {
 }
 
 /// near do mapa de sombra = raio da luz (mín. 4 mm, máx. 5 cm): o que fica dentro da esfera da luz não faz sombra,
-/// como no Cycles, onde a esfera de raio R "vaza" por cascas finas (a chama em volta da luz da ponta do fósforo).
+/// como no Cycles, onde a esfera de raio R "vaza" por cascas finas (por exemplo, a chama em volta da luz de uma vela).
 pub fn shadow_near(r: f32) -> f32 {
     r.clamp(0.004, 0.05)
 }

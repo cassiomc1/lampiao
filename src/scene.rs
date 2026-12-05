@@ -190,7 +190,7 @@ pub enum Kind {
     },
     Glb {
         path: String,
-        /// chama pintada na textura vira emissão (máscara de brilho × altura) — mão com fósforo
+        /// chama pintada na textura vira emissão (máscara de brilho × altura) — ex.: vela ou fósforo aceso
         #[serde(default)]
         flame: Option<[f32; 4]>,
         #[serde(default)]

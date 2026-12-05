@@ -367,7 +367,7 @@ impl World {
                     let md = prim_cache
                         .entry(key.clone())
                         .or_insert_with(|| {
-                            Rc::new(match mesh {
+                            Rc::new(crate::mesh::debug_roundtrip(match mesh {
                                 Prim::Box { size } => geom::make_box(*size),
                                 Prim::Plane { size } => geom::make_plane(*size),
                                 Prim::Cyl { r, r2, h, v } => geom::make_cyl(*r, r2.unwrap_or(*r), *h, *v),
@@ -376,13 +376,13 @@ impl World {
                                     eprintln!("{{\"ev\":\"warn\",\"msg\":\"malha {path}: {e}\"}}");
                                     MeshData::default()
                                 }),
-                            })
+                            }))
                         })
                         .clone();
                     parts.push((md, mid(mat), key));
                 }
                 Kind::Grass { size, count, length, radius, mat, seed } => {
-                    let md = Rc::new(geom::make_grass(*size, *count, *length, *radius, *seed + i as u32));
+                    let md = Rc::new(crate::mesh::debug_roundtrip(geom::make_grass(*size, *count, *length, *radius, *seed + i as u32)));
                     parts.push((md, mid(mat), format!("grass{i}")));
                 }
                 Kind::Glb { path, flame, .. } => {

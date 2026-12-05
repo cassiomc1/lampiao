@@ -7,6 +7,7 @@ mod nodes;
 mod parity;
 mod pt;
 mod geom;
+mod mesh;
 mod mcp;
 mod gpu;
 mod scene;

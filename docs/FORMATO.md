@@ -12,6 +12,7 @@ lampiao spec           # este texto
 
 O programa escreve `<pasta>/fNNNN.jpg` (ou o `out` do quadro) e eventos JSON no stderr, um por linha:
 `{"ev":"load",...}`, `{"ev":"frame","f":..,"ms_per_frame":..}` (a cada 25), `{"ev":"done",...}`, `{"ev":"error","msg":..}`.
+Se o caminho terminar em `.png`, a saída é PNG com alfa (para o `post.transparent`); senão é JPEG.
 Código de saída 0 = ok.
 
 ## scene.json
@@ -20,7 +21,8 @@ Código de saída 0 = ok.
 {
   "width": 1280, "height": 720, "ss": 2, "fps": 20, "quality": 93,
   "world": {"hdr": "/caminho/ceu.hdr", "color": [0.02,0.03,0.05], "dawn_color": [0.55,0.62,0.72], "cam_color": [0.01,0.02,0.05]},
-  "post": {"bloom": 0.06, "bloom_threshold": 1.0, "look": "agx_punchy", "bounce": 0.02,
+  "post": {"bloom": 0.06, "bloom_threshold": 1.0, "look": "agx_punchy", "bounce": 0.02, "gi": 0.0,
+           "transparent": false,
            "fog_steps": 48, "shadow_res": 1024, "shadow_layers": 32, "sky_probes": 8,
            "motion_blur": 0, "mb_samples": 6, "outline": 0, "outline_px": 1.5, "outline_color": [0,0,0],
            "gravity": 1.0, "fog_border_dark": false},
@@ -35,6 +37,11 @@ Código de saída 0 = ok.
   Blender a ±2 níveis de 8 bits.
 - `world.cam_color`: fundo visto só pela câmera (o truque Light Path "Is Camera Ray"); o HDRI/`color` segue iluminando.
 - `bounce`: luz indireta aproximada (o lampião não faz rebatimentos de verdade).
+- `gi`: luz indireta **por tela** (SSGI, um rebatimento como o "bounce" do Cycles): a cor já iluminada do que está
+  em volta vira luz no objeto, com a cor da parede/chão vazando (0 = desliga; 0,3–0,6 é natural). Custa um passe a
+  meia resolução e uma soma no HDR; não vê o que está fora do quadro.
+- `transparent`: film transparente (Cycles: Film > Transparent): o fundo (céu e `cam_color`) sai com alfa 0. Só
+  aparece em saída `.png` (JPEG não tem alfa).
 - `shadow_layers`: orçamento de mapas de sombra por quadro (luz pontual 6, spot/área/sol 1). Menos é mais rápido.
 - `sky_probes`: oclusão do céu (mapas de sombra vindos de N direções do céu): interiores deixam de receber o céu. 0 desliga.
 - `motion_blur`: fração do quadro com obturador aberto (0 = desliga; 0.5 como o Blender). Renderiza `mb_samples`
@@ -60,9 +67,10 @@ Código de saída 0 = ok.
 | `bump` | 0.6 | força do relevo |
 | `wet` | 0 | chão molhado: poças lisas e escuras (0..1) |
 | `plaster` | — | reboco procedural com manchas nesta cor |
-| `alpha_test` | false | recorte pelo alfa da textura (cartões 2D, letras) |
+| `alpha_test` | false | recorte pelo alfa da textura (cartões 2D, letras); a **sombra também é recortada** (sombra vazada, como as sombras Alpha do Cycles) |
 | `toon` | 0 | cel/toon: nº de faixas de luz (2–4); 0 = sombreado normal |
 | `unlit` | false | só emissão (material só com Emission no Blender): sem luz nem reflexo |
+| `sss`, `sss_radius` | 0, 0.01 | subsurface do Cycles: `sss` = peso 0..1 (luz que entra na pele/cera e sai manchada), `sss_radius` = raio de difusão em metros (pele ~0.01, cera ~0.02) |
 
 ### objeto
 
@@ -79,6 +87,12 @@ O índice do objeto na lista é o id usado em `frames.jsonl`.
 | `text` | `body`, `size` (altura em m), `font` (.ttf), `align_x` LEFT/CENTER/RIGHT, `align_y`, `mat` — plano com as letras, de frente para +Z |
 | `grass` | capim (lâminas) num retângulo: `size` [x,y], `count`, `length`, `radius`, `mat`, `seed` |
 | `rain` | chuva: `drops` = lista de `[x, y, z0, altura, velocidade]`; cada gota cai com o tempo do quadro; `mat` |
+| `instance` | cópia de outro objeto (Alt+D / coleção instanciada do Blender): `of` (índice de um objeto anterior), `grid` (`[nx,ny,nz]`), `spacing` (m entre cópias, centradas na origem do objeto), `jitter` (m), `spin` (rad), `seed` — a malha é uma só e as cópias são matrizes na GPU; a origem pode ter `hide: true` e servir só de protótipo |
+
+Visibilidade aos raios (Cycles: Object Properties > Visibility), comum a qualquer objeto:
+`"vis": {"cam": true, "shadow": true, "diffuse": true, "glossy": true}` — `cam: false` esconde da câmera (o objeto
+continua fazendo sombra), `shadow: false` não faz sombra, `diffuse`/`glossy: false` = o objeto não recebe luz
+difusa/especular (só céu e emissão).
 
 Física: qualquer objeto sem pai pode ter `"rigid": {"type": "active"|"passive", "size": [x,y,z] | "radius": r,
 "center": [..], "bounce": 0.35, "friction": 0.5, "mass": 1, "vel": [..], "spin": [..]}`. Sem `size`/`radius` usa a
@@ -105,7 +119,7 @@ Uma linha por quadro. Tudo que muda **persiste** nos quadros seguintes.
 
 - `t`: tempo em segundos (chuva); padrão `f / fps`.
 - `env.world`: força do céu; `dawn`: mistura com `dawn_color`; `env_rot`: giro do HDRI (rad); `exposure`: stops.
-- `width`/`height`/`out`: só para este quadro (capas).
+- `width`/`height`/`out`: só para este quadro (capas). `out` terminando em `.png` grava PNG com alfa (o resto é JPEG).
 - `cam.fstop` liga a profundidade de campo (abertura f/, sensor de 36 mm); `cam.focus` = distância de foco em m
   (padrão: distância até o `target`, como o foco no alvo do Blender).
 - `anim_t`: tempo da animação de um GLB (s), em vez de `t × anim_speed + anim_offset`.

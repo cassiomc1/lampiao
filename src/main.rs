@@ -27,6 +27,7 @@ uso:
 
 render regrava os quadros selecionados por padrão. --skip-existing é retomada explícita:
 use somente após validar que cena, quadros e parâmetros do render não mudaram.
+Saída .jpg = JPEG; .png = PNG com alfa (post.transparent, como o Film > Transparent do Cycles).
 
 eventos no stderr (JSON por linha): load, frame (a cada 25), done, error";
 
@@ -88,6 +89,45 @@ fn write_jpeg(path: &str, w: u32, h: u32, rgba: &[u8], quality: u8) -> anyhow::R
     result.with_context(|| format!("JPEG {path}"))
 }
 
+/// PNG com alfa (o film transparente do Cycles só aparece nele, não no JPEG).
+fn write_png(path: &str, w: u32, h: u32, rgba: &[u8]) -> anyhow::Result<()> {
+    static NEXT_TMP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let id = NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = format!("{path}.{}.{id}.tmp", std::process::id());
+    let mut created = false;
+    let result = (|| -> anyhow::Result<()> {
+        anyhow::ensure!(
+            (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4)) == Some(rgba.len()),
+            "tamanho RGBA inválido para {w}x{h}"
+        );
+        if let Some(d) = std::path::Path::new(path).parent() {
+            std::fs::create_dir_all(d).context("criar pasta de saída")?;
+        }
+        let f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)
+            .context("criar PNG temporário")?;
+        created = true;
+        let mut bw = std::io::BufWriter::new(f);
+        image::write_buffer_with_format(&mut bw, rgba, w, h, image::ExtendedColorType::Rgba8, image::ImageFormat::Png)
+            .context("codificar PNG")?;
+        bw.flush().context("gravar PNG temporário")?;
+        drop(bw);
+        std::fs::rename(&tmp, path).context("renomear PNG temporário")?;
+        Ok(())
+    })();
+    if created && result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.with_context(|| format!("PNG {path}"))
+}
+
+fn write_image(path: &str, w: u32, h: u32, rgba: &[u8], quality: u8) -> anyhow::Result<()> {
+    if path.to_ascii_lowercase().ends_with(".png") {
+        write_png(path, w, h, rgba)
+    } else {
+        write_jpeg(path, w, h, rgba, quality)
+    }
+}
+
 fn jpeg_workers(threads: usize, quality: u8) -> (mpsc::SyncSender<JpegJob>, Vec<JpegWorker>) {
     let (tx, rx) = mpsc::sync_channel::<JpegJob>(threads * 2);
     let rx = Arc::new(Mutex::new(rx));
@@ -99,7 +139,7 @@ fn jpeg_workers(threads: usize, quality: u8) -> (mpsc::SyncSender<JpegJob>, Vec<
             loop {
                 let job = rx.lock().unwrap().recv();
                 let Ok((path, w, h, rgba)) = job else { break };
-                write_jpeg(&path, w, h, &rgba, quality)?;
+                write_image(&path, w, h, &rgba, quality)?;
                 completed += 1;
             }
             Ok(completed)
@@ -285,6 +325,20 @@ mod jpeg_tests {
             assert_eq!(image::open(dir.file(&format!("{n}.jpg"))).unwrap().width(), 2);
         }
         assert_no_temps(&dir.0);
+    }
+
+    #[test]
+    fn writes_valid_png_with_alpha_and_replaces_existing() {
+        let dir = TempDir::new();
+        let path = dir.file("nested/frame.png");
+        write_image(&path, 2, 2, &[255; 16], 93).unwrap();
+        let image = image::open(&path).unwrap().to_rgba8();
+        assert_eq!(image.dimensions(), (2, 2));
+        assert_eq!(image.get_pixel(0, 0).0, [255; 4]);
+        write_image(&path, 1, 1, &[0, 0, 0, 0], 93).unwrap();
+        let image = image::open(&path).unwrap().to_rgba8();
+        assert_eq!(image.get_pixel(0, 0).0, [0, 0, 0, 0]);
+        assert_no_temps(Path::new(&path).parent().unwrap());
     }
 
     #[test]

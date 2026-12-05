@@ -87,7 +87,8 @@ fn agx(c: vec3f, punchy: bool) -> vec3f {
 
 @fragment
 fn fs_tone(i: FsOut) -> @location(0) vec4f {
-    var c = textureSampleLevel(src, smp, i.uv, 0.).rgb * pp.prm.w;
+    let s = textureSampleLevel(src, smp, i.uv, 0.);
+    var c = s.rgb * pp.prm.w;
     if (pp.prm.z != 0.0) {
         c += textureSampleLevel(bloom, smp, i.uv, 0.).rgb * pp.prm.z;
     }
@@ -97,5 +98,5 @@ fn fs_tone(i: FsOut) -> @location(0) vec4f {
     let tc = (u * (n - 1.0) + 0.5) / n;
     let nz = f32(textureDimensions(lut).z);
     let o = textureSampleLevel(lut, smp, vec3f(tc.xy, (tc.z * n + pp.prm.y * n) / nz), 0.0).rgb;
-    return vec4f(o, 1.0);
+    return vec4f(o, s.a);
 }

@@ -15,6 +15,7 @@ struct Frame {
     misc: vec4f,      // nº de névoas, passos da névoa, limiar do bloom, índice do quadro
     bounce: vec4f,    // irradiância indireta aproximada (rgb)
     cam_bg: vec4f,    // fundo só-câmera (rgb), w liga
+    flags: vec4f,     // x film transparente (Cycles: Film > Transparent)
     fogs: array<Fog, 4>,
 };
 struct Light {

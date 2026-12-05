@@ -2,6 +2,7 @@
 //! Entrada: scene.json + frames.jsonl. Saída: JPEGs + eventos JSON (uma linha por evento) no stderr.
 mod anim;
 mod physics;
+mod nodes;
 mod pt;
 mod geom;
 mod gpu;
@@ -45,7 +46,7 @@ fn main() {
             println!("{}", include_str!("../docs/FORMATO.md"));
             Ok(())
         }
-        Some("probe") => gpu::Gpu::new(256).map(|g| println!("{{\"gpu\":{:?}}}", g.info)),
+        Some("probe") => gpu::Gpu::new(256, &nodes::empty()).map(|g| println!("{{\"gpu\":{:?}}}", g.info)),
         _ => {
             eprintln!("{USO}");
             std::process::exit(2)

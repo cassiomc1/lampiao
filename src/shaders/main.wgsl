@@ -72,6 +72,18 @@ fn bz(p: vec3f, s: vec3f) -> vec2f { return vec2f(s.z * p.y, -p.x); }
 
 struct FOut { @location(0) c: vec4f };
 
+// textura do material para o nó `image` (0 cor, 1 emissão/extra, 2 relevo); UV sem ligação usa as derivadas do UV
+fn n_img(slot: u32, uv: vec2f, lk: u32, c: NCtx) -> vec4f {
+    if (lk == 0u) {
+        if (slot == 1u) { return textureSampleGrad(t_extra, s_rep, uv, c.duvx, c.duvy); }
+        if (slot == 2u) { return textureSampleGrad(t_bump, s_rep, uv, c.duvx, c.duvy); }
+        return textureSampleGrad(t_albedo, s_rep, uv, c.duvx, c.duvy);
+    }
+    if (slot == 1u) { return textureSampleLevel(t_extra, s_rep, uv, 0.0); }
+    if (slot == 2u) { return textureSampleLevel(t_bump, s_rep, uv, 0.0); }
+    return textureSampleLevel(t_albedo, s_rep, uv, 0.0);
+}
+
 @fragment
 fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
     let m = mats[u32(i.prm.x)];
@@ -82,6 +94,7 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
     let op = i.opos * sc;
     let dopx = dpdx(op); let dopy = dpdy(op);
     let dpx = dpdx(i.wpos); let dpy = dpdy(i.wpos);
+    let ruvx = dpdx(i.uv); let ruvy = dpdy(i.uv);
     let gen_z = i.gen.z;
 
     var n = normalize(i.nrm);
@@ -113,6 +126,18 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
         texc = t.rgb;
         albedo = t.rgb * m.tint.rgb;
         alpha *= t.a;
+    }
+    // nós de material (grafo do JSON): sobrepõem as saídas que o grafo liga
+    let gid = u32(m.x.x + 0.5);
+    var gf = 0u; var gemit = vec3f(0.0); var gh = 0.0;
+    var transm = m.p0.z;
+    if (gid > 0u) {
+        var cx: NCtx;
+        cx.gen = i.gen; cx.obj = i.opos; cx.uv = i.uv; cx.wpos = i.wpos; cx.n = n; cx.v = v; cx.t = fr.cam_pos.w;
+        cx.mi = u32(i.prm.x); cx.duvx = ruvx; cx.duvy = ruvy;
+        let go = node_graph(gid, cx, NOut(albedo, alpha, rough, metal, vec3f(0.0), 0.0, transm, 0u));
+        albedo = go.base; alpha = go.alpha; rough = go.rough; metal = go.metal; transm = go.transm;
+        gf = go.flags; gemit = go.emit; gh = go.height;
     }
     if (m.g.x > 0.5 && alpha < 0.5) { discard; }
     // relevo por textura de altura (ou normal map do GLB)
@@ -157,6 +182,7 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
         let mr = textureSampleGrad(t_extra, s_rep, uv, duvx, duvy);
         rough *= mr.g; metal *= mr.b;
     }
+    if ((gf & NF_HEIGHT) != 0u) { height = gh; has_h = true; hk = m.x.y; }
     let dhx = dpdx(height); let dhy = dpdy(height);   // fluxo uniforme
     if (has_h) {   // bump de Mikkelsen pelas derivadas de tela
         let dbx = dhx * hk; let dby = dhy * hk;
@@ -175,13 +201,13 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
     if (m.f.z > 0.5) {
         emission = textureSampleGrad(t_extra, s_rep, uv, duvx, duvy).rgb * ek;
     }
+    if ((gf & NF_EMIT) != 0u) { emission = gemit * ek; }
     if (m.flame.y > 0.0 && i.prm.z > 0.0) {   // chama pintada: brilho alto × perto do topo do modelo
         let lum = dot(texc, vec3f(0.2126, 0.7152, 0.0722));
         let mk = clamp((lum - m.flame.x) / (m.flame.y - m.flame.x), 0.0, 1.0) * clamp((gen_z - m.flame.z) / (m.flame.w - m.flame.z), 0.0, 1.0);
         emission += texc * mk * i.prm.z;
     }
 
-    let transm = m.p0.z;
     if (m.g.z > 0.5) {   // só emissão
         var ou: FOut;
         ou.c = vec4f(emission, alpha);

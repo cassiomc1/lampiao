@@ -1,29 +1,30 @@
 # lampião
 
-Renderizador 3D **headless** em Rust (wgpu: Metal no Mac, Vulkan no Linux/Colab) para **agentes**: a cena é um
-arquivo, o comando é outro, e o resultado são imagens + eventos JSON no stderr. Sem interface gráfica, sem `.blend` e sem
-programa com janela — substitui o Blender/Cycles onde não há mão humana no meio (quadros, vídeos, variações e conferências
-em lote), com um formato próprio, determinístico: o mesmo arquivo dá a mesma imagem.
+Headless 3D renderer in Rust (wgpu: Metal on Mac, Vulkan on Linux/Colab) for **agents**: the scene is a file,
+the command is another, and the result are images + JSON events on stderr. No graphical interface, no `.blend` and no
+windowed program — replaces Blender/Cycles where there is no human hand in the loop (frames, videos, variations and batch
+checks), with its own deterministic format: the same file gives the same image.
 
-- **Entrada:** `scene.json` (cena inteira) + `frames.jsonl` (um quadro por linha, só o que muda; mudanças persistem).
-  Formato completo em [`docs/FORMATO.md`](docs/FORMATO.md) ou `lampiao spec` — metros, Z para cima, radianos, lente em mm.
-- **Malhas:** GLB/glTF (textura, normal map, metal/rugosidade, esqueleto, shape keys), primitivas (caixa, plano,
-  cone/cilindro, esfera), malha bruta (`prim: "raw"`), texto TTF, capim, chuva e instâncias (`kind: "instance"`).
-- **Saída:** `<pasta>/fNNNN.jpg` (JPEG) ou `.png` (PNG com alfa, `post.transparent`), mais eventos JSON no stderr.
-- **Snapshot:** `lampiao snapshot snapshot.json --out quadro.png` renderiza um `RemoteSceneSnapshot` do DuMalEngine
-  (Three.js, Y para cima) ou qualquer JSON no mesmo formato; aceita `-` para ler do stdin.
-- **Agentes:** veja [`AGENTS.md`](AGENTS.md).
+![lampião hero render](hero_out/f0001.jpg)
+
+- **Input:** `scene.json` (full scene) + `frames.jsonl` (one line per frame, only what changes; changes persist).
+  Full format in [`docs/FORMATO.md`](docs/FORMATO.md) or `lampiao spec` — meters, Z up, radians, lens in mm.
+- **Meshes:** GLB/glTF (texture, normal map, metal/roughness, skeleton, shape keys), primitives (box, plane,
+  cone/cylinder, sphere), raw mesh (`prim: "raw"`), TTF text, grass, rain and instances (`kind: "instance"`).
+- **Output:** `<folder>/fNNNN.jpg` (JPEG) or `.png` (PNG with alpha, `post.transparent`), plus JSON events on stderr.
+- **Snapshot:** `lampiao snapshot snapshot.json --out frame.png` renders a `RemoteSceneSnapshot` from DuMalEngine
+  (Three.js, Y up) or any JSON in the same format; accepts `-` to read from stdin.
 
 ```bash
 cargo build --release
 ./target/release/lampiao render scene.json frames.jsonl --out frames
-./target/release/lampiao snapshot snapshot.json --out quadro.png
+./target/release/lampiao snapshot snapshot.json --out frame.png
 ./target/release/lampiao spec
 ```
 
-## Exemplo
+## Example
 
-`scene.json` (cena inteira; caminhos relativos à pasta dele):
+`scene.json` (full scene; relative paths to its folder):
 
 ```json
 {
@@ -31,112 +32,136 @@ cargo build --release
   "post": {"gi": 0.4, "bounce": 0.02},
   "world": {"color": [0.02, 0.03, 0.05]},
   "materials": {
-    "chao": {"base": [0.82, 0.82, 0.82], "rough": 0.6},
-    "parede": {"base": [0.12, 0.65, 0.2], "rough": 0.6},
-    "pele": {"base": [1.0, 0.74, 0.62], "rough": 0.45, "sss": 0.6, "sss_radius": 0.012}
+    "floor": {"base": [0.82, 0.82, 0.82], "rough": 0.6},
+    "wall": {"base": [0.12, 0.65, 0.2], "rough": 0.6},
+    "skin": {"base": [1.0, 0.74, 0.62], "rough": 0.45, "sss": 0.6, "sss_radius": 0.012}
   },
   "objects": [
-    {"name": "chao", "kind": "mesh", "mesh": {"prim": "plane", "size": [16, 16]}, "mat": "chao"},
-    {"name": "parede", "kind": "mesh", "mesh": {"prim": "box", "size": [10, 0.2, 4]}, "loc": [0, 3.5, 2], "mat": "parede"},
-    {"name": "sol", "kind": "light", "type": "SUN", "energy": 4, "size": 0.08, "rot": [0.9, 0.2, 0.5]},
-    {"name": "esfera", "kind": "mesh", "mesh": {"prim": "sphere", "r": 0.5}, "loc": [0, 0, 0.5], "mat": "pele"},
-    {"name": "tronco", "kind": "mesh", "mesh": {"prim": "cyl", "r": 0.07, "h": 1.8}, "loc": [0, 0, 0.9], "hide": true},
-    {"name": "arvores", "kind": "instance", "of": 4, "grid": [4, 3, 1], "spacing": [1.2, 1.2, 0],
+    {"name": "floor", "kind": "mesh", "mesh": {"prim": "plane", "size": [16, 16]}, "mat": "floor"},
+    {"name": "wall", "kind": "mesh", "mesh": {"prim": "box", "size": [10, 0.2, 4]}, "loc": [0, 3.5, 2], "mat": "wall"},
+    {"name": "sun", "kind": "light", "type": "SUN", "energy": 4, "size": 0.08, "rot": [0.9, 0.2, 0.5]},
+    {"name": "sphere", "kind": "mesh", "mesh": {"prim": "sphere", "r": 0.5}, "loc": [0, 0, 0.5], "mat": "skin"},
+    {"name": "trunk", "kind": "mesh", "mesh": {"prim": "cyl", "r": 0.07, "h": 1.8}, "loc": [0, 0, 0.9], "hide": true},
+    {"name": "trees", "kind": "instance", "of": 4, "grid": [4, 3, 1], "spacing": [1.2, 1.2, 0],
      "jitter": 0.3, "spin": 3.14, "seed": 7, "loc": [-3.4, 1.8, 0]}
   ]
 }
 ```
 
-`frames.jsonl` (só o que muda, uma linha por quadro; `mat` por material e `set` por objeto):
+`frames.jsonl` (only what changes, one line per frame):
 
 ```jsonl
 {"f": 1, "cam": {"pos": [-5, -6, 2.5], "target": [0, 0, 0.9], "lens": 42}}
 {"f": 2, "cam": {"pos": [0, -7, 2.5], "target": [0, 0, 0.9], "lens": 42}, "env": {"dawn": 0.3}}
 ```
 
-A árvore (`of: 4`) é só um protótipo `hide`: a malha é uma e as 12 cópias são matrizes na GPU, na posição do
-protótipo (`loc`), com deslocamento e giro determinísticos (`jitter`, `spin`, `seed`). `"vis": {"cam": false}` deixa
-um objeto invisível à câmera mas ainda fazendo sombra (shadow catcher). Com `post.transparent`, grave `.png` (ponha
-`out` terminando em `.png` em cada quadro) para o alfa 0 do fundo aparecer — `.jpg` não tem alfa.
+The tree (`of: 4`) is just a prototype `hide`: the mesh is one and the 12 copies are GPU matrices at the prototype position
+(`loc`), with deterministic displacement and spin (`jitter`, `spin`, `seed`). `"vis": {"cam": false}` makes an object
+invisible to camera but still casts shadow (shadow catcher). With `post.transparent`, save `.png` (put `out` ending in `.png`
+per frame) for the 0 alpha of the background to appear — `.jpg` has no alpha.
 
-## O que faz
+## What it does
 
-| recurso | como |
+| resource | how |
 |---|---|
-| GLB com textura, normal map e metal/rugosidade | `gltf`, Y-up → Z-up |
-| primitivas | caixa, plano, cone/cilindro, esfera, malha bruta (`prim: "raw"`) |
-| materiais | PBR (GGX), textura + relevo (UV ou triplanar), reboco procedural, chão molhado, vidro/embaçado, emissão, chama pintada, subsurface (`sss`, `sss_radius`) |
-| luzes | ponto, spot, sol e área em watts, sombras (cubo para pontuais, PCF) e sombra recortada pelo alfa (folhas, grades) |
-| céu | HDRI equiretangular + irradiância difusa, mistura de amanhecer, giro e cor de fundo só-câmera |
-| névoa volumétrica | raymarch com espalhamento de Henyey-Greenstein e sombras das luzes |
-| chuva, capim e instâncias | `kind: "rain"`, `"grass"` e `"instance"`: a malha é uma só e as cópias são matrizes na GPU |
-| texto 3D | letras rasterizadas (TTF) num plano |
-| câmera | profundidade de campo (f/, foco no alvo), borrão de movimento por sub-quadros |
-| estilo | cel/toon por material, contorno de tinta nas silhuetas |
-| personagens | esqueleto/skin glTF, animação de nós, shape keys (morph targets) e pose de ossos por quadro |
-| física | corpo rígido pré-calculado (rapier3d): quedas, quiques, rampas, gravidade ajustável |
-| luz | oclusão do céu (interiores escuros), luz esférica com raio, indireta por tela (`gi`, um rebatimento) |
-| path tracing | `post.engine: "path"`: rebatimentos reais, vidro com refração, sombras macias, DoF de lente fina, relevo e normal map, denoiser; determinístico |
-| passes (AOV) | `post.aov`: profundidade (cm), normal, albedo, id de objeto e de material em PNG ao lado de cada quadro, nos dois motores |
-| visibilidade aos raios | `vis` por objeto (câmera, sombra, difusa, brilho) |
-| pós | bloom em cadeia de mips, exposição, AgX (LUT 3D), superamostragem 2×, film transparente (PNG com alfa) |
-| saída | JPEG/PNG em paralelo, `--skip-existing`, `--only A-B`, `--every N`, `--threads N`, resolução própria por quadro |
+| GLB with texture, normal map and metal/roughness | `gltf`, Y-up → Z-up |
+| primitives | box, plane, cone/cylinder, sphere, raw mesh (`prim: "raw"`) |
+| materials | PBR (GGX), texture + relief (UV or triplanar), procedural plaster, wet ground, glass/blurry, emission, painted flame,
+  subsurface (`sss`, `sss_radius`) |
+| lights | point, spot, sun and area in watts, shadows (cube for point lights, PCF) and alpha-cut shadow (leaves, grilles) |
+| sky | equirectangular HDRI + diffuse irradiance, dawn mix, giro and camera-only background color |
+| volumetric fog | ray-march with Henyey-Greenstein scattering and light shadows |
+| rain, grass and instances | `kind: "rain"`, `"grass"` and `"instance"`: mesh is one, copies are GPU matrices |
+| 3D text | rasterized letters (TTF) on a plane |
+| camera | depth of field (f/, focus at target), motion blur per sub-frames |
+| style | cel/toon per material, ink outline on silhouettes |
+| characters | skeleton/skin glTF, node animation, shape keys (morph targets) and per-frame bone pose |
+| physics | pre-calculated rigid body simulation (rapier3d): falls, kicks, ramps, adjustable gravity |
+| light | sky occlusion (dark interiors), spherical light with radius, screen-space indirect (`gi`, one bounce) |
+| path tracing | `post.engine: "path"`: real bounces, glass with refraction, soft shadows, thin-lens DoF, relief and normal map,
+  denoiser; deterministic |
+| AOV passes | `post.aov`: depth (cm), normal, albedo, object and material id as PNG next to each frame, both engines |
+| ray visibility | `vis` per object (camera, shadow, diffuse, glossy) |
+| post | mipmap bloom chain, exposure, AgX (3D LUT), 2× supersampling, film transparent (PNG with alpha) |
+| material node graph | JSON node graph per material (`nodes` + `out` in `materials.*`): coord, time, noise, voronoi, wave, checker,
+  gradient, brick, image, ramp, math, vmath, mix, hsv, invert, bright_contrast, gamma, rgb_to_bw, separate, combine, mapping,
+  map_range, clamp, fresnel, layer_weight; outputs `base`/`alpha`/`rough`/`metal`/`emit`/`height`/`transm`;
+  `height` enters as relief in raster (screen-space derivatives) and in path (finite differences); see full table in
+  `docs/FORMATO.md` |
+| output | JPEG/PNG in parallel, `--skip-existing`, `--only A-B`, `--every N`, `--threads N`, per-frame resolution |
 
-## Velocidade (medida)
+## Speed (measured)
 
-| cena | lampião (Apple M2 integrado) | ray tracer de referência (32 spp + denoise, NVIDIA L4) |
+| scene | lampião (Apple M2 integrated) | reference ray tracer (32 spp + denoise, NVIDIA L4) |
 |---|---|---|
-| exterior 1280×720, névoa + faróis + chuva | **0,15 s/quadro** | ~5 s/quadro |
-| exterior 720×1280, mesma cena | **0,21 s/quadro** | ~3–5 s/quadro |
-| exterior 1280×720 com borrão de movimento (5 sub-quadros) | ~1 s/quadro | — |
+| exterior 1280×720, fog + headlights + rain | **0.15 s/frame** | ~5 s/frame |
+| exterior 720×1280, same scene | **0.21 s/frame** | ~3–5 s/frame |
+| exterior 1280×720 with motion blur (5 sub-frames) | ~1 s/frame | — |
+| scene with node graphs, load (raster, M2 integrated) | ~0.97 s (with graphs) vs ~0.05 s (without) — WGSL compile + GPU shader | — |
 
-(com oclusão do céu e sombras macias ligadas; o borrão de movimento multiplica o custo pelo nº de sub-quadros; sem
-denoiser — o render é determinístico, não faz falta. O `gi` custa um passe a meia resolução e uma soma no HDR, só quando
-ligado.)
+(com sky occlusion and soft shadows on; motion blur multiplies cost by sub-frame count; no denoiser — render is deterministic,
+no denoiser needed. `gi` costs a half-res pass and HDR sum, only when enabled.)
 
-## Limites
+## Limits
 
-- no raster, iluminação global de um rebatimento por tela (`post.gi`): só vê o que está no quadro — tetos, cantos e
-  interiores fechados ficam mais escuros; use `post.engine: "path"` quando a luz rebatida importar (mais lento,
-  sem névoa/borrão de movimento/contorno por enquanto — veja `docs/FORMATO.md`);
-- subsurface aproximado (difusão por wrap e translucidez, não um "random walk");
-- passes só de profundidade, normal, albedo e ids (sem névoa, sombra ou vetor de movimento; sem EXR); formas de luz de área (retângulo/disco), absorção
-  volumétrica, deslocamento e portais de luz;
-- `instance`: a cópia parte da posição do protótipo no carregamento (uma pose de esqueleto animada não vai junto);
-- sem modificador procedural (bevel é ignorado) e sem nós de material arbitrários: o material é o que está no formato;
-- a sombra recortada pelo alfa é binária (alfa < 0,5): o vidro faz sombra opaca;
-- calibrado contra um ray tracer de referência: ponto, esfera grande, área e sol batem a ±2 níveis de 8 bits; a borda do
-  cone do spot sai ~10 níveis mais clara;
-- luz dentro de uma casca fina (por exemplo, a ponta de uma chama): a esfera da luz "vaza" pela casca na referência. Aqui o
-  mapa de sombra ignora o que está dentro do raio da luz, e as sombras macias (PCSS) valem para qualquer raio.
+- in raster, screen-space global illumination (`post.gi`): only sees what's in the frame — ceilings, closed interiors get darker;
+  use `post.engine: "path"` when indirect light matters (slower, no fog/motion blur/outline yet — see `docs/FORMATO.md`);
+- approximated subsurface (diffusion via wrap and translucency, not a "random walk");
+- passes only depth, normal, albedo and ids (no fog, shadow or motion vector; area light shapes: rectangle/disc, volumetric
+  absorption, displacement and light portals);
+- `instance`: copy takes prototype position on load (an animated skeleton pose does not come along);
+- no procedural modifier (bevel is ignored);
+- alpha-cut shadow is binary (alpha < 0.5): glass casts opaque shadow;
+- calibrated against reference ray tracer: point, large sphere, area and sun match within ±2 8-bit levels; spot cone edge
+  ~10 levels lighter;
+- light inside a thin shell (e.g., flame tip): reference light "leaks" through the shell. Here the shadow map ignores what's
+  inside the light radius, and soft shadows (PCSS) apply to any ray.
 
-## Rumo a Blender + Cycles
+## Roadmap to Blender + Cycles
 
-O plano para cobrir o que o Blender e o Cycles fazem, sem interface e sem programa externo, está em
+The plan to cover what Blender and Cycles do, without interface and without external program, is in
 [`docs/ROTEIRO.md`](docs/ROTEIRO.md).
 
-## Vindo de uma cena do Blender (opcional)
+## From a Blender scene (optional)
 
-Se a cena já existe como script do Blender, a ponte roda o script **no Blender instalado** (headless, `blender -b`), avalia
-cada quadro e grava `scene.json` + `frames.jsonl` (transformações, câmera, luzes, materiais, mundo, ossos e shape keys); o
-lampião renderiza sozinho depois. É o único ponto do projeto que usa outro programa: serve para migrar cenas prontas — uma
-cena nova vai direto no `scene.json`, sem Blender.
+If the scene already exists as a Blender script, the bridge runs the script **in the installed Blender** (headless, `blender -b`),
+evaluates each frame and writes `scene.json` + `frames.jsonl` (transforms, camera, lights, materials, world, bones and shape keys);
+the lampião then renders on its own. It is the only project point that uses another program: it serves to migrate ready-made scenes —
+a new scene goes straight into `scene.json`, without Blender.
 
 ```bash
-blender -b -P py/lampiao_blender.py -- cena.py --out pasta
-./target/release/lampiao render pasta/scene.json pasta/frames.jsonl --out frames
+blender -b -P py/lampiao_blender.py -- <script.py> --out <folder> [--frames-dir <folder> | --no-lugar] [--so-exportar] -- <script args>
 ```
 
-Limites ao migrar: modificadores animados (exceto armature/shape keys) saem congelados; texturas procedurais viram cor
-média; texto 3D que muda por quadro não é seguido.
+`bpy.ops.render.render` becomes an exporter of the evaluated frame state: transforms (F-Curves, constraints, drivers, parents),
+visibility, camera (lens, DOF), lights, materials (Principled/Emission/cel; textures), world (HDRI, Light Path "Is Camera Ray"), AgX look,
+bone pose of any armature (including code-built ones) and shape key weights. Common meshes become `prim: raw`; armatures (with
+child meshes) and meshes with shape keys become rest-pose GLB + `bones`/`morph` per frame. `add_ink` outline shells become post outline
+(`post.outline`). The path requested by the script gets a temporary 1×1 JPEG (the script can check the file); `--no-lugar` makes
+lampião write real frames there.
+Limits: animated modifiers other than armature/shape keys come out frozen; procedural textures become average color; 3D text that
+changes per frame is not tracked.
 
-## Testes
+## Limits
 
-`cargo test --release` — 36 testes: validação WGSL de todos os shaders, ordem dos campos do uniforme do quadro,
-instâncias, visibilidade aos raios, PNG com alfa, BVH, shader do path tracer, codificação dos passes e derivadas de tela antes de qualquer saída nos fragment shaders.
+- no raster, screen-space GI (`post.gi`): only sees what's in the frame
+- approximated subsurface
+- passes only depth, normal, albedo and ids (no fog, shadow or motion vector; area light shapes: rectangle/disc, volumetric
+  absorption, displacement and light portals)
+- `instance`: copy takes prototype position on load (an animated skeleton pose does not come along)
+- no procedural modifier (bevel ignored)
+- alpha-cut shadow is binary (alpha < 0.5): glass casts opaque shadow
+- calibrated against reference ray tracer
+- light inside a thin shell leaks in reference
+
+## Tests
+
+`cargo test --release` — 40 tests: WGSL validation of all shaders, frame uniform field order,
+instances, ray visibility, PNG with alpha, BVH, path tracer shader, pass encoding and screen-space derivatives before any
+output in fragment shaders.
 
 ## Colab / Linux
 
-Precisa de Vulkan: no Colab L4 instale `libnvidia-gl-<versão do driver>` e `vulkan-tools`/`libvulkan1`.
-`colab/setup.sh` faz tudo (driver Vulkan, Rust, build, `lampiao probe`) a partir de `/content/lp.tgz`.
-**Ainda não testado no L4.**
+Need Vulkan: on Colab L4 install `libnvidia-gl-<driver version>` and `vulkan-tools`/`libvulkan1`.
+`colab/setup.sh` does everything (Vulkan driver, Rust, build, `lampiao probe`) from `/content/lp.tgz`.
+**Still not tested on L4.**

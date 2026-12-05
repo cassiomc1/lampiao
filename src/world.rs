@@ -100,6 +100,8 @@ pub struct World {
     pt: Option<crate::pt::Pt>,
     env_tex: tex::Env,
     skin_ver: u64,
+    /// WGSL dos grafos de nós (o path tracer é criado depois e precisa dele)
+    graph_wgsl: String,
 }
 
 fn lerp_m(a: &Mat4, b: &Mat4, u: f32) -> Mat4 {
@@ -112,11 +114,16 @@ fn local(s: &ObjState) -> Mat4 {
     Mat4::from_scale_rotation_translation(s.scale, Quat::from_euler(EulerRot::ZYX, s.rot.z, s.rot.y, s.rot.x), s.loc)
 }
 
-fn mat_u(m: &Material, has_albedo: bool, has_bump: bool, has_emit_tex: bool) -> MatU {
+fn mat_u(m: &Material, has_albedo: bool, has_bump: bool, has_emit_tex: bool, graph: Option<crate::nodes::Graph>) -> MatU {
     let p = m.plaster.unwrap_or([0.5; 3]);
+    // grafo com emissão e emit_k 0 (o padrão): força 1, senão a saída emit não acenderia; um quadro ainda pode zerar
+    let ek = match graph {
+        Some(g) if g.sets & crate::nodes::F_EMIT != 0 && m.emit_k == 0.0 => 1.0,
+        _ => m.emit_k,
+    };
     MatU {
         base: [m.base[0], m.base[1], m.base[2], m.alpha],
-        emit: [m.emit[0], m.emit[1], m.emit[2], m.emit_k],
+        emit: [m.emit[0], m.emit[1], m.emit[2], ek],
         p0: [m.rough, m.metal, m.transm, m.tex_scale],
         p1: [m.bump, m.wet, if m.box_map { 1.0 } else { 0.0 }, if m.plaster.is_some() { 1.0 } else { 0.0 }],
         tint: [m.tint[0], m.tint[1], m.tint[2], if has_albedo { 1.0 } else { 0.0 }],
@@ -126,13 +133,21 @@ fn mat_u(m: &Material, has_albedo: bool, has_bump: bool, has_emit_tex: bool) -> 
         flame: [0.0; 4],
         // w = subsurface (0..1)
         g: [if m.alpha_test { 1.0 } else { 0.0 }, m.toon as f32, if m.unlit { 1.0 } else { 0.0 }, m.sss],
+        x: [graph.map(|g| g.id as f32).unwrap_or(0.0), m.bump_dist, 0.0, 0.0],
     }
 }
 
 impl World {
     pub fn load(sc: Scene, frames: &[Frame], base_dir: &std::path::Path) -> anyhow::Result<World> {
         let t0 = std::time::Instant::now();
-        let gpu = Gpu::new(sc.post.shadow_res)?;
+        // nós de material: cada grafo vira WGSL, compilado junto com os shaders dos dois motores
+        let graphs = {
+            let mut names: Vec<&String> = sc.materials.keys().collect();
+            names.sort();
+            let list: Vec<(&String, &Material)> = names.into_iter().map(|k| (k, &sc.materials[k])).collect();
+            crate::nodes::compile(&list)?
+        };
+        let gpu = Gpu::new(sc.post.shadow_res, &graphs.wgsl)?;
         let resolve = |p: &str| -> String {
             let pp = std::path::Path::new(p);
             if pp.is_absolute() { p.to_string() } else { base_dir.join(pp).to_string_lossy().to_string() }
@@ -286,8 +301,12 @@ impl World {
             let a = match &m.albedo_tex { Some(p) => cache.get(&gpu.dev, &gpu.q, &resolve(p), true)?, None => white.clone() };
             let b = match &m.bump_tex { Some(p) => cache.get(&gpu.dev, &gpu.q, &resolve(p), false)?, None => flat.clone() };
             let c = match &m.emit_tex { Some(p) => cache.get(&gpu.dev, &gpu.q, &resolve(p), true)?, None => white.clone() };
-            let u = mat_u(m, m.albedo_tex.is_some(), m.bump_tex.is_some(), m.emit_tex.is_some());
-            let blend = m.transm > 0.0 || (m.alpha < 1.0 && !m.alpha_test);
+            // com grafo, as texturas só entram pelo nó `image` (ficam ligadas, mas o caminho fixo não as aplica)
+            let g = graphs.graphs.get(name).copied();
+            let fixed = g.is_none();
+            let u = mat_u(m, fixed && m.albedo_tex.is_some(), fixed && m.bump_tex.is_some(), fixed && m.emit_tex.is_some(), g);
+            let g_blend = g.is_some_and(|g| g.sets & (crate::nodes::F_ALPHA | crate::nodes::F_TRANSM) != 0);
+            let blend = m.transm > 0.0 || (m.alpha < 1.0 && !m.alpha_test) || (g_blend && !m.alpha_test);
             let id = add_mat(u, &a, &b, &c, blend, &mut mats, &mut gmats);
             pt_imgs.push([
                 match &m.albedo_tex { Some(p) => file_img(&resolve(p), true)?, None => None },
@@ -297,7 +316,7 @@ impl World {
             mat_names.push(name.clone());
             mat_ix.insert(name.clone(), id);
         }
-        let default_mat = add_mat(mat_u(&serde_json::from_str::<Material>("{}")?, false, false, false), &white, &flat, &white, false, &mut mats, &mut gmats);
+        let default_mat = add_mat(mat_u(&serde_json::from_str::<Material>("{}")?, false, false, false, None), &white, &flat, &white, false, &mut mats, &mut gmats);
         pt_imgs.push([None, None, None]);
         mat_names.push("(padrão)".into());
         let mid = |m: &Option<String>| m.as_ref().and_then(|x| mat_ix.get(x).copied()).unwrap_or(default_mat);
@@ -397,6 +416,7 @@ impl World {
                                 f: [if gm.normal_tex.is_some() { 1.0 } else { 0.0 }, 1.0, 0.0, if gm.mr_tex.is_some() { 1.0 } else { 0.0 }],
                                 flame: flame.unwrap_or([0.0; 4]),
                                 g: [0.0; 4],
+                                x: [0.0; 4],
                             };
                             if gm.base_tex.is_none() {
                                 u.base = [gm.base[0], gm.base[1], gm.base[2], gm.base[3]];
@@ -453,6 +473,7 @@ impl World {
                         u.p0[3] = 1.0;
                         u.p1[2] = 0.0;
                         u.g[0] = 1.0;
+                        u.x = [0.0; 4];   // o texto usa só a cor do material, sem o grafo
                         let m = add_mat(u, &t, &flat, &white, false, &mut mats, &mut gmats);
                         pt_imgs.push([ti_cpu, None, None]);
                         mat_names.push(format!("text:{}", o.name));
@@ -578,6 +599,7 @@ impl World {
             pt: None,
             env_tex: env,
             skin_ver: 0,
+            graph_wgsl: graphs.wgsl,
         })
     }
 
@@ -1021,7 +1043,7 @@ impl World {
     #[allow(clippy::too_many_arguments)]
     fn draw_path(&mut self, f: &Frame, eye: Vec3, tgt: Vec3, w: u32, h: u32, inst: &[Instance], draws: &[Draw], lights: &[LightU], beauty: bool) -> Option<Vec<u8>> {
         if self.pt.is_none() {
-            match crate::pt::Pt::new(&self.gpu, &self.pt_imgs) {
+            match crate::pt::Pt::new(&self.gpu, &self.pt_imgs, &self.graph_wgsl) {
                 Ok(p) => self.pt = Some(p),
                 Err(e) => {
                     eprintln!("{}", serde_json::json!({"ev": "error", "msg": format!("{e:#}")}));
@@ -1070,6 +1092,7 @@ impl World {
             cam_bg: self.cam_bg,
             transparent: sc.post.transparent,
             denoise: sc.post.denoise,
+            time: f.t.unwrap_or(f.f as f32 / sc.fps),
             lights,
             mats: &self.mats,
             env_view: &self.env_tex.radiance.view,

@@ -408,6 +408,8 @@ pub struct Pt {
     tdel: Option<wgpu::Buffer>,
     /// entradas animadas dos grafos de nós (reescritas a cada quadro)
     ngp: wgpu::Buffer,
+    /// CDF 2D do HDRI/céu para amostragem de importância
+    env_cdf: wgpu::Buffer,
     tatt: Option<wgpu::Buffer>,
     n_nodes: u32,
     n_tris: u32,
@@ -468,10 +470,10 @@ pub fn pt_src(graphs: &str) -> String {
 }
 
 impl Pt {
-    pub fn new(gpu: &Gpu, imgs: &[[Option<std::rc::Rc<Img>>; 3]], graphs: &str, n_ngp: usize) -> anyhow::Result<Pt> {
+    pub fn new(gpu: &Gpu, imgs: &[[Option<std::rc::Rc<Img>>; 3]], graphs: &str, n_ngp: usize, env_cdf_data: &[f32]) -> anyhow::Result<Pt> {
         let dev = &gpu.dev;
         let have = dev.limits().max_storage_buffers_per_shader_stage;
-        anyhow::ensure!(have >= 11, "path tracer/passes precisam de 11 buffers de armazenamento por estágio; esta GPU dá {have}");
+        anyhow::ensure!(have >= 12, "path tracer/passes precisam de 12 buffers de armazenamento por estágio; esta GPU dá {have}");
         let sm = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pt"), source: wgpu::ShaderSource::Wgsl(pt_src(graphs).into()) });
         let cs = wgpu::ShaderStages::COMPUTE;
         let st = |b: u32, ro: bool| wgpu::BindGroupLayoutEntry {
@@ -507,6 +509,7 @@ impl Pt {
                 st(13, false),
                 st(21, true),
                 st(22, true),
+                st(23, true),
             ],
         });
         let dn_bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("pt_dn"), entries: &[st(0, true), st(1, false)] });
@@ -623,6 +626,12 @@ impl Pt {
         }
         let layers = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("pt_layers"), contents: bytemuck::cast_slice(&layers), usage: wgpu::BufferUsages::STORAGE });
         let ngp = dev.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_ngp"), size: n_ngp.max(1) as u64 * 16, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let cdf_slice = if env_cdf_data.len() >= 4 { env_cdf_data } else { &[0.0f32; 4] };
+        let env_cdf = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("pt_env_cdf"),
+            contents: bytemuck::cast_slice(cdf_slice),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
         let sampler = dev.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
@@ -631,7 +640,7 @@ impl Pt {
             mipmap_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Ok(Pt { pipe_trace, pipe_resolve, pipe_dn, pipe_aov, dummy_out, dn_bgl, bufs: None, bgl, u_buf, pass_buf, pass_bind, pass_cap, nodes: None, tpos: None, tdel: None, ngp, tatt: None, n_nodes: 0, n_tris: 0, geo_sig: 0, lights, mats: None, tex_views, layers, accum: None, sampler, pass_bgl })
+        Ok(Pt { pipe_trace, pipe_resolve, pipe_dn, pipe_aov, dummy_out, dn_bgl, bufs: None, bgl, u_buf, pass_buf, pass_bind, pass_cap, nodes: None, tpos: None, tdel: None, ngp, env_cdf, tatt: None, n_nodes: 0, n_tris: 0, geo_sig: 0, lights, mats: None, tex_views, layers, accum: None, sampler, pass_bgl })
     }
 
     /// Envia a geometria (se mudou desde o último quadro, pela assinatura `sig`).
@@ -775,6 +784,7 @@ impl Pt {
                 wgpu::BindGroupEntry { binding: 2, resource: self.tpos.as_ref().unwrap().as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 21, resource: self.tdel.as_ref().unwrap().as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 22, resource: self.ngp.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 23, resource: self.env_cdf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: self.tatt.as_ref().unwrap().as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 4, resource: self.mats.as_ref().unwrap().as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 5, resource: self.lights.as_entire_binding() },

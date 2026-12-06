@@ -52,10 +52,46 @@ pub struct Scene {
     pub anim: Vec<crate::curves::CurveSpec>,
 }
 
+#[derive(Deserialize, Clone, Debug)]
+pub struct Sky {
+    /// elevação do sol em radianos (0 = horizonte, π/2 = zênite; padrão 15°)
+    #[serde(default = "d_sun_elev")]
+    pub sun_elevation: f32,
+    /// azimute do sol em radianos em torno de +Z (padrão 0)
+    #[serde(default)]
+    pub sun_rotation: f32,
+    /// diâmetro angular do disco solar em radianos (padrão 0,545°)
+    #[serde(default = "d_sun_size")]
+    pub sun_size: f32,
+    /// multiplicador do disco solar (padrão 1)
+    #[serde(default = "one")]
+    pub sun_intensity: f32,
+    /// desenha o disco solar (padrão true)
+    #[serde(default = "yes")]
+    pub sun_disc: bool,
+    /// altitude do observador em metros (padrão 0)
+    #[serde(default)]
+    pub altitude: f32,
+    /// densidade do ar / Rayleigh (padrão 1)
+    #[serde(default = "one")]
+    pub air: f32,
+    /// densidade de poeira / Mie (padrão 1)
+    #[serde(default = "one")]
+    pub dust: f32,
+    /// densidade de ozônio (padrão 1)
+    #[serde(default = "one")]
+    pub ozone: f32,
+}
+fn d_sun_elev() -> f32 { 0.2617994 } // 15°
+fn d_sun_size() -> f32 { 0.0095120 } // 0.545°
+
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct World {
-    /// HDRI equiretangular (.hdr); sem ele o céu é `color`
+    /// HDRI equiretangular (.hdr); sem ele o céu é `sky` (físico Nishita) ou `color`
     pub hdr: Option<String>,
+    /// céu físico (Nishita: Rayleigh + Mie + ozônio + disco solar)
+    #[serde(default)]
+    pub sky: Option<Sky>,
     #[serde(default)]
     pub color: Option<[f32; 3]>,
     /// cor do "amanhecer" misturada ao HDRI pelo parâmetro `dawn` do quadro

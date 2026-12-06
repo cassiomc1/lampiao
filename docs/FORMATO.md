@@ -21,7 +21,7 @@ Exit code 0 = ok.
 ```json
 {
   "width": 1280, "height": 720, "ss": 2, "fps": 20, "quality": 93, "format": "jpg",
-  "world": {"hdr": "/path/sky.hdr", "color": [0.02,0.03,0.05], "dawn_color": [0.55,0.62,0.72], "cam_color": [0.01,0.02,0.05]},
+  "world": {"hdr": "/path/sky.hdr", "sky": {"sun_elevation": 0.26, "sun_rotation": 0.0, "sun_size": 0.0095, "sun_intensity": 1.0, "sun_disc": true, "altitude": 0.0, "air": 1.0, "dust": 1.0, "ozone": 1.0}, "color": [0.02,0.03,0.05], "dawn_color": [0.55,0.62,0.72], "cam_color": [0.01,0.02,0.05]},
   "post": {"bloom": 0.06, "bloom_threshold": 1.0, "look": "agx_punchy", "bounce": 0.02, "gi": 0.0,
            "transparent": false,
            "fog_steps": 48, "shadow_res": 1024, "shadow_layers": 32, "sky_probes": 8,
@@ -49,7 +49,8 @@ Exit code 0 = ok.
 - `ss`: supersampling (1 or 2). 2 = render at double resolution and downscale (anti-aliasing). Ignored in `path`.
 - `look`: `agx_punchy` (default), `agx`, `agx_medium_high_contrast`, `agx_high_contrast`, `agx_medium_low_contrast`,
   `agx_low_contrast` or `standard` — 3D AgX LUT generated from open OCIO (`tools/gerar_lut_agx.py`).
-- `world.cam_color`: background seen only by the camera; HDRI/`color` still light the scene.
+- `world.sky`: Nishita-style physical sky (single-scattering Rayleigh + Mie + ozone + anti-aliased solar disc, generated as a 512×256 HDR equirectangular map when `hdr` is not set). Works in both engines; in `path`, both `hdr` and `sky` build a 2D importance-sampling CDF with MIS against the BSDF.
+- `world.cam_color`: background seen only by the camera; HDRI/`sky`/`color` still light the scene.
 - `bounce`: approximate ambient light (constant, added to what `gi` brings).
 - `gi`: screen-space indirect light (SSGI, one bounce): the already-lit color of what is
   around becomes light on the object, with wall/floor color leaking (0 = off; 0.3–0.6 is natural). Costs a half-res pass

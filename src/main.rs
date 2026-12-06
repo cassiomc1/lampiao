@@ -11,6 +11,7 @@ mod nodes;
 mod parity;
 mod pt;
 mod geom;
+mod geonodes;
 mod mesh;
 mod mesh_ops;
 mod modifiers;

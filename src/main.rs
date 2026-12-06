@@ -63,6 +63,8 @@ uso:
                       grava fNNNN.jpg, ou .png/.exr conforme \"format\" no scene.json (jpg, png, png16, exr, exr32)
   lampiao edit <edit.json> --out <pasta>
                       monta clipes, transições, legendas SRT, áudio WAV e vídeo sem ffmpeg
+  lampiao edit-scene <scene.json> --patch <patch.json> --out <out.json>
+                      aplica RFC 7396 JSON Merge Patch em scene.json e valida o resultado
   lampiao snapshot <snapshot.json|-> --out <img.jpg|img.png> [--width N] [--height N] [--samples N] [--quality N]
                       renderiza um RemoteSceneSnapshot do DuMalEngine (substitui o backend blender_cycles)
   lampiao export <scene.json> [frames.jsonl] --out <x.glb|x.obj|x.ply|x.stl> [--frame N]
@@ -95,6 +97,7 @@ fn main() {
         Some("bake") => bake_cli(&a),
         Some("bake-sim") => bake_sim_cli(&a),
         Some("edit") => edit_cli(&a),
+        Some("edit-scene") => edit_scene_cli(&a),
         Some("spec") => {
             println!("{}", include_str!("../docs/FORMATO.md"));
             Ok(())
@@ -157,6 +160,44 @@ fn edit_cli(args: &[String]) -> anyhow::Result<()> {
     let spec = &args[2];
     let out = arg(args, "--out").unwrap_or_else(|| "edit_out".into());
     sequencer::run_edit(spec, &out)
+}
+
+fn json_merge_patch(target: &mut serde_json::Value, patch: &serde_json::Value) {
+    if let serde_json::Value::Object(pm) = patch {
+        if !target.is_object() {
+            *target = serde_json::Value::Object(serde_json::Map::new());
+        }
+        let tm = target.as_object_mut().unwrap();
+        for (k, v) in pm {
+            if v.is_null() {
+                tm.remove(k);
+            } else if let Some(existing) = tm.get_mut(k) {
+                json_merge_patch(existing, v);
+            } else {
+                let mut empty = serde_json::Value::Null;
+                json_merge_patch(&mut empty, v);
+                tm.insert(k.clone(), empty);
+            }
+        }
+    } else {
+        *target = patch.clone();
+    }
+}
+
+fn edit_scene_cli(args: &[String]) -> anyhow::Result<()> {
+    anyhow::ensure!(args.len() >= 3, "uso: lampiao edit-scene <scene.json> --patch <patch.json> --out <out.json>");
+    let sp = &args[2];
+    let patch_p = arg(args, "--patch").ok_or_else(|| anyhow::anyhow!("edit-scene: falta --patch <patch.json>"))?;
+    let out_p = arg(args, "--out").unwrap_or_else(|| sp.clone());
+    let mut base: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(sp)?)?;
+    let patch: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&patch_p)?)?;
+    json_merge_patch(&mut base, &patch);
+    // valida o JSON resultante contra Scene antes de gravar
+    let _: scene::Scene = serde_json::from_value(base.clone()).context("edit-scene: cena resultante inválida")?;
+    let txt = serde_json::to_string_pretty(&base)?;
+    atomic_write(&out_p, "edit-scene", |w| Ok(w.write_all(txt.as_bytes())?))?;
+    eprintln!("{}", serde_json::json!({"ev": "edited_scene", "out": out_p}));
+    Ok(())
 }
 
 fn write_jpeg(path: &str, w: u32, h: u32, rgba: &[u8], quality: u8) -> anyhow::Result<()> {

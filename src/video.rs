@@ -1,0 +1,326 @@
+//! Saída de vídeo sem ffmpeg (item 6.2) e mixagem de áudio WAV (item 6.4) em Rust puro:
+//! - Vídeo: container AVI MJPEG 1.0 (RIFF/AVI + índice idx1, abre direto em QuickTime/VLC/ffmpeg)
+//!   e YUV4MPEG2 (.y4m) 4:2:0.
+//! - Áudio: leitura de WAV PCM 16-bit mono/estéreo, mixagem multi-trilha com volume, pan,
+//!   fade_in/fade_out e offset de início, e escrita de WAV 48 kHz estéreo.
+
+use anyhow::{bail, ensure};
+use serde::Deserialize;
+use std::io::Write;
+use std::path::Path;
+
+// ============================================================================
+// 6.2 VÍDEO PURO RUST (MJPEG .avi e YUV4MPEG2 .y4m)
+// ============================================================================
+
+pub struct VideoWriter {
+    path: String,
+    w: u32,
+    h: u32,
+    fps: f32,
+    quality: u8,
+    is_y4m: bool,
+    frames_jpeg: Vec<Vec<u8>>,
+    y4m_file: Option<std::io::BufWriter<std::fs::File>>,
+}
+
+impl VideoWriter {
+    pub fn create(path: &str, w: u32, h: u32, fps: f32, quality: u8) -> anyhow::Result<Self> {
+        if let Some(p) = Path::new(path).parent() {
+            if !p.as_os_str().is_empty() { std::fs::create_dir_all(p)?; }
+        }
+        let is_y4m = path.to_ascii_lowercase().ends_with(".y4m");
+        let y4m_file = if is_y4m {
+            let mut bw = std::io::BufWriter::new(std::fs::File::create(path)?);
+            let f_num = (fps * 1000.0).round() as u32;
+            writeln!(bw, "YUV4MPEG2 W{w} H{h} F{f_num}:1000 Ip A1:1 C420jpeg")?;
+            Some(bw)
+        } else {
+            None
+        };
+        Ok(VideoWriter { path: path.to_string(), w, h, fps: fps.max(1.0), quality, is_y4m, frames_jpeg: Vec::new(), y4m_file })
+    }
+
+    pub fn push_rgba(&mut self, rgba: &[u8]) -> anyhow::Result<()> {
+        if self.is_y4m {
+            let bw = self.y4m_file.as_mut().unwrap();
+            bw.write_all(b"FRAME\n")?;
+            let (w, h) = (self.w as usize, self.h as usize);
+            let mut y_plane = Vec::with_capacity(w * h);
+            for p in rgba.chunks_exact(4) {
+                let (r, g, b) = (p[0] as f32, p[1] as f32, p[2] as f32);
+                y_plane.push((0.299 * r + 0.587 * g + 0.114 * b).clamp(0.0, 255.0) as u8);
+            }
+            bw.write_all(&y_plane)?;
+            let (cw, ch) = ((w + 1) / 2, (h + 1) / 2);
+            let mut u_plane = Vec::with_capacity(cw * ch);
+            let mut v_plane = Vec::with_capacity(cw * ch);
+            for cy in 0..ch {
+                for cx in 0..cw {
+                    let (mut r, mut g, mut b, mut cnt) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            let sx = (cx * 2 + dx).min(w - 1);
+                            let sy = (cy * 2 + dy).min(h - 1);
+                            let o = (sy * w + sx) * 4;
+                            r += rgba[o] as f32; g += rgba[o + 1] as f32; b += rgba[o + 2] as f32; cnt += 1.0;
+                        }
+                    }
+                    r /= cnt; g /= cnt; b /= cnt;
+                    u_plane.push((-0.168736 * r - 0.331264 * g + 0.5 * b + 128.0).clamp(0.0, 255.0) as u8);
+                    v_plane.push((0.5 * r - 0.418688 * g - 0.081312 * b + 128.0).clamp(0.0, 255.0) as u8);
+                }
+            }
+            bw.write_all(&u_plane)?;
+            bw.write_all(&v_plane)?;
+        } else {
+            let rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+            let mut jpg = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, self.quality)
+                .encode(&rgb, self.w, self.h, image::ExtendedColorType::Rgb8)?;
+            self.frames_jpeg.push(jpg);
+        }
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> anyhow::Result<()> {
+        if self.is_y4m {
+            if let Some(mut bw) = self.y4m_file { bw.flush()?; }
+            return Ok(());
+        }
+        // Grava container RIFF AVI 1.0 MJPEG
+        let n = self.frames_jpeg.len() as u32;
+        let usec = (1_000_000.0 / self.fps).round() as u32;
+        let max_buf = self.frames_jpeg.iter().map(|f| f.len() as u32).max().unwrap_or(0);
+
+        let mut avih = Vec::new();
+        for v in [usec, max_buf * self.fps as u32, 0, 0x10 /* HASINDEX */, n, 0, 1, max_buf, self.w, self.h, 0, 0, 0, 0] {
+            avih.extend_from_slice(&v.to_le_bytes());
+        }
+        let mut strh = Vec::new();
+        strh.extend_from_slice(b"vidsMJPG");
+        for v in [0u32, 0, 0, 1000, (self.fps * 1000.0).round() as u32, 0, n, max_buf, 0, 0] {
+            strh.extend_from_slice(&v.to_le_bytes());
+        }
+        strh.extend_from_slice(&[0u8; 8]); // rcFrame
+
+        let mut strf = Vec::new();
+        strf.extend_from_slice(&40u32.to_le_bytes());
+        strf.extend_from_slice(&(self.w as i32).to_le_bytes());
+        strf.extend_from_slice(&(self.h as i32).to_le_bytes());
+        strf.extend_from_slice(&1u16.to_le_bytes());
+        strf.extend_from_slice(&24u16.to_le_bytes());
+        strf.extend_from_slice(b"MJPG");
+        strf.extend_from_slice(&(self.w * self.h * 3).to_le_bytes());
+        strf.extend_from_slice(&[0u8; 16]);
+
+        let chunk = |id: &[u8; 4], data: &[u8]| -> Vec<u8> {
+            let mut c = Vec::with_capacity(8 + data.len() + 1);
+            c.extend_from_slice(id);
+            c.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            c.extend_from_slice(data);
+            if data.len() % 2 == 1 { c.push(0); }
+            c
+        };
+        let list = |kind: &[u8; 4], body: &[u8]| -> Vec<u8> {
+            let mut c = Vec::with_capacity(12 + body.len());
+            c.extend_from_slice(b"LIST");
+            c.extend_from_slice(&((body.len() + 4) as u32).to_le_bytes());
+            c.extend_from_slice(kind);
+            c.extend_from_slice(body);
+            c
+        };
+
+        let mut strl_body = chunk(b"strh", &strh);
+        strl_body.extend_from_slice(&chunk(b"strf", &strf));
+        let mut hdrl_body = chunk(b"avih", &avih);
+        hdrl_body.extend_from_slice(&list(b"strl", &strl_body));
+        let hdrl = list(b"hdrl", &hdrl_body);
+
+        let mut movi_body = Vec::new();
+        let mut idx1_body = Vec::new();
+        for jpg in &self.frames_jpeg {
+            let offset = (movi_body.len() + 4) as u32;
+            movi_body.extend_from_slice(&chunk(b"00dc", jpg));
+            idx1_body.extend_from_slice(b"00dc");
+            idx1_body.extend_from_slice(&0x10u32.to_le_bytes()); // AVIIF_KEYFRAME
+            idx1_body.extend_from_slice(&offset.to_le_bytes());
+            idx1_body.extend_from_slice(&(jpg.len() as u32).to_le_bytes());
+        }
+        let movi = list(b"movi", &movi_body);
+        let idx1 = chunk(b"idx1", &idx1_body);
+
+        let total_size = (4 + hdrl.len() + movi.len() + idx1.len()) as u32;
+        let mut bw = std::io::BufWriter::new(std::fs::File::create(&self.path)?);
+        bw.write_all(b"RIFF")?;
+        bw.write_all(&total_size.to_le_bytes())?;
+        bw.write_all(b"AVI ")?;
+        bw.write_all(&hdrl)?;
+        bw.write_all(&movi)?;
+        bw.write_all(&idx1)?;
+        bw.flush()?;
+        Ok(())
+    }
+}
+
+// ============================================================================
+// 6.4 ÁUDIO MIXDOWN (WAV PCM 16-bit estéreo 48 kHz)
+// ============================================================================
+
+fn d_one() -> f32 { 1.0 }
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct AudioTrack {
+    /// arquivo WAV PCM 16-bit (ou `tone_hz` para tom senoidal procedural)
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub tone_hz: Option<f32>,
+    #[serde(default)]
+    pub start: f32,
+    #[serde(default)]
+    pub duration: Option<f32>,
+    #[serde(default = "d_one")]
+    pub volume: f32,
+    /// -1 = esquerda, 0 = centro, +1 = direita
+    #[serde(default)]
+    pub pan: f32,
+    #[serde(default)]
+    pub fade_in: f32,
+    #[serde(default)]
+    pub fade_out: f32,
+}
+
+fn read_wav_pcm16(path: &Path) -> anyhow::Result<(u32, u16, Vec<f32>)> {
+    let b = std::fs::read(path)?;
+    ensure!(b.len() >= 44 && &b[0..4] == b"RIFF" && &b[8..12] == b"WAVE", "WAV inválido: {}", path.display());
+    let mut off = 12usize;
+    let mut sr = 48000u32;
+    let mut ch = 1u16;
+    let mut samples = Vec::new();
+    while off + 8 <= b.len() {
+        let id = &b[off..off + 4];
+        let sz = u32::from_le_bytes(b[off + 4..off + 8].try_into().unwrap()) as usize;
+        off += 8;
+        if off + sz > b.len() { break; }
+        if id == b"fmt " && sz >= 16 {
+            let fmt = u16::from_le_bytes([b[off], b[off + 1]]);
+            ensure!(fmt == 1, "WAV: apenas PCM 16-bit suportado (fmt={fmt})");
+            ch = u16::from_le_bytes([b[off + 2], b[off + 3]]).max(1);
+            sr = u32::from_le_bytes(b[off + 4..off + 8].try_into().unwrap()).max(8000);
+        } else if id == b"data" {
+            for s in b[off..off + sz].chunks_exact(2) {
+                samples.push(i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.0);
+            }
+        }
+        off += sz + (sz % 2);
+    }
+    Ok((sr, ch, samples))
+}
+
+pub fn write_wav_stereo(path: &Path, sr: u32, stereo: &[[f32; 2]]) -> anyhow::Result<()> {
+    if let Some(p) = path.parent() {
+        if !p.as_os_str().is_empty() { std::fs::create_dir_all(p)?; }
+    }
+    let data_bytes = (stereo.len() * 4) as u32;
+    let mut bw = std::io::BufWriter::new(std::fs::File::create(path)?);
+    bw.write_all(b"RIFF")?;
+    bw.write_all(&(36 + data_bytes).to_le_bytes())?;
+    bw.write_all(b"WAVEfmt ")?;
+    bw.write_all(&16u32.to_le_bytes())?;
+    bw.write_all(&1u16.to_le_bytes())?; // PCM
+    bw.write_all(&2u16.to_le_bytes())?; // stereo
+    bw.write_all(&sr.to_le_bytes())?;
+    bw.write_all(&(sr * 4).to_le_bytes())?;
+    bw.write_all(&4u16.to_le_bytes())?;
+    bw.write_all(&16u16.to_le_bytes())?;
+    bw.write_all(b"data")?;
+    bw.write_all(&data_bytes.to_le_bytes())?;
+    for &[l, r] in stereo {
+        let li = (l.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        let ri = (r.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        bw.write_all(&li.to_le_bytes())?;
+        bw.write_all(&ri.to_le_bytes())?;
+    }
+    bw.flush()?;
+    Ok(())
+}
+
+/// Mixa todas as trilhas de áudio em 48 kHz estéreo e grava em `out_wav`.
+pub fn mix_audio(tracks: &[AudioTrack], total_sec: f32, base_dir: &Path, out_wav: &Path) -> anyhow::Result<()> {
+    let sr = 48000u32;
+    let n_out = ((total_sec.max(0.1) * sr as f32).ceil() as usize).min(sr as usize * 3600);
+    let mut mix = vec![[0.0f32; 2]; n_out];
+    for tr in tracks {
+        let pan = tr.pan.clamp(-1.0, 1.0);
+        let gl = tr.volume * ((1.0 - pan) * 0.5).sqrt();
+        let gr = tr.volume * ((1.0 + pan) * 0.5).sqrt();
+        let start_s = (tr.start.max(0.0) * sr as f32).round() as usize;
+        if let Some(hz) = tr.tone_hz {
+            let dur = tr.duration.unwrap_or(total_sec - tr.start).max(0.0);
+            let len = (dur * sr as f32).round() as usize;
+            for k in 0..len {
+                let dst = start_s + k;
+                if dst >= n_out { break; }
+                let t = k as f32 / sr as f32;
+                let mut env = 1.0;
+                if tr.fade_in > 0.0 { env *= (t / tr.fade_in).clamp(0.0, 1.0); }
+                if tr.fade_out > 0.0 { env *= ((dur - t) / tr.fade_out).clamp(0.0, 1.0); }
+                let s = (std::f32::consts::TAU * hz * t).sin() * env;
+                mix[dst][0] += s * gl;
+                mix[dst][1] += s * gr;
+            }
+        } else if let Some(p) = &tr.path {
+            let full = if Path::new(p).is_absolute() { Path::new(p).to_path_buf() } else { base_dir.join(p) };
+            let (in_sr, ch, raw) = read_wav_pcm16(&full)?;
+            let in_frames = raw.len() / ch as usize;
+            let dur = tr.duration.unwrap_or(in_frames as f32 / in_sr as f32);
+            let len = (dur * sr as f32).round() as usize;
+            let ratio = in_sr as f32 / sr as f32;
+            for k in 0..len {
+                let dst = start_s + k;
+                if dst >= n_out { break; }
+                let src_f = (k as f32 * ratio) as usize;
+                if src_f >= in_frames { break; }
+                let t = k as f32 / sr as f32;
+                let mut env = 1.0;
+                if tr.fade_in > 0.0 { env *= (t / tr.fade_in).clamp(0.0, 1.0); }
+                if tr.fade_out > 0.0 { env *= ((dur - t) / tr.fade_out).clamp(0.0, 1.0); }
+                let l = raw[src_f * ch as usize] * env;
+                let r = if ch >= 2 { raw[src_f * ch as usize + 1] * env } else { l };
+                mix[dst][0] += l * gl;
+                mix[dst][1] += r * gr;
+            }
+        } else {
+            bail!("áudio: trilha precisa de \"path\" ou \"tone_hz\"");
+        }
+    }
+    write_wav_stereo(out_wav, sr, &mix)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grava_avi_mjpeg_e_mixa_audio_wav() {
+        let dir = std::env::temp_dir().join(format!("lampiao_vid_{}", std::process::id()));
+        let avi = dir.join("out.avi");
+        let mut vw = VideoWriter::create(avi.to_str().unwrap(), 32, 24, 24.0, 85).unwrap();
+        let frame = vec![180u8; 32 * 24 * 4];
+        vw.push_rgba(&frame).unwrap();
+        vw.push_rgba(&frame).unwrap();
+        vw.finish().unwrap();
+        let b = std::fs::read(&avi).unwrap();
+        assert!(&b[0..4] == b"RIFF" && &b[8..12] == b"AVI ");
+
+        let wav = dir.join("mix.wav");
+        let tr = AudioTrack { path: None, tone_hz: Some(440.0), start: 0.0, duration: Some(0.2), volume: 0.5, pan: 0.0, fade_in: 0.02, fade_out: 0.02 };
+        mix_audio(&[tr], 0.25, &dir, &wav).unwrap();
+        let (sr, ch, s) = read_wav_pcm16(&wav).unwrap();
+        assert_eq!((sr, ch), (48000, 2));
+        assert!(s.len() > 20000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

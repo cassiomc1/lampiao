@@ -1,0 +1,597 @@
+//! Geometry Nodes (Fase 5 — itens 5.1–5.7 e 1.14 do PLANO):
+//! grafo JSON avaliado na CPU sobre `Mesh`, nuvens de pontos, curvas 3D e instâncias.
+//! Ativado via modificador `{"type": "nodes", "nodes": {...}, "out": "nome_do_no"}`.
+
+use crate::mesh::{Face, Mesh};
+use crate::pathcurve::{CurvePtIn, PathCurve};
+use anyhow::{anyhow, bail, ensure};
+use glam::{EulerRot, Mat4, Quat, Vec2, Vec3};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+#[derive(Clone, Debug)]
+struct PointCloud {
+    pos: Vec<Vec3>,
+    nrm: Vec<Vec3>,
+    rot: Vec<Quat>,
+    scale: Vec<Vec3>,
+}
+
+#[derive(Clone, Debug)]
+enum Geo {
+    Mesh(Mesh),
+    Points(PointCloud),
+    Curve(PathCurve),
+}
+
+impl Geo {
+    fn into_mesh(self) -> anyhow::Result<Mesh> {
+        match self {
+            Geo::Mesh(m) => Ok(m),
+            _ => bail!("geonodes: saída precisa ser uma malha (use curve_to_mesh ou instance_on_points)"),
+        }
+    }
+}
+
+fn push_corner(m: &mut Mesh, v: u32, uv: Vec2) {
+    m.corner_vert.push(v);
+    m.corner_uv.push(uv);
+    m.corner_nrm.push(Vec3::ZERO);
+}
+
+fn f_opt(v: &Value, k: &str, def: f32) -> f32 {
+    v.get(k).and_then(|x| x.as_f64()).map(|x| x as f32).unwrap_or(def)
+}
+fn u_opt(v: &Value, k: &str, def: u32) -> u32 {
+    v.get(k).and_then(|x| x.as_u64()).map(|x| x as u32).unwrap_or(def)
+}
+fn b_opt(v: &Value, k: &str, def: bool) -> bool {
+    v.get(k).and_then(|x| x.as_bool()).unwrap_or(def)
+}
+fn s_opt<'a>(v: &'a Value, k: &str, def: &'a str) -> &'a str {
+    v.get(k).and_then(|x| x.as_str()).unwrap_or(def)
+}
+fn v3_opt(v: &Value, k: &str, def: [f32; 3]) -> Vec3 {
+    v.get(k)
+        .and_then(|x| x.as_array())
+        .filter(|a| a.len() >= 3)
+        .map(|a| Vec3::new(
+            a[0].as_f64().unwrap_or(def[0] as f64) as f32,
+            a[1].as_f64().unwrap_or(def[1] as f64) as f32,
+            a[2].as_f64().unwrap_or(def[2] as f64) as f32,
+        ))
+        .unwrap_or_else(|| Vec3::from(def))
+}
+
+fn rng(seed: u32, i: u32) -> f32 {
+    let mut x = seed.wrapping_add(i.wrapping_mul(0x9E37_79B9));
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x85EB_CA6B);
+    x ^= x >> 13;
+    x = x.wrapping_mul(0xC2B2_AE35);
+    x ^= x >> 16;
+    (x & 0x00FF_FFFF) as f32 / 16_777_216.0
+}
+
+fn vnoise3(p: Vec3) -> f32 {
+    let fl = p.floor();
+    let f = p - fl;
+    let u = f * f * (Vec3::splat(3.0) - f * 2.0);
+    let h = |x: i32, y: i32, z: i32| -> f32 {
+        let mut n = (x as u32).wrapping_mul(374761393)
+            ^ (y as u32).wrapping_mul(668265263)
+            ^ (z as u32).wrapping_mul(2147483647);
+        n = (n ^ (n >> 13)).wrapping_mul(1274126177);
+        ((n ^ (n >> 16)) & 0x00FF_FFFF) as f32 / 16_777_216.0
+    };
+    let (ix, iy, iz) = (fl.x as i32, fl.y as i32, fl.z as i32);
+    let c000 = h(ix, iy, iz);
+    let c100 = h(ix + 1, iy, iz);
+    let c010 = h(ix, iy + 1, iz);
+    let c110 = h(ix + 1, iy + 1, iz);
+    let c001 = h(ix, iy, iz + 1);
+    let c101 = h(ix + 1, iy, iz + 1);
+    let c011 = h(ix, iy + 1, iz + 1);
+    let c111 = h(ix + 1, iy + 1, iz + 1);
+    let x00 = c000 + (c100 - c000) * u.x;
+    let x10 = c010 + (c110 - c010) * u.x;
+    let x01 = c001 + (c101 - c001) * u.x;
+    let x11 = c011 + (c111 - c011) * u.x;
+    let y0 = x00 + (x10 - x00) * u.y;
+    let y1 = x01 + (x11 - x01) * u.y;
+    y0 + (y1 - y0) * u.z
+}
+
+fn fbm3(mut p: Vec3, detail: u32) -> f32 {
+    let mut sum = 0.0;
+    let mut amp = 0.5;
+    let mut norm = 0.0;
+    for _ in 0..detail.clamp(1, 8) {
+        sum += amp * vnoise3(p);
+        norm += amp;
+        p *= 2.03;
+        amp *= 0.5;
+    }
+    sum / norm.max(1e-5)
+}
+
+fn make_grid(sx: f32, sy: f32, nx: u32, ny: u32) -> Mesh {
+    let (nx, ny) = (nx.clamp(2, 256), ny.clamp(2, 256));
+    let mut m = Mesh::default();
+    for j in 0..ny {
+        let v = j as f32 / (ny - 1) as f32;
+        for i in 0..nx {
+            let u = i as f32 / (nx - 1) as f32;
+            let p = Vec3::new((u - 0.5) * sx, (v - 0.5) * sy, 0.0);
+            m.pos.push(p);
+            m.gen.push(Vec3::new(u, v, 0.0));
+        }
+    }
+    for j in 0..ny - 1 {
+        for i in 0..nx - 1 {
+            let a = j * nx + i;
+            let b = a + 1;
+            let c = a + nx + 1;
+            let d = a + nx;
+            let start = m.corner_vert.len() as u32;
+            let u0 = i as f32 / (nx - 1) as f32;
+            let u1 = (i + 1) as f32 / (nx - 1) as f32;
+            let v0 = j as f32 / (ny - 1) as f32;
+            let v1 = (j + 1) as f32 / (ny - 1) as f32;
+            push_corner(&mut m, a, Vec2::new(u0, v0));
+            push_corner(&mut m, b, Vec2::new(u1, v0));
+            push_corner(&mut m, c, Vec2::new(u1, v1));
+            push_corner(&mut m, d, Vec2::new(u0, v1));
+            m.faces.push(Face { start, len: 4, mat: 0, smooth: true });
+        }
+    }
+    m.recompute_normals(None);
+    m
+}
+
+fn join_meshes(list: &[Mesh]) -> Mesh {
+    let mut out = Mesh::default();
+    for src in list {
+        let voff = out.pos.len() as u32;
+        out.pos.extend_from_slice(&src.pos);
+        if src.gen.len() == src.pos.len() {
+            out.gen.extend_from_slice(&src.gen);
+        } else {
+            out.gen.extend_from_slice(&src.pos);
+        }
+        for f in &src.faces {
+            let start = out.corner_vert.len() as u32;
+            let s = f.start as usize;
+            for k in 0..f.len as usize {
+                out.corner_vert.push(src.corner_vert[s + k] + voff);
+                out.corner_uv.push(src.corner_uv[s + k]);
+                out.corner_nrm.push(src.corner_nrm[s + k]);
+            }
+            out.faces.push(Face { start, len: f.len, mat: f.mat, smooth: f.smooth });
+        }
+    }
+    out
+}
+
+fn transform_mesh(m: &Mesh, xf: Mat4) -> Mesh {
+    let mut out = m.clone();
+    for p in &mut out.pos { *p = xf.transform_point3(*p); }
+    out.recompute_normals(None);
+    out
+}
+
+/// Extruda todas as faces (ou as com normal.z >= min_nz) ao longo de sua normal (item 1.14 / 5.2).
+fn extrude_faces(m: &Mesh, offset: f32, scale: f32) -> Mesh {
+    let mut out = Mesh::default();
+    for f in &m.faces {
+        let s = f.start as usize;
+        let n = f.len as usize;
+        if n < 3 { continue; }
+        let mut pts: Vec<Vec3> = (0..n).map(|k| m.pos[m.corner_vert[s + k] as usize]).collect();
+        let mut center = Vec3::ZERO;
+        for &p in &pts { center += p; }
+        center /= n as f32;
+        let nrm = (pts[1] - pts[0]).cross(pts[2] - pts[0]).normalize_or_zero();
+        let top: Vec<Vec3> = pts.iter().map(|&p| center + (p - center) * scale + nrm * offset).collect();
+        let b0 = out.pos.len() as u32;
+        for &p in &pts { out.pos.push(p); out.gen.push(p); }
+        let t0 = out.pos.len() as u32;
+        for &p in &top { out.pos.push(p); out.gen.push(p); }
+        // face superior
+        let st = out.corner_vert.len() as u32;
+        for k in 0..n as u32 { push_corner(&mut out, t0 + k, m.corner_uv[s + k as usize]); }
+        out.faces.push(Face { start: st, len: n as u32, mat: f.mat, smooth: f.smooth });
+        // paredes laterais
+        for k in 0..n as u32 {
+            let kn = (k + 1) % n as u32;
+            let sw = out.corner_vert.len() as u32;
+            push_corner(&mut out, b0 + k, Vec2::ZERO);
+            push_corner(&mut out, b0 + kn, Vec2::X);
+            push_corner(&mut out, t0 + kn, Vec2::ONE);
+            push_corner(&mut out, t0 + k, Vec2::Y);
+            out.faces.push(Face { start: sw, len: 4, mat: f.mat, smooth: false });
+        }
+        pts.clear();
+    }
+    out.recompute_normals(None);
+    out
+}
+
+/// Inset de faces (item 1.14 / 5.2).
+fn inset_faces(m: &Mesh, thickness: f32, depth: f32) -> Mesh {
+    let sc = (1.0 - thickness.clamp(0.01, 0.95)).max(0.05);
+    extrude_faces(m, depth, sc)
+}
+
+/// Espalha pontos aleatórios determinísticos na superfície da malha (`distribute_points_on_faces`, 5.3).
+fn distribute_points(m: &Mesh, count: u32, seed: u32, min_dist: f32) -> PointCloud {
+    let mut tris: Vec<(Vec3, Vec3, Vec3, Vec3, f32)> = Vec::new();
+    let mut total_area = 0.0f32;
+    for f in &m.faces {
+        let s = f.start as usize;
+        let n = f.len as usize;
+        if n < 3 { continue; }
+        let p0 = m.pos[m.corner_vert[s] as usize];
+        for k in 1..n - 1 {
+            let p1 = m.pos[m.corner_vert[s + k] as usize];
+            let p2 = m.pos[m.corner_vert[s + k + 1] as usize];
+            let cr = (p1 - p0).cross(p2 - p0);
+            let area = cr.length() * 0.5;
+            if area > 1e-8 {
+                total_area += area;
+                tris.push((p0, p1, p2, cr.normalize(), total_area));
+            }
+        }
+    }
+    let mut pc = PointCloud { pos: Vec::new(), nrm: Vec::new(), rot: Vec::new(), scale: Vec::new() };
+    if tris.is_empty() || total_area <= 0.0 { return pc; }
+    let min_d2 = min_dist * min_dist;
+    let attempts = (count * 4).min(100_000);
+    for a in 0..attempts {
+        if pc.pos.len() >= count as usize { break; }
+        let pick = rng(seed, a * 3) * total_area;
+        let ti = tris.partition_point(|t| t.4 < pick).min(tris.len() - 1);
+        let (p0, p1, p2, nrm, _) = tris[ti];
+        let mut r1 = rng(seed, a * 3 + 1);
+        let mut r2 = rng(seed, a * 3 + 2);
+        if r1 + r2 > 1.0 { r1 = 1.0 - r1; r2 = 1.0 - r2; }
+        let p = p0 + (p1 - p0) * r1 + (p2 - p0) * r2;
+        if min_d2 > 0.0 && pc.pos.iter().any(|&q| q.distance_squared(p) < min_d2) {
+            continue;
+        }
+        let rot = Quat::from_rotation_arc(Vec3::Z, nrm);
+        pc.pos.push(p);
+        pc.nrm.push(nrm);
+        pc.rot.push(rot);
+        pc.scale.push(Vec3::ONE);
+    }
+    pc
+}
+
+/// Varre um perfil circular ao longo de uma `PathCurve` (`curve_to_mesh`, 5.4).
+fn curve_to_mesh(curve: &PathCurve, radius: f32, sides: u32, steps: u32, caps: bool) -> Mesh {
+    let sides = sides.clamp(3, 64) as usize;
+    let steps = steps.clamp(2, 256) as usize;
+    let mut out = Mesh::default();
+    let rings = if curve.cyclic { steps } else { steps + 1 };
+    for r in 0..rings {
+        let u = r as f32 / steps as f32;
+        let s = curve.sample_factor(u);
+        let t = s.tangent.normalize_or_zero();
+        let n = s.normal.normalize_or_zero();
+        let b = t.cross(n).normalize_or_zero();
+        let rad = radius * s.radius;
+        for k in 0..sides {
+            let a = std::f32::consts::TAU * (k as f32 / sides as f32);
+            let p = s.pos + (n * a.cos() + b * a.sin()) * rad;
+            out.pos.push(p);
+            out.gen.push(p);
+        }
+    }
+    for r in 0..steps {
+        let r0 = r;
+        let r1 = if curve.cyclic { (r + 1) % steps } else { r + 1 };
+        let v0 = r as f32 / steps as f32;
+        let v1 = (r + 1) as f32 / steps as f32;
+        for k in 0..sides {
+            let kn = (k + 1) % sides;
+            let u0 = k as f32 / sides as f32;
+            let u1 = (k + 1) as f32 / sides as f32;
+            let start = out.corner_vert.len() as u32;
+            push_corner(&mut out, (r0 * sides + k) as u32, Vec2::new(u0, v0));
+            push_corner(&mut out, (r0 * sides + kn) as u32, Vec2::new(u1, v0));
+            push_corner(&mut out, (r1 * sides + kn) as u32, Vec2::new(u1, v1));
+            push_corner(&mut out, (r1 * sides + k) as u32, Vec2::new(u0, v1));
+            out.faces.push(Face { start, len: 4, mat: 0, smooth: true });
+        }
+    }
+    if caps && !curve.cyclic {
+        let s0 = out.corner_vert.len() as u32;
+        for k in (0..sides).rev() { push_corner(&mut out, k as u32, Vec2::ZERO); }
+        out.faces.push(Face { start: s0, len: sides as u32, mat: 0, smooth: false });
+        let s1 = out.corner_vert.len() as u32;
+        let base = steps * sides;
+        for k in 0..sides { push_corner(&mut out, (base + k) as u32, Vec2::ZERO); }
+        out.faces.push(Face { start: s1, len: sides as u32, mat: 0, smooth: false });
+    }
+    out.recompute_normals(None);
+    out
+}
+
+/// Avalia um grafo de Geometry Nodes sobre a malha de entrada `input`.
+pub fn eval_graph(input: &Mesh, nodes: &BTreeMap<String, Value>, out_name: &str) -> anyhow::Result<Mesh> {
+    let mut cache: HashMap<String, Geo> = HashMap::new();
+    let mut attrs: HashMap<String, Vec<f32>> = HashMap::new();
+    let mut visiting: HashSet<String> = HashSet::new();
+
+    fn eval_node(
+        name: &str,
+        input: &Mesh,
+        nodes: &BTreeMap<String, Value>,
+        cache: &mut HashMap<String, Geo>,
+        attrs: &mut HashMap<String, Vec<f32>>,
+        visiting: &mut HashSet<String>,
+    ) -> anyhow::Result<Geo> {
+        if let Some(g) = cache.get(name) {
+            return Ok(g.clone());
+        }
+        ensure!(visiting.insert(name.to_string()), "geonodes: ciclo envolvendo nó \"{name}\"");
+        let spec = nodes.get(name).ok_or_else(|| anyhow!("geonodes: nó \"{name}\" não encontrado"))?;
+        let ty = spec.get("type").and_then(|x| x.as_str()).ok_or_else(|| anyhow!("geonodes: nó \"{name}\" sem campo \"type\""))?;
+
+        let get_mesh = |key: &str, cache: &mut HashMap<String, Geo>, attrs: &mut HashMap<String, Vec<f32>>, visiting: &mut HashSet<String>| -> anyhow::Result<Mesh> {
+            let link = spec.get(key).and_then(|x| x.as_str()).ok_or_else(|| anyhow!("geonodes.{name}: falta entrada \"{key}\""))?;
+            eval_node(link, input, nodes, cache, attrs, visiting)?.into_mesh()
+        };
+
+        let res = match ty {
+            "input" => Geo::Mesh(input.clone()),
+            "cube" => {
+                let sz = v3_opt(spec, "size", [1.0, 1.0, 1.0]);
+                Geo::Mesh(Mesh::from_meshdata(&crate::geom::make_box(sz.into())))
+            }
+            "grid" => Geo::Mesh(make_grid(f_opt(spec, "size_x", 4.0), f_opt(spec, "size_y", 4.0), u_opt(spec, "vertices_x", 16), u_opt(spec, "vertices_y", 16))),
+            "cylinder" => Geo::Mesh(Mesh::from_meshdata(&crate::geom::make_cyl(
+                f_opt(spec, "radius", 0.5),
+                f_opt(spec, "radius_top", f_opt(spec, "radius", 0.5)),
+                f_opt(spec, "depth", 1.0),
+                u_opt(spec, "vertices", 16),
+            ))),
+            "uv_sphere" | "icosphere" => Geo::Mesh(Mesh::from_meshdata(&crate::geom::make_sphere(
+                f_opt(spec, "radius", 0.5),
+                u_opt(spec, "segments", 16),
+            ))),
+            "transform" => {
+                let m = get_mesh("geometry", cache, attrs, visiting)?;
+                let tr = v3_opt(spec, "translation", [0.0; 3]);
+                let rt = v3_opt(spec, "rotation", [0.0; 3]);
+                let sc = v3_opt(spec, "scale", [1.0; 3]);
+                let xf = Mat4::from_scale_rotation_translation(sc, Quat::from_euler(EulerRot::ZYX, rt.z, rt.y, rt.x), tr);
+                Geo::Mesh(transform_mesh(&m, xf))
+            }
+            "set_position" => {
+                let mut m = get_mesh("geometry", cache, attrs, visiting)?;
+                let off = v3_opt(spec, "offset", [0.0; 3]);
+                let noise_amp = f_opt(spec, "noise_strength", 0.0);
+                let noise_scale = f_opt(spec, "noise_scale", 1.0);
+                let noise_detail = u_opt(spec, "noise_detail", 3);
+                let noise_dir = v3_opt(spec, "noise_axis", [0.0, 0.0, 1.0]);
+                for p in &mut m.pos {
+                    *p += off;
+                    if noise_amp.abs() > 1e-6 {
+                        let n = (fbm3(*p * noise_scale, noise_detail) - 0.5) * 2.0 * noise_amp;
+                        *p += noise_dir * n;
+                    }
+                }
+                m.recompute_normals(None);
+                Geo::Mesh(m)
+            }
+            "join" => {
+                let arr = spec.get("geometries").and_then(|x| x.as_array()).ok_or_else(|| anyhow!("geonodes.{name}: falta lista \"geometries\""))?;
+                let mut ms = Vec::new();
+                for item in arr {
+                    let link = item.as_str().ok_or_else(|| anyhow!("geonodes.{name}: item de geometries deve ser nome de nó"))?;
+                    ms.push(eval_node(link, input, nodes, cache, attrs, visiting)?.into_mesh()?);
+                }
+                Geo::Mesh(join_meshes(&ms))
+            }
+            "subdivide" => {
+                let mut m = get_mesh("geometry", cache, attrs, visiting)?;
+                crate::subdiv::subdivide(&mut m, crate::subdiv::Opts {
+                    levels: u_opt(spec, "levels", 1),
+                    simple: b_opt(spec, "simple", false),
+                    limit: true,
+                    creases: true,
+                    keep_corners: false,
+                    uv_smooth: true,
+                    quality: 3,
+                })?;
+                Geo::Mesh(m)
+            }
+            "extrude" => {
+                let m = get_mesh("geometry", cache, attrs, visiting)?;
+                Geo::Mesh(extrude_faces(&m, f_opt(spec, "offset", 0.2), f_opt(spec, "scale", 1.0)))
+            }
+            "inset" => {
+                let m = get_mesh("geometry", cache, attrs, visiting)?;
+                Geo::Mesh(inset_faces(&m, f_opt(spec, "thickness", 0.2), f_opt(spec, "depth", 0.0)))
+            }
+            "delete" => {
+                let m = get_mesh("geometry", cache, attrs, visiting)?;
+                let max_z = f_opt(spec, "above_z", f32::MAX);
+                let min_z = f_opt(spec, "below_z", f32::MIN);
+                let mut out = Mesh::default();
+                let mut vmap: HashMap<u32, u32> = HashMap::new();
+                for f in &m.faces {
+                    let s = f.start as usize;
+                    let n = f.len as usize;
+                    let mut cz = 0.0;
+                    for k in 0..n { cz += m.pos[m.corner_vert[s + k] as usize].z; }
+                    cz /= n.max(1) as f32;
+                    if cz > max_z || cz < min_z { continue; }
+                    let start = out.corner_vert.len() as u32;
+                    for k in 0..n {
+                        let ov = m.corner_vert[s + k];
+                        let nv = *vmap.entry(ov).or_insert_with(|| {
+                            let id = out.pos.len() as u32;
+                            out.pos.push(m.pos[ov as usize]);
+                            out.gen.push(m.gen.get(ov as usize).copied().unwrap_or(m.pos[ov as usize]));
+                            id
+                        });
+                        push_corner(&mut out, nv, m.corner_uv[s + k]);
+                    }
+                    out.faces.push(Face { start, len: f.len, mat: f.mat, smooth: f.smooth });
+                }
+                out.recompute_normals(None);
+                Geo::Mesh(out)
+            }
+            "set_shade_smooth" => {
+                let mut m = get_mesh("geometry", cache, attrs, visiting)?;
+                let sm = b_opt(spec, "smooth", true);
+                for f in &mut m.faces { f.smooth = sm; }
+                m.recompute_normals(None);
+                Geo::Mesh(m)
+            }
+            "boolean" => {
+                let a = get_mesh("a", cache, attrs, visiting)?;
+                let b = get_mesh("b", cache, attrs, visiting)?;
+                Geo::Mesh(crate::mesh_ops::boolean(&a, &b, s_opt(spec, "op", "difference")))
+            }
+            "volume_remesh" => {
+                let m = get_mesh("geometry", cache, attrs, visiting)?;
+                Geo::Mesh(crate::mesh_ops::remesh_voxel(&m, f_opt(spec, "voxel_size", 0.12), b_opt(spec, "smooth", true)))
+            }
+            "store_named_attribute" => {
+                let m = get_mesh("geometry", cache, attrs, visiting)?;
+                let attr_name = s_opt(spec, "name", "attr").to_string();
+                let scale = f_opt(spec, "noise_scale", 1.0);
+                let vals: Vec<f32> = m.pos.iter().map(|&p| fbm3(p * scale, 2)).collect();
+                attrs.insert(attr_name, vals);
+                Geo::Mesh(m)
+            }
+            "distribute_points_on_faces" => {
+                let m = get_mesh("mesh", cache, attrs, visiting)?;
+                let count = u_opt(spec, "count", 32);
+                let seed = u_opt(spec, "seed", 0);
+                let min_dist = f_opt(spec, "min_dist", 0.0);
+                Geo::Points(distribute_points(&m, count, seed, min_dist))
+            }
+            "instance_on_points" => {
+                let pts_link = spec.get("points").and_then(|x| x.as_str()).ok_or_else(|| anyhow!("geonodes.{name}: falta \"points\""))?;
+                let Geo::Points(pc) = eval_node(pts_link, input, nodes, cache, attrs, visiting)? else {
+                    bail!("geonodes.{name}: entrada \"points\" precisa ser uma nuvem de pontos");
+                };
+                let inst = get_mesh("instance", cache, attrs, visiting)?;
+                let base_sc = v3_opt(spec, "scale", [1.0; 3]);
+                let sc_rand = f_opt(spec, "scale_rand", 0.0);
+                let align = b_opt(spec, "align_normal", true);
+                let seed = u_opt(spec, "seed", 1);
+                let mut parts = Vec::with_capacity(pc.pos.len());
+                for (i, &p) in pc.pos.iter().enumerate() {
+                    let s_jit = 1.0 + (rng(seed, i as u32 * 2) - 0.5) * 2.0 * sc_rand;
+                    let spin = Quat::from_rotation_z(rng(seed, i as u32 * 2 + 1) * std::f32::consts::TAU);
+                    let rot = if align { pc.rot[i] * spin } else { spin };
+                    let xf = Mat4::from_scale_rotation_translation(base_sc * pc.scale[i] * s_jit.max(0.1), rot, p);
+                    parts.push(transform_mesh(&inst, xf));
+                }
+                Geo::Mesh(join_meshes(&parts))
+            }
+            "curve_line" => {
+                let a = v3_opt(spec, "start", [0.0, 0.0, 0.0]);
+                let b = v3_opt(spec, "end", [0.0, 0.0, 1.0]);
+                Geo::Curve(PathCurve::from_input(&[CurvePtIn::Simple(a.into()), CurvePtIn::Simple(b.into())], false, 16)?)
+            }
+            "curve_circle" => {
+                let r = f_opt(spec, "radius", 1.0);
+                let n = u_opt(spec, "resolution", 16).clamp(4, 128);
+                let pts: Vec<CurvePtIn> = (0..n).map(|i| {
+                    let a = std::f32::consts::TAU * (i as f32 / n as f32);
+                    CurvePtIn::Simple([r * a.cos(), r * a.sin(), 0.0])
+                }).collect();
+                Geo::Curve(PathCurve::from_input(&pts, true, 8)?)
+            }
+            "curve_spiral" => {
+                let turns = f_opt(spec, "turns", 2.0);
+                let r0 = f_opt(spec, "start_radius", 0.5);
+                let r1 = f_opt(spec, "end_radius", 0.2);
+                let h = f_opt(spec, "height", 1.5);
+                let n = u_opt(spec, "resolution", 32).clamp(6, 256);
+                let pts: Vec<CurvePtIn> = (0..=n).map(|i| {
+                    let u = i as f32 / n as f32;
+                    let a = std::f32::consts::TAU * turns * u;
+                    let r = r0 + (r1 - r0) * u;
+                    CurvePtIn::Simple([r * a.cos(), r * a.sin(), h * u])
+                }).collect();
+                Geo::Curve(PathCurve::from_input(&pts, false, 8)?)
+            }
+            "curve_to_mesh" => {
+                let c_link = spec.get("curve").and_then(|x| x.as_str()).ok_or_else(|| anyhow!("geonodes.{name}: falta \"curve\""))?;
+                let Geo::Curve(c) = eval_node(c_link, input, nodes, cache, attrs, visiting)? else {
+                    bail!("geonodes.{name}: entrada \"curve\" precisa ser uma curva");
+                };
+                Geo::Mesh(curve_to_mesh(&c, f_opt(spec, "radius", 0.08), u_opt(spec, "sides", 12), u_opt(spec, "steps", 32), b_opt(spec, "caps", true)))
+            }
+            "repeat" => {
+                let base = get_mesh("geometry", cache, attrs, visiting)?;
+                let iters = u_opt(spec, "iterations", 3).clamp(1, 64);
+                let off = v3_opt(spec, "offset", [0.0, 0.0, 0.5]);
+                let rot = v3_opt(spec, "rotation", [0.0; 3]);
+                let sc = v3_opt(spec, "scale", [1.0; 3]);
+                let step = Mat4::from_scale_rotation_translation(sc, Quat::from_euler(EulerRot::ZYX, rot.z, rot.y, rot.x), off);
+                let mut acc = Vec::with_capacity(iters as usize);
+                let mut cur_xf = Mat4::IDENTITY;
+                for _ in 0..iters {
+                    acc.push(transform_mesh(&base, cur_xf));
+                    cur_xf = cur_xf * step;
+                }
+                Geo::Mesh(join_meshes(&acc))
+            }
+            other => bail!("geonodes: tipo de nó desconhecido \"{other}\" em \"{name}\""),
+        };
+        visiting.remove(name);
+        cache.insert(name.to_string(), res.clone());
+        Ok(res)
+    }
+
+    eval_node(out_name, input, nodes, &mut cache, &mut attrs, &mut visiting)?.into_mesh()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn geonodes_terreno_scatter_instancias_e_espiral() {
+        let nodes: BTreeMap<String, Value> = serde_json::from_str(r#"{
+            "terreno_base": {"type": "grid", "size_x": 4.0, "size_y": 4.0, "vertices_x": 12, "vertices_y": 12},
+            "terreno": {"type": "set_position", "geometry": "terreno_base", "noise_strength": 0.4, "noise_scale": 1.2},
+            "pts": {"type": "distribute_points_on_faces", "mesh": "terreno", "count": 15, "seed": 3, "min_dist": 0.3},
+            "pedra": {"type": "uv_sphere", "radius": 0.12, "segments": 8},
+            "pedras": {"type": "instance_on_points", "points": "pts", "instance": "pedra", "scale_rand": 0.3},
+            "espiral_c": {"type": "curve_spiral", "turns": 2.0, "height": 1.2, "resolution": 24},
+            "espiral_m": {"type": "curve_to_mesh", "curve": "espiral_c", "radius": 0.06, "sides": 8, "steps": 24},
+            "tudo": {"type": "join", "geometries": ["terreno", "pedras", "espiral_m"]}
+        }"#).unwrap();
+        let out = eval_graph(&Mesh::default(), &nodes, "tudo").unwrap();
+        assert!(out.faces.len() > 300, "faces={}", out.faces.len());
+        out.validate().unwrap();
+    }
+
+    #[test]
+    fn geonodes_extrude_repeat_e_erro_de_ciclo() {
+        let nodes: BTreeMap<String, Value> = serde_json::from_str(r#"{
+            "c": {"type": "cube", "size": [0.4, 0.4, 0.2]},
+            "e": {"type": "extrude", "geometry": "c", "offset": 0.15, "scale": 0.7},
+            "r": {"type": "repeat", "geometry": "e", "iterations": 4, "offset": [0, 0, 0.35], "rotation": [0, 0, 0.4]}
+        }"#).unwrap();
+        let out = eval_graph(&Mesh::default(), &nodes, "r").unwrap();
+        assert!(out.faces.len() >= 100);
+        out.validate().unwrap();
+
+        let cyc: BTreeMap<String, Value> = serde_json::from_str(r#"{
+            "a": {"type": "transform", "geometry": "b"},
+            "b": {"type": "transform", "geometry": "a"}
+        }"#).unwrap();
+        assert!(eval_graph(&Mesh::default(), &cyc, "a").is_err());
+    }
+}

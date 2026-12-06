@@ -162,6 +162,69 @@ pub fn make_sphere(r: f32, segs: u32) -> MeshData {
     md.finish_gen()
 }
 
+/// Rocha procedural SDF com rede de fraturas planas (joint-set fractures + erosão fbm, inspirado em `loverocks`).
+pub fn make_rock(radius: f32, seed: u32, detail: u32, fractures: u32) -> MeshData {
+    let segs = (16 + detail.clamp(1, 5) * 8).min(64);
+    let mut md = make_sphere(radius.max(0.02), segs);
+    let mut st = seed.wrapping_mul(747796405).wrapping_add(2891336453);
+    let mut next_f = || -> f32 {
+        st = st.wrapping_mul(1664525).wrapping_add(1013904223);
+        ((st >> 8) as f32) / ((1u32 << 24) as f32)
+    };
+    let n_planes = (fractures.clamp(1, 12) * 2) as usize;
+    let mut planes: Vec<(Vec3, f32)> = Vec::with_capacity(n_planes);
+    for _ in 0..n_planes {
+        let z = next_f() * 2.0 - 1.0;
+        let phi = next_f() * std::f32::consts::TAU;
+        let r = (1.0 - z * z).max(0.0).sqrt();
+        let n = Vec3::new(r * phi.cos(), r * phi.sin(), z).normalize();
+        let dist = radius * (0.58 + next_f() * 0.36);
+        planes.push((n, dist));
+    }
+    let sx = 0.85 + next_f() * 0.45;
+    let sy = 0.85 + next_f() * 0.45;
+    let sz = 0.65 + next_f() * 0.45;
+
+    for v in &mut md.v {
+        let dir = Vec3::from(v.pos).normalize_or_zero();
+        let mut r_hit = radius;
+        for &(pn, pd) in &planes {
+            let d = dir.dot(pn);
+            if d > 0.15 {
+                let plane_r = pd / d;
+                let k = radius * 0.14;
+                let h = ((k - (r_hit - plane_r).abs()).max(0.0)) / k;
+                r_hit = r_hit.min(plane_r) - h * h * k * 0.25;
+            }
+        }
+        let p = dir * 2.5 + Vec3::splat(seed as f32 * 0.17);
+        let n1 = (p.x * 1.7 + p.y * 2.3).sin() * (p.z * 1.9 - p.x * 1.3).cos();
+        let n2 = (p.x * 4.1 - p.z * 3.7).sin() * (p.y * 4.5 + p.x * 2.9).cos();
+        let n3 = (p.y * 8.3 + p.z * 7.9).sin() * (p.x * 8.7 - p.y * 6.1).cos();
+        let disp = 1.0 + 0.08 * n1 + 0.035 * n2 + 0.015 * n3;
+        let mut pos = dir * (r_hit * disp);
+        pos = Vec3::new(pos.x * sx, pos.y * sy, pos.z * sz);
+        v.pos = pos.to_array();
+        v.opos = pos.to_array();
+    }
+    let mut acc = vec![Vec3::ZERO; md.v.len()];
+    for tri in md.i.chunks_exact(3) {
+        let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        let pa = Vec3::from(md.v[a].pos);
+        let pb = Vec3::from(md.v[b].pos);
+        let pc = Vec3::from(md.v[c].pos);
+        let fnrm = (pb - pa).cross(pc - pa);
+        acc[a] += fnrm;
+        acc[b] += fnrm;
+        acc[c] += fnrm;
+    }
+    for (v, n) in md.v.iter_mut().zip(acc) {
+        let nn = n.normalize_or_zero();
+        v.nrm = if nn.length_squared() > 1e-6 { nn.to_array() } else { [0.0, 0.0, 1.0] };
+    }
+    md.finish_gen()
+}
+
 /// Gota de chuva (cilindro fino de 4 lados) — instanciada.
 pub fn make_drop(r: f32, len: f32) -> MeshData {
     make_cyl(r, r, len, 4)

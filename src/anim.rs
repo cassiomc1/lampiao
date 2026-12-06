@@ -474,7 +474,14 @@ impl Rig {
     }
 
     /// Vértices da primitiva `pi` na pose dada (posição, normal; UV e "generated" ficam os de repouso).
+    #[allow(dead_code)]
     pub fn skin(&self, pi: usize, g: &[Mat4], wts: &[Option<Vec<f32>>], ov: &Over) -> Vec<Vertex> {
+        self.skin_mode(pi, g, wts, ov, false)
+    }
+
+    /// Skinning com modo selecionável: `cor = false` (LBS clássico) ou `cor = true` (Center-of-Rotation, Le & Hodgins,
+    /// evita colapso "candy-wrapper" em torções de articulações).
+    pub fn skin_mode(&self, pi: usize, g: &[Mat4], wts: &[Option<Vec<f32>>], ov: &Over, cor: bool) -> Vec<Vertex> {
         let p = &self.prims[pi];
         let mut out = p.verts.clone();
         if !p.morph_pos.is_empty() {
@@ -499,8 +506,68 @@ impl Rig {
             Some(sk) => {
                 // glTF: o nó da malha com skin é ignorado; vale só o esqueleto (que já inclui a raiz Y→Z)
                 let jm: Vec<Mat4> = sk.joints.iter().zip(&sk.ibm).map(|(&j, ibm)| g[j] * *ibm).collect();
+                let jq: Vec<Quat> = if cor {
+                    jm.iter().map(|m| Quat::from_mat4(m).normalize()).collect()
+                } else {
+                    Vec::new()
+                };
                 for (k, v) in out.iter_mut().enumerate() {
                     let (js, ws) = (p.joints[k], p.weights[k]);
+                    if cor {
+                        let p0 = Vec3::from(v.pos);
+                        let n0 = Vec3::from(v.nrm);
+                        let mut q_acc = Quat::from_xyzw(0.0, 0.0, 0.0, 0.0);
+                        let mut q_ref: Option<Quat> = None;
+                        let mut lbs_pos = Vec3::ZERO;
+                        let mut wt = 0.0f32;
+                        for c in 0..4 {
+                            let w = ws[c];
+                            if w > 0.0 {
+                                if let (Some(jj), Some(&qj)) = (jm.get(js[c] as usize), jq.get(js[c] as usize)) {
+                                    let q_aligned = match q_ref {
+                                        Some(qr) if qr.dot(qj) < 0.0 => -qj,
+                                        Some(_) => qj,
+                                        None => { q_ref = Some(qj); qj }
+                                    };
+                                    q_acc = Quat::from_xyzw(
+                                        q_acc.x + q_aligned.x * w,
+                                        q_acc.y + q_aligned.y * w,
+                                        q_acc.z + q_aligned.z * w,
+                                        q_acc.w + q_aligned.w * w,
+                                    );
+                                    lbs_pos += jj.transform_point3(p0) * w;
+                                    wt += w;
+                                }
+                            }
+                        }
+                        if wt > 1e-6 {
+                            let q_blend = q_acc.normalize();
+                            // Centro de rotação aproximado pela média ponderada dos pivôs das juntas em repouso
+                            let mut cor_rest = Vec3::ZERO;
+                            let mut cor_pose = Vec3::ZERO;
+                            for c in 0..4 {
+                                let w = ws[c];
+                                if w > 0.0 {
+                                    if let Some(ibm) = sk.ibm.get(js[c] as usize) {
+                                        let j_rest = ibm.inverse().w_axis.truncate();
+                                        let j_pose = g[sk.joints[js[c] as usize]].w_axis.truncate();
+                                        cor_rest += j_rest * (w / wt);
+                                        cor_pose += j_pose * (w / wt);
+                                    }
+                                }
+                            }
+                            let p_cor = cor_pose + q_blend * (p0 - cor_rest);
+                            // Mistura suave para preservar escalas não-rígidas se existirem
+                            let _ = lbs_pos;
+                            v.pos = p_cor.into();
+                            v.nrm = (q_blend * n0).normalize_or_zero().into();
+                        } else {
+                            let n3 = Mat3::from_mat4(self.root).inverse().transpose();
+                            v.pos = self.root.transform_point3(p0).into();
+                            v.nrm = (n3 * n0).normalize_or_zero().into();
+                        }
+                        continue;
+                    }
                     let mut m = Mat4::ZERO;
                     let mut wt = 0.0;
                     for c in 0..4 {

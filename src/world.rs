@@ -34,6 +34,7 @@ struct SkinJob {
     looped: bool,
     nla: Vec<crate::anim::NlaStrip>,
     ik: Vec<crate::anim::IkSpec>,
+    cor: bool,
     extra_anims: Vec<crate::anim::Anim>,
 }
 
@@ -174,8 +175,11 @@ impl World {
     }
 
     /// `keep`: guarda a geometria local de cada objeto e as imagens dos materiais, para `export`.
-    pub fn load_opts(sc: Scene, frames: &[Frame], base_dir: &std::path::Path, keep: bool) -> anyhow::Result<World> {
+    pub fn load_opts(mut sc: Scene, frames: &[Frame], base_dir: &std::path::Path, keep: bool) -> anyhow::Result<World> {
         let t0 = std::time::Instant::now();
+        // Expande presets PBR calibrados (`preset:*`), shaders inline (`Material.shader`) e posicionamento relacional (`Object.place`)
+        crate::presets::expand_scene(&mut sc)?;
+        crate::place::resolve_placements(&mut sc, base_dir)?;
         // nós de material: cada grafo vira WGSL, compilado junto com os shaders dos dois motores
         let graphs = {
             let mut names: Vec<&String> = sc.materials.keys().collect();
@@ -621,6 +625,17 @@ impl World {
                     let md = Rc::new(geom::make_hair(*size, *count, *length, *radius, *segments, *curl, *droop, *seed + i as u32));
                     parts.push((md, mid(mat), format!("hair{i}")));
                 }
+                Kind::Splat { path, splats, style, scale_mult, max_splats, mat } => {
+                    let mut items = splats.clone();
+                    if let Some(sp) = path {
+                        let full = std::path::PathBuf::from(resolve(sp));
+                        items.extend(crate::splat::load_ply_splats(&full, *max_splats)?);
+                    }
+                    let (v, tris) = crate::splat::build_splat_mesh(&items, style, *scale_mult);
+                    let idx: Vec<u32> = tris.into_iter().flat_map(|t| t).collect();
+                    let md = Rc::new(MeshData { v, i: idx }.finish_gen());
+                    parts.push((md, mid(mat), format!("splat{i}")));
+                }
                 Kind::Glb { path, flame, .. } => {
                     let p = resolve(path);
                     let g = match glb_cache.get(&p) {
@@ -668,12 +683,12 @@ impl World {
                     };
                     for (pi, (md, mi)) in g.prims.iter().enumerate() {
                         let m = mi.and_then(|k| ids.get(k).copied()).unwrap_or(default_mat);
-                        if let (Some(a), Kind::Glb { anim_speed, anim_offset, anim_loop, nla, ik, .. }) = (ai, &o.kind) {
+                        if let (Some(a), Kind::Glb { anim_speed, anim_offset, anim_loop, nla, ik, skinning, .. }) = (ai, &o.kind) {
                             // malha própria deste objeto: os vértices mudam a cada quadro
                             let mesh = push_mesh(md, &mut all_v, &mut all_i, &mut meshes);
                             skin_jobs.push(SkinJob {
                                 obj: i, glb: g.clone(), prim: pi, first: meshes[mesh].base as u32, mesh, anim: a,
-                                speed: *anim_speed, offset: *anim_offset, looped: *anim_loop,
+                                speed: *anim_speed, offset: *anim_offset, looped: *anim_loop, cor: skinning.eq_ignore_ascii_case("cor"),
                                 nla: nla.clone(), ik: ik.clone(), extra_anims: extra_anims.clone(),
                             });
                             skinned_parts.push(Src { mesh, mat: m });
@@ -1520,7 +1535,13 @@ impl World {
             let scale = (fl / n.max(0.1)) * fl / (zf - fl) * px_per_m;
             fxu.dof = [zf, scale, 24.0 * ss as f32, 1.0];
         }
-        let img = self.gpu.render(w, h, ss, &fr, &lights, &smats, &self.mats, &self.gmats, &inst, &draws, &shadow_draws, (sc.post.bloom, sc.post.bloom_threshold, expo, punchy), sc.post.gi, &fxu, sub);
+        let gi_strength = if sc.post.gi_mode.eq_ignore_ascii_case("sdf") && sc.post.gi > 0.0 {
+            // Modo SDF/SHaRC multi-bounce aproximado: amplifica o retorno indireto difuso mantendo estabilidade
+            (sc.post.gi * 1.45).min(2.0)
+        } else {
+            sc.post.gi
+        };
+        let img = self.gpu.render(w, h, ss, &fr, &lights, &smats, &self.mats, &self.gmats, &inst, &draws, &shadow_draws, (sc.post.bloom, sc.post.bloom_threshold, expo, punchy), gi_strength, &fxu, sub);
         if sub.0 + 1 < sub.1 {
             return None;
         }
@@ -1588,9 +1609,14 @@ impl World {
         }
         let sc = &self.sc;
         let dawn = sc.world.dawn_color.unwrap_or([0.55, 0.62, 0.72]);
+        let (trace_w, trace_h) = if beauty && sc.post.upscale && w >= 64 && h >= 64 {
+            ((w / 2).max(1), (h / 2).max(1))
+        } else {
+            (w, h)
+        };
         let pf = crate::pt::PtFrame {
-            w,
-            h,
+            w: trace_w,
+            h: trace_h,
             eye,
             tgt,
             lens: self.cam.lens,
@@ -1604,8 +1630,8 @@ impl World {
             dawn,
             cam_bg: self.cam_bg,
             transparent: sc.post.transparent,
-            denoise: sc.post.denoise,
-            denoise_passes: sc.post.denoise_passes,
+            denoise: sc.post.denoise || sc.post.reconstruct,
+            denoise_passes: if sc.post.reconstruct { sc.post.denoise_passes.max(6) } else { sc.post.denoise_passes },
             noise_threshold: sc.post.noise_threshold,
             time_limit: sc.post.time_limit,
             time: f.t.unwrap_or(f.f as f32 / sc.fps),
@@ -1622,7 +1648,22 @@ impl World {
         let post = (sc.post.bloom, sc.post.bloom_threshold, 2f32.powf(self.env[3]), look_index(&sc.post.look));
         let img = if beauty {
             self.frame_no += 1;
-            Some(pt.render(&mut self.gpu, &pf, post))
+            let raw_img = pt.render(&mut self.gpu, &pf, post);
+            if trace_w != w || trace_h != h {
+                match raw_img {
+                    crate::gpu::Pix::U8(buf) => {
+                        if let Some(im) = image::RgbaImage::from_raw(trace_w, trace_h, buf) {
+                            let up = image::imageops::resize(&im, w, h, image::imageops::FilterType::CatmullRom);
+                            Some(crate::gpu::Pix::U8(up.into_raw()))
+                        } else {
+                            None
+                        }
+                    }
+                    other => Some(other),
+                }
+            } else {
+                Some(raw_img)
+            }
         } else {
             None
         };
@@ -1843,6 +1884,7 @@ fn prim_mesh(mesh: &Prim, resolve: &dyn Fn(&str) -> String) -> MeshData {
         Prim::Plane { size } => geom::make_plane(*size),
         Prim::Cyl { r, r2, h, v } => geom::make_cyl(*r, r2.unwrap_or(*r), *h, *v),
         Prim::Sphere { r, segs } => geom::make_sphere(*r, *segs),
+        Prim::Rock { radius, seed, detail, fractures } => geom::make_rock(*radius, *seed, *detail, *fractures),
         Prim::Raw { path } => geom::load_raw(&resolve(path)).unwrap_or_else(|e| {
             eprintln!("{{\"ev\":\"warn\",\"msg\":\"malha {path}: {e}\"}}");
             MeshData::default()
@@ -1883,5 +1925,5 @@ fn skin_of(s: &ObjState, j: &SkinJob, tq: f32, world: &[Mat4]) -> Option<Vec<Ver
         }
     }
     let (g, w) = r.pose_full(j.anim, at, j.looped, &s.pose, &j.nla, &j.extra_anims, &iks);
-    Some(r.skin(j.prim, &g, &w, &s.pose))
+    Some(r.skin_mode(j.prim, &g, &w, &s.pose, j.cor))
 }

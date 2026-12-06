@@ -26,6 +26,30 @@ fn shape(sc: &Scene, i: usize) -> Option<(SharedShape, Isometry<f32>)> {
         return Some((SharedShape::ball(r * s.max_element()), iso(None)));
     }
     let Kind::Mesh { mesh, .. } = &o.kind else { return None };
+    if b.shape.as_deref() == Some("convex_hulls") {
+        let md = match mesh {
+            Prim::Box { size } => Some(crate::geom::make_box(*size)),
+            Prim::Sphere { r, segs } => Some(crate::geom::make_sphere(*r, *segs)),
+            Prim::Cyl { r, r2, h, v } => Some(crate::geom::make_cyl(*r, r2.unwrap_or(*r), *h, *v)),
+            Prim::Rock { radius, seed, detail, fractures } => Some(crate::geom::make_rock(*radius, *seed, *detail, *fractures)),
+            _ => None,
+        };
+        if let Some(md) = md {
+            let pos: Vec<Vec3> = md.v.iter().map(|v| Vec3::from(v.pos) * s).collect();
+            let tris: Vec<[u32; 3]> = md.i.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+            let hulls = crate::condition::decompose_convex_hulls(&pos, &tris, b.max_hulls);
+            let mut parts: Vec<(Isometry<f32>, SharedShape)> = Vec::new();
+            for h in hulls {
+                let pts: Vec<Point<f32>> = h.verts.iter().map(|p| Point::new(p.x, p.y, p.z)).collect();
+                if let Some(sh) = SharedShape::convex_hull(&pts) {
+                    parts.push((Isometry::identity(), sh));
+                }
+            }
+            if !parts.is_empty() {
+                return Some((SharedShape::compound(parts), iso(None)));
+            }
+        }
+    }
     Some(match mesh {
         Prim::Box { size } => (SharedShape::cuboid(size[0] * s.x / 2.0, size[1] * s.y / 2.0, size[2] * s.z / 2.0), iso(None)),
         Prim::Plane { size } => {
@@ -34,6 +58,12 @@ fn shape(sc: &Scene, i: usize) -> Option<(SharedShape, Isometry<f32>)> {
             (SharedShape::cuboid(size[0] * s.x / 2.0, size[1] * s.y / 2.0, t), Isometry::translation(0.0, 0.0, -t))
         }
         Prim::Sphere { r, .. } => (SharedShape::ball(r * s.max_element()), iso(None)),
+        Prim::Rock { radius, seed, detail, fractures } => {
+            let md = crate::geom::make_rock(*radius, *seed, *detail, *fractures);
+            let pts: Vec<Point<f32>> = md.v.iter().map(|v| Point::new(v.pos[0] * s.x, v.pos[1] * s.y, v.pos[2] * s.z)).collect();
+            let sh = SharedShape::convex_hull(&pts).unwrap_or_else(|| SharedShape::ball(radius * s.max_element()));
+            (sh, iso(None))
+        }
         Prim::Raw { .. } | Prim::Obj { .. } | Prim::Ply { .. } | Prim::Stl { .. } | Prim::Usda { .. } | Prim::Fbx { .. } => return None,
         Prim::Cyl { r, r2, h, .. } => {
             // cilindro do rapier é em Y; o nosso é em Z

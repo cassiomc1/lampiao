@@ -83,7 +83,7 @@ impl VideoWriter {
         Ok(())
     }
 
-    pub fn finish(mut self) -> anyhow::Result<()> {
+    pub fn finish(self) -> anyhow::Result<()> {
         if self.is_y4m {
             if let Some(mut bw) = self.y4m_file { bw.flush()?; }
             return Ok(());

@@ -11,6 +11,7 @@ pub enum Sup {
     No,
 }
 
+#[allow(dead_code)]
 pub struct Feat {
     pub key: &'static str,
     pub what: &'static str,
@@ -37,17 +38,18 @@ pub const FEATURES: &[Feat] = &[
     Feat { key: "motion_blur", what: "motion blur (`post.motion_blur`)", raster: Yes, path: Yes },
     Feat { key: "outline", what: "ink outline (`post.outline`)", raster: Yes, path: Yes },
     Feat { key: "dof", what: "depth of field (`fstop`)", raster: Approx("post blur by depth"), path: Yes },
-    Feat { key: "vis_cam_shadow", what: "`vis.cam`, `vis.shadow`", raster: Yes, path: Yes },
+    Feat { key: "vis_cam_shadow", what: "`vis.cam`, `vis.shadow`, `vis.holdout`, `vis.shadow_catcher`, `light_group`", raster: Approx("`cam`/`shadow` only"), path: Yes },
     Feat { key: "vis_diffuse_glossy", what: "`vis.diffuse`, `vis.glossy`", raster: Yes, path: No },
-    Feat { key: "geometry", what: "primitives, GLB (skin, shape keys), OBJ/PLY/STL, raw, text, grass, rain, instances", raster: Yes, path: Yes },
+    Feat { key: "geometry", what: "primitives, GLB (skin, shape keys), OBJ/PLY/STL/USDA/FBX, raw, text, grass, hair, rain, particles, simulations, instances", raster: Yes, path: Yes },
     Feat { key: "aov", what: "AOV passes (`post.aov`)", raster: Yes, path: Yes },
-    Feat { key: "post", what: "bloom, exposure, AgX looks, transparent film", raster: Yes, path: Yes },
+    Feat { key: "post", what: "bloom, exposure, AgX looks, transparent film, float compositor", raster: Yes, path: Yes },
 ];
 
 pub fn get(key: &str) -> &'static Feat {
     FEATURES.iter().find(|f| f.key == key).unwrap_or_else(|| panic!("parity: chave desconhecida {key}"))
 }
 
+#[allow(dead_code)]
 fn cell(s: Sup) -> String {
     match s {
         Yes => "yes".into(),
@@ -57,6 +59,7 @@ fn cell(s: Sup) -> String {
 }
 
 /// Tabela em Markdown, como aparece no FORMATO.md.
+#[allow(dead_code)]
 pub fn table() -> String {
     let mut s = String::from("| feature | raster | path |\n|---|---|---|\n");
     for f in FEATURES {

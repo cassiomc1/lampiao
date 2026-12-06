@@ -87,9 +87,11 @@ pub struct Topo {
 }
 
 impl Topo {
+    #[allow(dead_code)]
     pub fn boundary_edges(&self) -> usize {
         self.edge_corners.iter().filter(|c| c.len() == 1).count()
     }
+    #[allow(dead_code)]
     pub fn nonmanifold_edges(&self) -> usize {
         self.edge_corners.iter().filter(|c| c.len() > 2).count()
     }

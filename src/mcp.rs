@@ -54,6 +54,21 @@ fn tools() -> Value {
                 "required": ["scene", "out"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "export",
+            "description": "Exporta a cena avaliada num quadro (modificadores aplicados, posições/curvas/física/poses até o quadro) para .glb, .obj (+.mtl), .ply ou .stl, pela extensão de out. Devolve os eventos JSON (warn, done, error).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scene": {"type": "string", "description": "caminho do scene.json"},
+                    "frames": {"type": "string", "description": "caminho do frames.jsonl (opcional)"},
+                    "out": {"type": "string", "description": "arquivo de saída (.glb, .obj, .ply ou .stl)"},
+                    "frame": {"type": "integer", "description": "quadro (padrão: o primeiro)"}
+                },
+                "required": ["scene", "out"],
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -108,6 +123,17 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
                 }
             }
         }
+        "export" => {
+            v.extend(["export".into(), need(a, "scene")?]);
+            if let Some(f) = str_arg(a, "frames")? {
+                v.push(f);
+            }
+            v.extend(["--out".into(), need(a, "out")?]);
+            if let Some(n) = a.get("frame").filter(|x| !x.is_null()) {
+                let n = n.as_i64().ok_or("\"frame\" precisa ser inteiro")?;
+                v.extend(["--frame".into(), n.to_string()]);
+            }
+        }
         _ => return Err(format!("ferramenta sem subprocesso: {name}")),
     }
     if let Some(k) = a.keys().find(|k| !tool_keys(name).contains(&k.as_str())) {
@@ -120,6 +146,7 @@ fn tool_keys(name: &str) -> &'static [&'static str] {
     match name {
         "render" => &["scene", "frames", "out", "only", "every", "skip_existing", "threads"],
         "snapshot" => &["scene", "out", "width", "height", "samples", "quality"],
+        "export" => &["scene", "frames", "out", "frame"],
         _ => &[],
     }
 }
@@ -151,7 +178,7 @@ fn call_tool(name: &str, args: &Map<String, Value>) -> Value {
     match name {
         "spec" => text(include_str!("../docs/FORMATO.md"), false),
         "probe" => run_self(&["probe".into()]),
-        "render" | "snapshot" => match command_args(name, args) {
+        "render" | "snapshot" | "export" => match command_args(name, args) {
             Ok(a) => run_self(&a),
             Err(e) => text(e, true),
         },
@@ -250,7 +277,7 @@ mod tests {
         assert_eq!(r["result"]["protocolVersion"], PROTOCOL);
         let r = handle_line(r#"{"jsonrpc":"2.0","id":"a","method":"tools/list"}"#).unwrap();
         let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["spec", "probe", "render", "snapshot"]);
+        assert_eq!(names, ["spec", "probe", "render", "snapshot", "export"]);
     }
 
     #[test]
@@ -265,6 +292,12 @@ mod tests {
             ["snapshot", "s.json", "--out", "x.png", "--width", "640"]
         );
         assert!(command_args("render", &a(r#"{"scene":"s.json"}"#)).unwrap_err().contains("frames"));
+        assert_eq!(
+            command_args("export", &a(r#"{"scene":"s.json","frames":"f.jsonl","out":"x.glb","frame":12}"#)).unwrap(),
+            ["export", "s.json", "f.jsonl", "--out", "x.glb", "--frame", "12"]
+        );
+        assert_eq!(command_args("export", &a(r#"{"scene":"s.json","out":"x.stl"}"#)).unwrap(), ["export", "s.json", "--out", "x.stl"]);
+        assert!(command_args("export", &a(r#"{"scene":"s.json"}"#)).unwrap_err().contains("out"));
         assert!(command_args("render", &a(r#"{"scene":"s","frames":"f","every":0}"#)).is_err());
         assert!(command_args("render", &a(r#"{"scene":"s","frames":"f","quality":3}"#)).unwrap_err().contains("quality"));
         // erro de argumento vem como resultado da ferramenta (isError), não como erro do protocolo

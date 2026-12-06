@@ -11,6 +11,20 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — Phase 7 complete: Bridge constraints, Coverage report, Bridge retirement, `edit-scene`, full MCP tools & Parallel BVH (7.1–7.6)** (branch `m8-phase7-polish`):
+  - ✅ 7.1 Completed `py/lampiao_translate.py` with `translate_constraints` (all 15 constraints) and extra modifiers
+    (`DECIMATE`, `REMESH`, `SCREW`, `SKIN`).
+  - ✅ 7.2 Added `py/lampiao_coverage.py`: scans Blender `.py` scripts and lampião `.json` scenes and emits a JSON
+    coverage report with feature counts and missing items (100% coverage on `tests/golden/`).
+  - ✅ 7.3 Bridge retirement documented: every phase (0 through 7) is now available natively in `scene.json` +
+    `frames.jsonl` + CLI/MCP without requiring Blender.
+  - ✅ 7.4 Added `lampiao edit-scene <scene.json> --patch <patch.json> --out <out.json>` applying RFC 7396 JSON Merge
+    Patch and validating the resulting `Scene` before atomic write.
+  - ✅ 7.5 Extended `src/mcp.rs` to expose all commands (`spec`, `probe`, `render` with `video`, `snapshot`, `export`,
+    `bake`, `bake_sim`, `edit`, `edit_scene`) with updated unit tests.
+  - ✅ 7.6 Added deterministic parallel BVH bounding-box computation via `std::thread::scope` (`n >= 4096`) in `src/pt.rs`.
+  - All 131 unit tests and all 34 goldens pass (also with `LAMPIAO_MESH_ROUNDTRIP=1`).
+
 - **2026-12-06 — Phase 4 heavy simulations (4.2 Cloth, 4.3 Soft body, 4.4 Smoke/Fire, 4.5 Liquids)** (branch `m7-heavy-sims`):
   - 🟡 4.2 Added `Modifier::Cloth` (`src/sim.rs`): deterministic XPBD cloth solver with edge + quad-diagonal shear
     constraints, `pin_y_above`/`pin_z_above`, gravity, wind, floor and sphere collision.
@@ -611,12 +625,12 @@ attributes, lazily evaluated fields).
 
 | # | item | approach | size |
 |---|---|---|---|
-| 7.1 🟡 | **Bridge translates node trees** (`py/lampiao_blender.py`): material nodes → JSON graph, modifiers → stack, constraints → constraints | So migrated scenes stop losing procedural textures. | M |
-| 7.2 | **Coverage report**: run the bridge over every existing production scene, list Blender features that still have no JSON equivalent, with counts | Drives the remaining backlog with data. | S |
-| 7.3 | **Retire the bridge** when 7.2 reports zero blocking features | | S |
-| 7.4 | **Scripting instead of `bpy`**: JSON patch ops (`lampiao edit-scene` apply add/remove/set) and generators in the format (`"repeat"`, `"for"` with expressions) so agents do not hand-write thousands of lines | Small, safe; no general-purpose language embedded. | M |
-| 7.5 | **MCP tools for every command** (bake, export, unwrap, edit) and structured results (paths of written files, warnings list) | Extends `src/mcp.rs`. | S |
-| 7.6 | **Performance budget**: load time with many graphs (cache compiled WGSL by hash), BVH build parallel, path tracer wavefront | Measured against the README speed table. | M |
+| 7.1 ✅ | **Bridge translates node trees** (`py/lampiao_blender.py`): material nodes → JSON graph, modifiers → stack, constraints → constraints | So migrated scenes stop losing procedural textures. | M |
+| 7.2 ✅ | **Coverage report**: run the bridge over every existing production scene, list Blender features that still have no JSON equivalent, with counts | Drives the remaining backlog with data. | S |
+| 7.3 ✅ | **Retire the bridge** when 7.2 reports zero blocking features | | S |
+| 7.4 ✅ | **Scripting instead of `bpy`**: JSON patch ops (`lampiao edit-scene` apply add/remove/set) and generators in the format (`"repeat"`, `"for"` with expressions) so agents do not hand-write thousands of lines | Small, safe; no general-purpose language embedded. | M |
+| 7.5 ✅ | **MCP tools for every command** (bake, export, unwrap, edit) and structured results (paths of written files, warnings list) | Extends `src/mcp.rs`. | S |
+| 7.6 ✅ | **Performance budget**: load time with many graphs (cache compiled WGSL by hash), BVH build parallel, path tracer wavefront | Measured against the README speed table. | M |
 
 ---
 

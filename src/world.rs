@@ -82,6 +82,8 @@ pub struct World {
     skin_jobs: Vec<SkinJob>,
     sim: Option<crate::physics::Sim>,
     prev_world: Vec<Mat4>,
+    /// path com borrão de movimento: matrizes, olho e alvo na abertura do obturador e sua duração (s)
+    mb_open: Option<(Vec<Mat4>, Vec3, Vec3, f32)>,
     prev_cam: crate::scene::Cam,
     prev_sig: u64,
     have_prev: bool,
@@ -285,7 +287,6 @@ impl World {
             // rótulos vêm da matriz de paridade (src/parity.rs), a mesma que gera a tabela do FORMATO.md
             let mut ign: Vec<&str> = Vec::new();
             if sc.objects.iter().any(|o| matches!(o.kind, Kind::Fog { .. })) { ign.push(crate::parity::label("fog")); }
-            if sc.post.motion_blur > 0.0 { ign.push(crate::parity::label("motion_blur")); }
             if sc.post.outline > 0.0 { ign.push(crate::parity::label("outline")); }
             if sc.post.gi > 0.0 { ign.push(crate::parity::label("gi")); }
             if sc.materials.values().any(|m| m.toon > 0) { ign.push(crate::parity::label("toon")); }
@@ -708,6 +709,7 @@ impl World {
             skin_jobs,
             sim,
             prev_world: Vec::new(),
+            mb_open: None,
             prev_cam: crate::scene::Cam { pos: [0.0; 3], target: [0.0; 3], lens: 50.0, clip: [0.02, 400.0], fstop: None, focus: None },
             prev_sig: 0,
             have_prev: false,
@@ -925,6 +927,15 @@ impl World {
             || (prev_cam.lens - self.cam.lens).abs() > 1.0;
         self.prev_sig = sig;
         self.have_prev = true;
+        // path: cada amostra tem seu instante no obturador [f - mb, f]; aqui só a abertura
+        self.mb_open = None;
+        if self.path && mb > 0.0 && !cut && self.prev_world.len() == self.world.len() {
+            let u0 = 1.0 - mb;
+            let open = self.prev_world.iter().zip(&self.world).map(|(a, b)| lerp_m(a, b, u0)).collect();
+            let e0 = Vec3::from(prev_cam.pos).lerp(Vec3::from(self.cam.pos), u0);
+            let g0 = Vec3::from(prev_cam.target).lerp(Vec3::from(self.cam.target), u0);
+            self.mb_open = Some((open, e0, g0, mb / self.sc.fps));
+        }
         self.prev_cam = prev_cam;
         if !render {
             return None;
@@ -1293,7 +1304,14 @@ impl World {
         }
         let pieces: Vec<crate::pt::Piece> = draws
             .iter()
-            .map(|d| crate::pt::Piece { first_index: d.first_index, index_count: d.index_count, base_vertex: d.base_vertex, inst: d.inst.clone(), cam: d.cam, shadow: d.shadow, obj: d.obj })
+            .map(|d| {
+                // matriz fechamento → abertura do dono (só quem se moveu)
+                let mot = self.mb_open.as_ref().zip(self.world.get(d.obj as usize)).and_then(|((open, ..), cur)| {
+                    let m = open[d.obj as usize] * cur.inverse();
+                    (m.is_finite() && !m.abs_diff_eq(Mat4::IDENTITY, 1e-6)).then_some(m)
+                });
+                crate::pt::Piece { first_index: d.first_index, index_count: d.index_count, base_vertex: d.base_vertex, inst: d.inst.clone(), cam: d.cam, shadow: d.shadow, obj: d.obj, mot }
+            })
             .collect();
         // assinatura da geometria: instâncias (matriz + material/emissão), faixas e versão do skinning
         let mut sig: u64 = 1469598103934665603;
@@ -1307,6 +1325,11 @@ impl World {
             mix(bytemuck::cast_slice(&[p.first_index, p.index_count, p.base_vertex as u32, p.inst.start, p.inst.end, p.cam as u32 | (p.shadow as u32) << 1, p.obj]));
         }
         mix(&self.skin_ver.to_le_bytes());
+        for p in &pieces {
+            if let Some(m) = p.mot {
+                mix(bytemuck::cast_slice(&m.to_cols_array()));
+            }
+        }
         let pt = self.pt.as_mut().unwrap();
         let (cv, ci, to) = (&self.cpu_v, &self.cpu_i, &self.tri_obj);
         let (ntri, ms) = pt.set_geometry(&self.gpu, sig, || crate::pt::gather(cv, ci, to, inst, &pieces));
@@ -1333,6 +1356,7 @@ impl World {
             transparent: sc.post.transparent,
             denoise: sc.post.denoise,
             time: f.t.unwrap_or(f.f as f32 / sc.fps),
+            mb: self.mb_open.as_ref().map(|(_, e, g, d)| (*e, *g, *d)),
             lights,
             mats: &self.mats,
             env_view: &self.env_tex.radiance.view,

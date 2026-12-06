@@ -10,6 +10,10 @@ struct U {
     cam_bg: vec4f,  // fundo só-câmera (rgb), w liga
     prm: vec4f,     // máx. rebatimentos, film transparente, semente (quadro), limite de brilho indireto (0 = sem)
     prm2: vec4f,    // nº de nós da BVH, nº de triângulos, tempo (s), -
+    mb0: vec4f,     // borrão de movimento: olho na abertura do obturador, w = 1 liga
+    mb1: vec4f,     // alvo na abertura, w = duração do obturador (s)
+    mb2: vec4f,     // olho no fechamento
+    mb3: vec4f,     // alvo no fechamento
 };
 struct Pass { base: u32, count: u32, _a: u32, _b: u32 };
 struct Node { lo: vec3f, a: u32, hi: vec3f, b: u32 };   // b > 0: folha (a = 1º triângulo, b = qtde); senão a = filho esquerdo
@@ -31,6 +35,7 @@ struct Mat {
 @group(0) @binding(1) var<storage, read> nodes: array<Node>;
 @group(0) @binding(2) var<storage, read> tpos: array<vec4f>;
 @group(0) @binding(3) var<storage, read> tatt: array<Att>;
+@group(0) @binding(21) var<storage, read> tdel: array<vec4f>;   // por vértice: abertura − fechamento (triângulos em movimento)
 @group(0) @binding(4) var<storage, read> mats: array<Mat>;
 @group(0) @binding(5) var<storage, read> lights: array<Light>;
 @group(0) @binding(6) var<storage, read_write> accum: array<vec4f>;
@@ -62,6 +67,24 @@ const TEX_SIDE: u32 = 1024u;
 
 // ---------------------------------------------------------------- aleatório (PCG)
 var<private> rng: u32;
+// instante da amostra no obturador: 0 = abertura, 1 = fechamento (o quadro)
+var<private> r_tau: f32 = 1.0;
+// vértices do triângulo k no instante da amostra (q1w = w do 2º vértice: 1 = em movimento)
+fn tri_at(k: u32, q0: vec3f, q1: vec4f) -> array<vec3f, 3> {
+    var p = array<vec3f, 3>(q0, q1.xyz, tpos[k * 3u + 2u].xyz);
+    if (q1.w != 0.0) {
+        let s = 1.0 - r_tau;
+        p[0] += tdel[k * 3u].xyz * s; p[1] += tdel[k * 3u + 1u].xyz * s; p[2] += tdel[k * 3u + 2u].xyz * s;
+    }
+    return p;
+}
+// gira v pela rotação mínima que leva a direção a até b (normais de quem gira durante o obturador)
+fn rot_to(a: vec3f, b: vec3f, v: vec3f) -> vec3f {
+    let c = dot(a, b);
+    if (c < -0.999) { return -v; }
+    let k = cross(a, b);
+    return v * c + cross(k, v) + k * (dot(k, v) / (1.0 + c));
+}
 fn pcg(v: u32) -> u32 {
     let s = v * 747796405u + 2891336453u;
     let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
@@ -139,8 +162,9 @@ fn trace(ro: vec3f, rd: vec3f, tmin: f32, tmax: f32, mask: u32, any_hit: bool) -
             for (var k = nd.a; k < nd.a + nd.b; k++) {
                 let q0 = tpos[k * 3u];
                 if ((u32(q0.w) & mask) != mask) { continue; }
-                let p0 = q0.xyz; let p1 = tpos[k * 3u + 1u].xyz; let p2 = tpos[k * 3u + 2u].xyz;
-                let e1 = p1 - p0; let e2 = p2 - p0;
+                let tp = tri_at(k, q0.xyz, tpos[k * 3u + 1u]);
+                let p0 = tp[0];
+                let e1 = tp[1] - p0; let e2 = tp[2] - p0;
                 let pv = cross(rd, e2);
                 let det = dot(e1, pv);
                 if (abs(det) < 1e-12) { continue; }
@@ -308,7 +332,7 @@ fn nctx(a: Att, b1: f32, b2: f32, p: vec3f, n: vec3f, v: vec3f, mi: u32) -> NCtx
     c.gen = a.g0.xyz * b0 + a.g1.xyz * b1 + a.g2.xyz * b2;
     c.obj = a.o0.xyz * b0 + a.o1.xyz * b1 + a.o2.xyz * b2;
     c.uv = vec2f(a.n0.w, a.v.x) * b0 + vec2f(a.n1.w, a.v.y) * b1 + vec2f(a.n2.w, a.v.z) * b2;
-    c.wpos = p; c.n = n; c.v = v; c.t = u.prm2.z; c.mi = mi;
+    c.wpos = p; c.n = n; c.v = v; c.t = u.prm2.z - (1.0 - r_tau) * u.mb1.w; c.mi = mi;
     c.duvx = vec2f(0.0); c.duvy = vec2f(0.0);
     return c;
 }
@@ -336,10 +360,17 @@ fn surface(h: Hit, ro: vec3f, rd: vec3f, shade: bool) -> Surf {
     let a = tatt[k];
     let b0 = 1.0 - h.b1 - h.b2;
     var s: Surf;
-    let p0 = tpos[k * 3u].xyz; let p1 = tpos[k * 3u + 1u].xyz; let p2 = tpos[k * 3u + 2u].xyz;
+    let q1 = tpos[k * 3u + 1u];
+    let tp = tri_at(k, tpos[k * 3u].xyz, q1);
+    let p0 = tp[0]; let p1 = tp[1]; let p2 = tp[2];
     s.p = ro + rd * h.t;
     var ng = normalize(cross(p1 - p0, p2 - p0));
     var n = normalize(a.n0.xyz * b0 + a.n1.xyz * h.b1 + a.n2.xyz * h.b2);
+    if (q1.w != 0.0) {   // normais guardadas no fechamento: acompanham a face no instante da amostra
+        let c0 = tpos[k * 3u].xyz;
+        let nc = normalize(cross(q1.xyz - c0, tpos[k * 3u + 2u].xyz - c0));
+        n = normalize(rot_to(nc, ng, n));
+    }
     if (!(all(n == n))) { n = ng; }
     s.front = dot(ng, rd) < 0.0;
     if (!s.front) { ng = -ng; }
@@ -687,6 +718,17 @@ fn path(px: vec2f) -> vec4f {
     }
     var ro = (u.cam_to_world * vec4f(oc, 1.0)).xyz;
     var rd = normalize((u.cam_to_world * vec4f(dc, 0.0)).xyz);
+    r_tau = 1.0;
+    if (u.mb0.w > 0.0) {   // borrão de movimento: instante da amostra e câmera nele (olho e alvo lineares)
+        r_tau = rnd();
+        let e = mix(u.mb0.xyz, u.mb2.xyz, r_tau);
+        let f = normalize(mix(u.mb1.xyz, u.mb3.xyz, r_tau) - e);
+        let up = select(vec3f(0.0, 0.0, 1.0), vec3f(0.0, 1.0, 0.0), abs(f.z) > 0.999);
+        let sx = normalize(cross(f, up));
+        let sy = cross(sx, f);
+        ro = e + sx * oc.x + sy * oc.y - f * oc.z;
+        rd = normalize(sx * dc.x + sy * dc.y - f * dc.z);
+    }
     cone_w = 0.0;
     cone_sp = 2.0 * u.cam.y / h;   // um pixel
     var thr = vec3f(1.0);

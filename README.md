@@ -82,7 +82,7 @@ per frame) for the 0 alpha of the background to appear — `.jpg` has no alpha.
 | volumetric fog | ray-march with Henyey-Greenstein scattering and light shadows |
 | rain, grass and instances | `kind: "rain"`, `"grass"` and `"instance"`: mesh is one, copies are GPU matrices |
 | 3D text | rasterized letters (TTF) on a plane |
-| camera | depth of field (f/, focus at target), motion blur per sub-frames |
+| camera | depth of field (f/, focus at target), motion blur (sub-frames in raster, per-sample shutter time in path) |
 | style | cel/toon per material, ink outline on silhouettes |
 | characters | skeleton/skin glTF, node animation, shape keys (morph targets) and per-frame bone pose |
 | keyframes | `anim` curves on objects, bones, shape keys, materials, camera and world: bezier, linear, constant and easings (sine…elastic), extrapolation |
@@ -115,7 +115,7 @@ no denoiser needed. `gi` costs a half-res pass and HDR sum, only when enabled.)
 ## Limits
 
 - in raster, screen-space global illumination (`post.gi`): only sees what's in the frame — ceilings, closed interiors get darker;
-  use `post.engine: "path"` when indirect light matters (slower, no fog/motion blur/outline yet — see `docs/FORMATO.md`);
+  use `post.engine: "path"` when indirect light matters (slower, no fog/outline yet — see `docs/FORMATO.md`);
 - approximated subsurface (diffusion via wrap and translucency, not a "random walk");
 - passes only depth, normal, albedo and ids (no fog, shadow or motion vector; area light shapes: rectangle/disc, volumetric
   absorption, displacement and light portals);

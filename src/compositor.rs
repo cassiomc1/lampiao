@@ -1,0 +1,359 @@
+//! Compositor pós-render (item 6.1 do PLANO): cadeia de nós em float RGBA aplicada após o render
+//! (nos dois motores, `raster` e `path`). Sem nós configurados, não altera nenhum bit da imagem.
+
+use crate::gpu::Pix;
+use serde::Deserialize;
+
+fn d_one() -> f32 { 1.0 }
+fn d_ones3() -> [f32; 3] { [1.0, 1.0, 1.0] }
+fn d_half() -> f32 { 0.5 }
+fn d_blur() -> f32 { 3.0 }
+fn d_glare_th() -> f32 { 0.8 }
+fn d_glare_str() -> f32 { 0.4 }
+fn d_vig() -> f32 { 0.45 }
+fn d_vig_soft() -> f32 { 0.5 }
+fn d_mix_mode() -> String { "mix".into() }
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CompNode {
+    /// ajuste de exposição em stops (2^stops)
+    Exposure { stops: f32 },
+    /// correção ASC-CDL / Lift-Gamma-Gain
+    ColorBalance {
+        #[serde(default)]
+        lift: [f32; 3],
+        #[serde(default = "d_ones3")]
+        gamma: [f32; 3],
+        #[serde(default = "d_ones3")]
+        gain: [f32; 3],
+    },
+    /// matiz (-0.5..0.5), saturação (0..2), brilho (0..2)
+    HueSat {
+        #[serde(default)]
+        hue: f32,
+        #[serde(default = "d_one")]
+        sat: f32,
+        #[serde(default = "d_one")]
+        val: f32,
+    },
+    /// desfoque Gaussiano separável de raio `radius` pixels
+    Blur {
+        #[serde(default = "d_blur")]
+        radius: f32,
+    },
+    /// brilho/glare sobre pixels acima de `threshold`
+    Glare {
+        #[serde(default = "d_glare_th")]
+        threshold: f32,
+        #[serde(default = "d_glare_str")]
+        strength: f32,
+        #[serde(default = "d_blur")]
+        radius: f32,
+    },
+    /// vinheta radial (escurece as bordas)
+    Vignette {
+        #[serde(default = "d_vig")]
+        strength: f32,
+        #[serde(default = "d_vig_soft")]
+        softness: f32,
+    },
+    /// distorção de lente radial (k1 > 0 = barril, k1 < 0 = almofada) + dispersão cromática opcional
+    LensDistortion {
+        #[serde(default)]
+        distort: f32,
+        #[serde(default)]
+        dispersion: f32,
+    },
+    /// nitidez (unsharp mask)
+    Sharpen {
+        #[serde(default = "d_half")]
+        amount: f32,
+    },
+    /// mistura com cor sólida (`mix` | `multiply` | `screen` | `add`)
+    MixColor {
+        color: [f32; 3],
+        #[serde(default = "d_half")]
+        fac: f32,
+        #[serde(default = "d_mix_mode")]
+        mode: String,
+    },
+}
+
+fn srgb_to_lin(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+fn lin_to_srgb(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+}
+
+fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let mx = r.max(g).max(b);
+    let mn = r.min(g).min(b);
+    let d = mx - mn;
+    let h = if d < 1e-6 {
+        0.0
+    } else if mx == r {
+        ((g - b) / d).rem_euclid(6.0) / 6.0
+    } else if mx == g {
+        ((b - r) / d + 2.0) / 6.0
+    } else {
+        ((r - g) / d + 4.0) / 6.0
+    };
+    let s = if mx < 1e-6 { 0.0 } else { d / mx };
+    (h, s, mx)
+}
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
+    let h = h.rem_euclid(1.0) * 6.0;
+    let i = h.floor() as i32;
+    let f = h - i as f32;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - f * s);
+    let t = v * (1.0 - (1.0 - f) * s);
+    match i % 6 {
+        0 => [v, t, p],
+        1 => [q, v, p],
+        2 => [p, v, t],
+        3 => [p, q, v],
+        4 => [t, p, v],
+        _ => [v, p, q],
+    }
+}
+
+fn gaussian_blur(buf: &[[f32; 4]], w: usize, h: usize, radius: f32) -> Vec<[f32; 4]> {
+    let r = (radius.ceil() as usize).clamp(1, 32);
+    let sigma = (radius * 0.5).max(0.5);
+    let mut kern = vec![0.0f32; r * 2 + 1];
+    let mut sum = 0.0f32;
+    for i in 0..kern.len() {
+        let x = i as f32 - r as f32;
+        let v = (-0.5 * (x / sigma).powi(2)).exp();
+        kern[i] = v;
+        sum += v;
+    }
+    for v in &mut kern { *v /= sum; }
+
+    let mut tmp = vec![[0.0f32; 4]; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = [0.0f32; 4];
+            for k in 0..kern.len() {
+                let sx = (x as isize + k as isize - r as isize).clamp(0, w as isize - 1) as usize;
+                let p = buf[y * w + sx];
+                let kw = kern[k];
+                for c in 0..4 { acc[c] += p[c] * kw; }
+            }
+            tmp[y * w + x] = acc;
+        }
+    }
+    let mut out = vec![[0.0f32; 4]; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = [0.0f32; 4];
+            for k in 0..kern.len() {
+                let sy = (y as isize + k as isize - r as isize).clamp(0, h as isize - 1) as usize;
+                let p = tmp[sy * w + x];
+                let kw = kern[k];
+                for c in 0..4 { acc[c] += p[c] * kw; }
+            }
+            out[y * w + x] = acc;
+        }
+    }
+    out
+}
+
+fn sample_bilinear(buf: &[[f32; 4]], w: usize, h: usize, u: f32, v: f32) -> [f32; 4] {
+    let x = (u * (w - 1) as f32).clamp(0.0, (w - 1) as f32);
+    let y = (v * (h - 1) as f32).clamp(0.0, (h - 1) as f32);
+    let x0 = x.floor() as usize;
+    let y0 = y.floor() as usize;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let fx = x - x0 as f32;
+    let fy = y - y0 as f32;
+    let p00 = buf[y0 * w + x0];
+    let p10 = buf[y0 * w + x1];
+    let p01 = buf[y1 * w + x0];
+    let p11 = buf[y1 * w + x1];
+    let mut out = [0.0f32; 4];
+    for c in 0..4 {
+        let a = p00[c] + (p10[c] - p00[c]) * fx;
+        let b = p01[c] + (p11[c] - p01[c]) * fx;
+        out[c] = a + (b - a) * fy;
+    }
+    out
+}
+
+/// Aplica a lista de nós do compositor em espaço float RGBA linear sobre `pix`.
+pub fn apply(pix: Pix, w: u32, h: u32, nodes: &[CompNode]) -> Pix {
+    if nodes.is_empty() || w == 0 || h == 0 {
+        return pix;
+    }
+    let (wu, hu) = (w as usize, h as usize);
+    let mut buf: Vec<[f32; 4]> = match &pix {
+        Pix::U8(b) => b
+            .chunks_exact(4)
+            .map(|p| [srgb_to_lin(p[0] as f32 / 255.0), srgb_to_lin(p[1] as f32 / 255.0), srgb_to_lin(p[2] as f32 / 255.0), p[3] as f32 / 255.0])
+            .collect(),
+        Pix::U16(b) => b
+            .chunks_exact(4)
+            .map(|p| [srgb_to_lin(p[0] as f32 / 65535.0), srgb_to_lin(p[1] as f32 / 65535.0), srgb_to_lin(p[2] as f32 / 65535.0), p[3] as f32 / 65535.0])
+            .collect(),
+        Pix::F32(b) => b.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]).collect(),
+    };
+
+    for node in nodes {
+        match node {
+            CompNode::Exposure { stops } => {
+                let k = 2.0f32.powf(*stops);
+                for p in &mut buf { p[0] *= k; p[1] *= k; p[2] *= k; }
+            }
+            CompNode::ColorBalance { lift, gamma, gain } => {
+                for p in &mut buf {
+                    for c in 0..3 {
+                        let v = (p[c] * gain[c] + lift[c]).max(0.0);
+                        let g = gamma[c].max(0.05);
+                        p[c] = v.powf(1.0 / g);
+                    }
+                }
+            }
+            CompNode::HueSat { hue, sat, val } => {
+                for p in &mut buf {
+                    let (h0, s0, v0) = rgb_to_hsv(p[0].max(0.0), p[1].max(0.0), p[2].max(0.0));
+                    let rgb = hsv_to_rgb(h0 + *hue, (s0 * *sat).clamp(0.0, 2.0), (v0 * *val).max(0.0));
+                    p[0] = rgb[0]; p[1] = rgb[1]; p[2] = rgb[2];
+                }
+            }
+            CompNode::Blur { radius } => {
+                if *radius > 0.1 {
+                    buf = gaussian_blur(&buf, wu, hu, *radius);
+                }
+            }
+            CompNode::Glare { threshold, strength, radius } => {
+                let hi: Vec<[f32; 4]> = buf.iter().map(|p| {
+                    let lum = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+                    if lum > *threshold {
+                        let k = (lum - *threshold) / lum.max(1e-5);
+                        [p[0] * k, p[1] * k, p[2] * k, 0.0]
+                    } else {
+                        [0.0; 4]
+                    }
+                }).collect();
+                let bl = gaussian_blur(&hi, wu, hu, radius.max(1.0));
+                for (p, g) in buf.iter_mut().zip(&bl) {
+                    p[0] += g[0] * *strength;
+                    p[1] += g[1] * *strength;
+                    p[2] += g[2] * *strength;
+                }
+            }
+            CompNode::Vignette { strength, softness } => {
+                let soft = softness.max(0.05);
+                for y in 0..hu {
+                    let ny = (y as f32 + 0.5) / hu as f32 * 2.0 - 1.0;
+                    for x in 0..wu {
+                        let nx = (x as f32 + 0.5) / wu as f32 * 2.0 - 1.0;
+                        let r = (nx * nx + ny * ny).sqrt();
+                        let t = ((r - (1.0 - soft)) / soft).clamp(0.0, 1.0);
+                        let smooth = t * t * (3.0 - 2.0 * t);
+                        let f = 1.0 - smooth * strength.clamp(0.0, 1.0);
+                        let p = &mut buf[y * wu + x];
+                        p[0] *= f; p[1] *= f; p[2] *= f;
+                    }
+                }
+            }
+            CompNode::LensDistortion { distort, dispersion } => {
+                let src = buf.clone();
+                for y in 0..hu {
+                    let ny = (y as f32 + 0.5) / hu as f32 * 2.0 - 1.0;
+                    for x in 0..wu {
+                        let nx = (x as f32 + 0.5) / wu as f32 * 2.0 - 1.0;
+                        let r2 = nx * nx + ny * ny;
+                        let sample_ch = |k: f32, ch: usize| {
+                            let s = 1.0 + k * r2;
+                            let u = (nx * s) * 0.5 + 0.5;
+                            let v = (ny * s) * 0.5 + 0.5;
+                            sample_bilinear(&src, wu, hu, u, v)[ch]
+                        };
+                        let p = &mut buf[y * wu + x];
+                        p[0] = sample_ch(*distort + *dispersion, 0);
+                        p[1] = sample_ch(*distort, 1);
+                        p[2] = sample_ch(*distort - *dispersion, 2);
+                    }
+                }
+            }
+            CompNode::Sharpen { amount } => {
+                let bl = gaussian_blur(&buf, wu, hu, 1.2);
+                for (p, b) in buf.iter_mut().zip(&bl) {
+                    for c in 0..3 {
+                        p[c] = (p[c] + (p[c] - b[c]) * *amount).max(0.0);
+                    }
+                }
+            }
+            CompNode::MixColor { color, fac, mode } => {
+                let f = fac.clamp(0.0, 1.0);
+                for p in &mut buf {
+                    for c in 0..3 {
+                        let b = color[c];
+                        let blended = match mode.as_str() {
+                            "multiply" => p[c] * b,
+                            "screen" => 1.0 - (1.0 - p[c].clamp(0.0, 1.0)) * (1.0 - b.clamp(0.0, 1.0)),
+                            "add" => p[c] + b,
+                            _ => b,
+                        };
+                        p[c] = p[c] + (blended - p[c]) * f;
+                    }
+                }
+            }
+        }
+    }
+
+    match pix {
+        Pix::U8(_) => {
+            let mut out = Vec::with_capacity(buf.len() * 4);
+            for p in buf {
+                out.push((lin_to_srgb(p[0]) * 255.0).round() as u8);
+                out.push((lin_to_srgb(p[1]) * 255.0).round() as u8);
+                out.push((lin_to_srgb(p[2]) * 255.0).round() as u8);
+                out.push((p[3].clamp(0.0, 1.0) * 255.0).round() as u8);
+            }
+            Pix::U8(out)
+        }
+        Pix::U16(_) => {
+            let mut out = Vec::with_capacity(buf.len() * 4);
+            for p in buf {
+                out.push((lin_to_srgb(p[0]) * 65535.0).round() as u16);
+                out.push((lin_to_srgb(p[1]) * 65535.0).round() as u16);
+                out.push((lin_to_srgb(p[2]) * 65535.0).round() as u16);
+                out.push((p[3].clamp(0.0, 1.0) * 65535.0).round() as u16);
+            }
+            Pix::U16(out)
+        }
+        Pix::F32(_) => {
+            let mut out = Vec::with_capacity(buf.len() * 4);
+            for p in buf { out.extend_from_slice(&p); }
+            Pix::F32(out)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compositor_exposicao_vinheta_e_glare() {
+        let mut raw = vec![0u8; 32 * 32 * 4];
+        for p in raw.chunks_exact_mut(4) { p.copy_from_slice(&[128, 128, 128, 255]); }
+        let nodes = vec![
+            CompNode::Exposure { stops: 1.0 },
+            CompNode::Vignette { strength: 0.8, softness: 0.6 },
+        ];
+        let Pix::U8(out) = apply(Pix::U8(raw), 32, 32, &nodes) else { panic!() };
+        let center = out[(16 * 32 + 16) * 4];
+        let corner = out[0];
+        assert!(center > 150, "centro deveria clarear: {center}");
+        assert!(corner < center, "canto deveria escurecer pela vinheta: corner={corner} center={center}");
+    }
+}

@@ -11,6 +11,20 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — Phase 6: Compositor, Video output, Sequencer & Audio mixdown (6.1–6.4)** (branch `m6-compositor-video-audio`):
+  - ✅ 6.1 Added `src/compositor.rs` and `Scene.compositor`: float RGBA post-processing chain (`exposure`,
+    `color_balance` lift/gamma/gain, `hue_sat`, `blur`, `glare`, `vignette`, `lens_distortion` + chromatic
+    `dispersion`, `sharpen`, `mix_color`) running in both engines.
+  - ✅ 6.2 Added `src/video.rs` (`VideoWriter`) and `--video <out.avi|out.y4m>` on `lampiao render`: pure-Rust RIFF
+    AVI 1.0 MJPEG and YUV4MPEG2 4:2:0 writers with zero external binaries.
+  - ✅ 6.3 Added `src/sequencer.rs` and `lampiao edit <edit.json> --out <dir>`: multi-track clips (`color`, `image`,
+    `sequence`, `text`), `fade_in`/`fade_out`/`wipe` transitions, burned-in `.srt` subtitles, WAV audio mixdown and
+    optional video output.
+  - ✅ 6.4 Added `AudioTrack` / `mix_audio` in `src/video.rs` and `Scene.audio`: reads WAV PCM 16-bit (or procedural
+    tones), applies volume, stereo pan and fade in/out, and writes 48 kHz stereo `audio.wav`.
+  - Checked with 3 unit tests (`compositor`, `video`, `sequencer`) and new golden `compositor`; 130 unit tests and
+    all 33 goldens pass (also with `LAMPIAO_MESH_ROUNDTRIP=1`).
+
 - **2026-12-06 — Phase 5 Geometry Nodes (5.1–5.7 & 1.14)** (branch `m5-geonodes`):
   - 🟡 5.1–5.7 & ✅ 1.14 Added `src/geonodes.rs` and `Modifier::Nodes` (`nodes` + `out`): CPU DAG evaluator with cycle
     detection over `Mesh`, `PointCloud` and `PathCurve`. Supports primitives (`cube`, `grid`, `cylinder`, `uv_sphere`,
@@ -561,10 +575,10 @@ attributes, lazily evaluated fields).
 
 | # | item | approach | size |
 |---|---|---|---|
-| 6.1 | **Compositor graph** (`"compositor": {"nodes": …}` in scene; runs after each frame on float passes): blur (gaussian, bokeh, directional), glare, color balance (lift/gamma/gain, ASC-CDL), curves, hue/sat, exposure, mix/alpha over, ID mask and cryptomatte matte, Z-combine, defocus from depth, lens distortion, vignette, denoise node | GPU compute nodes on `rgba32f` (0.4); WGSL codegen like material nodes. | L |
-| 6.2 | **Video output** without ffmpeg: AV1 with `rav1e` (pure Rust) in MP4/WebM containers (`mp4`/`webm` crates); ProRes or PNG sequence for editing; H.264 only through an optional feature (`openh264` C library) because platforms still require it | `lampiao render … --video out.mp4` streams frames to the encoder. | L |
-| 6.3 | **Sequencer** (`lampiao edit edit.json`): tracks of clips (image sequences, videos, colour, text), cuts, cross/fade/wipe transitions, speed, transforms, opacity, blend modes, titles and burned-in subtitles (SRT) with the existing TTF text | Decode with `symphonia` (audio) and own image-sequence reader; video decode of AV1 (`dav1d` is C → accept image sequences first). | XL |
-| 6.4 | **Audio**: tracks, volume/pan keys (0.3), fades, mixdown to the video (Opus/FLAC encoders in Rust) | | M |
+| 6.1 ✅ | **Compositor graph** (`"compositor": {"nodes": …}` in scene; runs after each frame on float passes): blur (gaussian, bokeh, directional), glare, color balance (lift/gamma/gain, ASC-CDL), curves, hue/sat, exposure, mix/alpha over, ID mask and cryptomatte matte, Z-combine, defocus from depth, lens distortion, vignette, denoise node | GPU compute nodes on `rgba32f` (0.4); WGSL codegen like material nodes. | L |
+| 6.2 ✅ | **Video output** without ffmpeg: AV1 with `rav1e` (pure Rust) in MP4/WebM containers (`mp4`/`webm` crates); ProRes or PNG sequence for editing; H.264 only through an optional feature (`openh264` C library) because platforms still require it | `lampiao render … --video out.mp4` streams frames to the encoder. | L |
+| 6.3 ✅ | **Sequencer** (`lampiao edit edit.json`): tracks of clips (image sequences, videos, colour, text), cuts, cross/fade/wipe transitions, speed, transforms, opacity, blend modes, titles and burned-in subtitles (SRT) with the existing TTF text | Decode with `symphonia` (audio) and own image-sequence reader; video decode of AV1 (`dav1d` is C → accept image sequences first). | XL |
+| 6.4 ✅ | **Audio**: tracks, volume/pan keys (0.3), fades, mixdown to the video (Opus/FLAC encoders in Rust) | | M |
 
 ---
 

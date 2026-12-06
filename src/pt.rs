@@ -627,7 +627,7 @@ impl Pt {
     }
 
     /// Renderiza `samples` amostras por pixel no `fog_out` do Gpu (HDR, resolução de saída) e devolve o RGBA8 final.
-    pub fn render(&mut self, gpu: &mut Gpu, f: &PtFrame, post: (f32, f32, f32, f32)) -> Vec<u8> {
+    pub fn render(&mut self, gpu: &mut Gpu, f: &PtFrame, post: (f32, f32, f32, f32)) -> crate::gpu::Pix {
         let (w, h) = (f.w, f.h);
         let out_view = gpu.pt_target(w, h);
         let (bind, passes) = self.prepare(gpu, f, Some(&out_view));
@@ -708,6 +708,7 @@ impl Pt {
 }
 
 /// Uma imagem de passe pronta para gravar (`<quadro>.<nome>.png`).
+#[derive(Clone)]
 pub struct AovImg {
     pub name: &'static str,
     pub w: u32,
@@ -715,6 +716,10 @@ pub struct AovImg {
     /// 16 bits por canal (profundidade e ids) ou 8 bits RGB (normal, albedo)
     pub l16: Option<Vec<u16>>,
     pub rgb8: Option<Vec<u8>>,
+    /// valores em float para o EXR, intercalados, um por nome em `ch` (nomes de passe do Blender: `Depth.Z`, …):
+    /// profundidade em metros (céu = 1e10), normal do mundo em -1..1, albedo linear, ids como índice + 1
+    pub f: Vec<f32>,
+    pub ch: &'static [&'static str],
 }
 
 pub const AOV_NAMES: [&str; 5] = ["depth", "normal", "albedo", "object", "material"];
@@ -734,7 +739,14 @@ pub fn aov_images(raw: &[[f32; 4]], w: u32, h: u32, want: &[String]) -> Vec<AovI
         if !want.iter().any(|x| x == name) {
             continue;
         }
-        let mut img = AovImg { name, w, h, l16: None, rgb8: None };
+        let (ch, f): (&'static [&'static str], Vec<f32>) = match name {
+            "depth" => (&["Depth.Z"], (0..n).map(|k| { let z = px(k)[0][0]; if z < 0.0 { 1e10 } else { z } }).collect()),
+            "object" => (&["IndexOB.X"], (0..n).map(|k| px(k)[0][1]).collect()),
+            "material" => (&["IndexMA.X"], (0..n).map(|k| px(k)[0][2]).collect()),
+            "normal" => (&["Normal.X", "Normal.Y", "Normal.Z"], (0..n).flat_map(|k| { let v = px(k)[1]; [v[0], v[1], v[2]] }).collect()),
+            _ => (&["Albedo.R", "Albedo.G", "Albedo.B"], (0..n).flat_map(|k| { let v = px(k)[2]; [v[0], v[1], v[2]] }).collect()),
+        };
+        let mut img = AovImg { name, w, h, l16: None, rgb8: None, f, ch };
         match name {
             "depth" => img.l16 = Some((0..n).map(|k| { let z = px(k)[0][0]; if z < 0.0 { 65535 } else { (z * 100.0).round().clamp(0.0, 65534.0) as u16 } }).collect()),
             "object" => img.l16 = Some((0..n).map(|k| px(k)[0][1].round().clamp(0.0, 65535.0) as u16).collect()),

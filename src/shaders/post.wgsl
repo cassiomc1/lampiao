@@ -85,6 +85,18 @@ fn agx(c: vec3f, punchy: bool) -> vec3f {
     return clamp(v, vec3f(0.0), vec3f(1.0));   // já em espaço de exibição (≈ sRGB)
 }
 
+// Saída linear de cena (EXR): exposição e bloom, sem a transformação de exibição (como o EXR do Blender);
+// cor pré-multiplicada pelo alfa, a convenção do EXR (fundo transparente = 0 0 0 0).
+@fragment
+fn fs_lin(i: FsOut) -> @location(0) vec4f {
+    let s = textureSampleLevel(src, smp, i.uv, 0.);
+    var c = s.rgb * pp.prm.w;
+    if (pp.prm.z != 0.0) {
+        c += textureSampleLevel(bloom, smp, i.uv, 0.).rgb * pp.prm.z;
+    }
+    return vec4f(c * s.a, s.a);
+}
+
 @fragment
 fn fs_tone(i: FsOut) -> @location(0) vec4f {
     let s = textureSampleLevel(src, smp, i.uv, 0.);

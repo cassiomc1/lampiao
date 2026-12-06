@@ -8,6 +8,34 @@ pub const MAX_FOGS: usize = 4;
 pub const SHADOW_LAYERS: u32 = 40;
 const BLOOM_LEVELS: u32 = 6;
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// Profundidade da imagem final.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Depth {
+    /// RGBA8 de exibição (JPEG, PNG)
+    #[default]
+    U8,
+    /// RGBA 16 bits de exibição (PNG16)
+    U16,
+    /// RGBA float linear de cena, antes da transformação de exibição (EXR)
+    F32,
+}
+
+/// Pixels da imagem final, RGBA, w×h, sem padding.
+pub enum Pix {
+    U8(Vec<u8>),
+    U16(Vec<u16>),
+    F32(Vec<f32>),
+}
+
+/// Alvo extra (PNG16/EXR), criado só quando pedido.
+struct HiTarget {
+    key: (u32, u32, Depth),
+    tex: wgpu::Texture,
+    view: wgpu::TextureView,
+    buf: wgpu::Buffer,
+    padded: u32,
+}
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 #[repr(C)]
@@ -164,6 +192,11 @@ pub struct Gpu {
     p_down: wgpu::RenderPipeline,
     p_up: wgpu::RenderPipeline,
     p_tone: wgpu::RenderPipeline,
+    p_tone16: wgpu::RenderPipeline,
+    p_lin: wgpu::RenderPipeline,
+    hi: Option<HiTarget>,
+    /// profundidade da imagem que `finish_post` devolve
+    pub depth: Depth,
     pub s_rep: wgpu::Sampler,
     s_env: wgpu::Sampler,
     s_screen: wgpu::Sampler,
@@ -478,6 +511,8 @@ impl Gpu {
         let p_down = full(&sm_post, &pl_post, "fs_bloom", HDR, None);
         let p_up = full(&sm_post, &pl_post, "fs_bloom", HDR, Some(add));
         let p_tone = full(&sm_post, &pl_post, "fs_tone", wgpu::TextureFormat::Rgba8Unorm, None);
+        let p_tone16 = full(&sm_post, &pl_post, "fs_tone", wgpu::TextureFormat::Rgba32Float, None);
+        let p_lin = full(&sm_post, &pl_post, "fs_lin", wgpu::TextureFormat::Rgba32Float, None);
         let sm_fx = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("fx"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/fx.wgsl").into()) });
         let pl_fx = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&bgl_fx], push_constant_ranges: &[] });
         let p_acc = full(&sm_fx, &pl_fx, "fs_acc", HDR, Some(add));
@@ -608,6 +643,10 @@ impl Gpu {
             p_down,
             p_up,
             p_tone,
+            p_tone16,
+            p_lin,
+            hi: None,
+            depth: Depth::U8,
             s_rep,
             s_env,
             s_screen,
@@ -855,7 +894,7 @@ impl Gpu {
         gi: f32,                    // iluminação global por tela (0 = desliga)
         fxu: &FxU,
         sub: (u32, u32), // sub-quadro (índice, total) do borrão de movimento
-    ) -> Vec<u8> {
+    ) -> Pix {
         self.ensure_targets(w, h, ss);
         let q = &self.q;
         q.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(frame));
@@ -1042,7 +1081,7 @@ impl Gpu {
             full_pass(&mut enc, &t.accum_view, &self.p_acc, &t.fx_bind, sub.0 == 0);
             if sub.0 + 1 < sub.1 {
                 q.submit(Some(enc.finish()));
-                return Vec::new();
+                return Pix::U8(Vec::new());
             }
             enc.copy_texture_to_texture(t.accum.as_image_copy(), t.fog_tex.as_image_copy(), ext);
         }
@@ -1061,8 +1100,31 @@ impl Gpu {
         self.targets.as_ref().unwrap().fog_tex.create_view(&Default::default())
     }
 
-    /// Bloom + exposição + AgX a partir de `fog_out` e leitura do RGBA8 (w×h, sem padding).
-    pub fn finish_post(&mut self, mut enc: wgpu::CommandEncoder, w: u32, h: u32, post: (f32, f32, f32, f32)) -> Vec<u8> {
+    /// Bloom + exposição + AgX a partir de `fog_out` e leitura da imagem final na profundidade `self.depth`.
+    pub fn finish_post(&mut self, mut enc: wgpu::CommandEncoder, w: u32, h: u32, post: (f32, f32, f32, f32)) -> Pix {
+        if self.depth != Depth::U8 && self.hi.as_ref().is_none_or(|t| t.key != (w, h, self.depth)) {
+            // float 32 nos dois: o PNG16 sai da LUT sem passar por meia precisão (que só tem ~1024 níveis entre 0,5 e 1)
+            let (fmt, bpp) = (wgpu::TextureFormat::Rgba32Float, 16);
+            let tex = self.dev.create_texture(&wgpu::TextureDescriptor {
+                label: Some("out_hi"),
+                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: fmt,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let padded = (w * bpp + 255) / 256 * 256;
+            let buf = self.dev.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("readback_hi"),
+                size: (padded * h) as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let view = tex.create_view(&Default::default());
+            self.hi = Some(HiTarget { key: (w, h, self.depth), tex, view, buf, padded });
+        }
         let q = &self.q;
         let t = self.targets.as_ref().unwrap();
         let (iw, ih) = (w * t.ss, h * t.ss);
@@ -1102,6 +1164,37 @@ impl Gpu {
         }
         // 5) tonemap: offset zero e nenhum binding de bloom quando desativado.
         let tone_bind = if bloom_passes == 0 { &t.tone_no_bloom_bind } else { t.post_binds.last().unwrap() };
+        if let (Some(hi), true) = (&self.hi, self.depth != Depth::U8) {
+            let pipe = if self.depth == Depth::F32 { &self.p_lin } else { &self.p_tone16 };
+            pass(&mut enc, &hi.view, pipe, tone_bind, (bloom_passes * 256) as u32, true);
+            enc.copy_texture_to_buffer(
+                wgpu::ImageCopyTexture { texture: &hi.tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                wgpu::ImageCopyBuffer { buffer: &hi.buf, layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(hi.padded), rows_per_image: Some(h) } },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            q.submit(Some(enc.finish()));
+            let slice = hi.buf.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |_| {});
+            self.dev.poll(wgpu::Maintain::Wait);
+            let data = slice.get_mapped_range();
+            let row = |y: usize, bpp: usize| &data[y * hi.padded as usize..y * hi.padded as usize + w as usize * bpp];
+            let out = if self.depth == Depth::F32 {
+                let mut v = Vec::with_capacity((w * h * 4) as usize);
+                for y in 0..h as usize {
+                    v.extend_from_slice(bytemuck::cast_slice::<u8, f32>(row(y, 16)));
+                }
+                Pix::F32(v)
+            } else {
+                let mut v = Vec::with_capacity((w * h * 4) as usize);
+                for y in 0..h as usize {
+                    v.extend(bytemuck::cast_slice::<u8, f32>(row(y, 16)).iter().map(|x| (x.clamp(0.0, 1.0) * 65535.0).round() as u16));
+                }
+                Pix::U16(v)
+            };
+            drop(data);
+            hi.buf.unmap();
+            return out;
+        }
         pass(&mut enc, &t.out_view, &self.p_tone, tone_bind, (bloom_passes * 256) as u32, true);
         enc.copy_texture_to_buffer(
             wgpu::ImageCopyTexture { texture: &t.out, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
@@ -1120,7 +1213,7 @@ impl Gpu {
         }
         drop(data);
         t.readback.unmap();
-        out
+        Pix::U8(out)
     }
 }
 

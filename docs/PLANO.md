@@ -11,6 +11,21 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-05 — 0.4 float output** (branch `exr`):
+  - 🟡 0.4 `"format"` in scene.json: `jpg` (default), `png`, `png16` (16-bit display, tonemap rendered into an
+    `rgba32float` target), `exr`/`exr32` (scene-linear float from a new `fs_lin` post pass into `rgba32float`:
+    exposure and bloom, no AgX, RGB premultiplied by alpha — Blender's EXR convention). A frame `out` whose extension
+    doesn't match the format fails at load. EXR is one part with `R G B A` plus the `post.aov` passes as
+    Blender-named channels (`Depth.Z` in meters, `Normal.*`, `Albedo.*`, `IndexOB.X`, `IndexMA.X`; data passes always
+    float 32), ZIP-compressed, via the pure-Rust `exr` crate. The 8-bit path is untouched (all earlier golden scenes
+    byte-identical); new golden scenes `exr` (with passes and bloom) and `png16`; unit tests read the files back.
+    Checked beyond the unit tests: the golden EXR's `Depth.Z` matches the PNG depth pass within its 1 cm rounding,
+    `IndexOB.X` matches the object pass exactly, a tonemapped preview looks right, transparent film gives `0 0 0 0`.
+    Not done: the beauty still goes through the `rgba16float` HDR buffers before the final pass (so EXR carries
+    half-float precision from the renderer even in `exr32`), and `png16` is limited by the half-float AgX LUT
+    (~11 real bits); the golden PSNR mode has no EXR decoder, so the `exr` scene needs bytes-equal (other GPUs and the
+    lavapipe CI will need a tolerance compare); Cryptomatte; float outputs for `snapshot`.
+
 - **2026-12-05 — 0.2 mesh core** (branch `malha`):
   - 🟡 0.2 `src/mesh.rs`: polygon mesh stored Blender-style (welded positions, n-gon faces over a corner array) with
     per-corner UV/normal, per-edge crease/bevel weight/sharp/seam, per-face material + smooth flag, per-vertex
@@ -74,7 +89,7 @@ Newest first. Each entry names the plan items it moves; tables below carry a ✅
 | 0.1 ✅ | **Golden suite** | `tests/golden/<scene>/` (one per feature) + `cargo test --release --test golden -- --ignored`: raster frames compared by hash, path by PSNR ≥ 40 dB against stored PNGs; contact sheet on failure. Runs locally (GPU needed); CI runs it on lavapipe (Vulkan CPU) at low res. | M |
 | 0.2 🟡 | **Polygon mesh core** (`src/mesh.rs`) | Today a mesh is a triangle soup with split vertices (`MeshData`). Add a half-edge mesh with n-gons, welded positions and per-corner attributes (UV, normal), per-edge attributes (crease, bevel weight, sharp, seam), per-vertex groups (weights) and per-face material index. Conversions: primitives/GLB/raw → half-edge (weld by position + attribute equality) and half-edge → `MeshData` (triangulate, split by sharp/seam, auto-smooth by angle). Everything in phases 1, 5 and 7 builds on this. | L |
 | 0.3 🟡 | **Animatable values** | One mechanism for "a number that changes over time": every numeric field in `frames.jsonl` can also be a key list `{"keys": [[t, v, "bezier"|"linear"|"constant", handles…]]}` in `scene.json`. Same evaluator used by F-Curves (phase 2) and by graph inputs (so node values stop being load-time constants). | M |
-| 0.4 | **Float image pipeline** | Passes and beauty kept as `rgba32f` GPU buffers until the end; writers for PNG16, EXR (crate `exr`, pure Rust, multi-layer). Needed by passes, compositor and bake. | M |
+| 0.4 🟡 | **Float image pipeline** | Passes and beauty kept as `rgba32f` GPU buffers until the end; writers for PNG16, EXR (crate `exr`, pure Rust, multi-layer). Needed by passes, compositor and bake. | M |
 | 0.5 ✅ | **Engine parity matrix** | Table in FORMATO (feature × raster/path) generated from code (a `const` list the warn logic also reads), so docs and warnings never drift. | S |
 
 **Done when:** every current feature has a golden scene; existing scenes load into the half-edge mesh and come back

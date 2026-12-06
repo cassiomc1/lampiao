@@ -1,0 +1,19 @@
+{
+  "materials": [
+    "azul",
+    "chao",
+    "luz",
+    "ouro",
+    "verm",
+    "(padrão)"
+  ],
+  "objects": [
+    "chao",
+    "sol",
+    "caixa",
+    "esfera",
+    "cil",
+    "lamp",
+    "bulbo"
+  ]
+}

@@ -36,8 +36,16 @@ struct Mat {
 @group(0) @binding(6) var<storage, read_write> accum: array<vec4f>;
 @group(0) @binding(7) var env_tex: texture_2d<f32>;
 @group(0) @binding(8) var lin: sampler;
-@group(0) @binding(9) var tex_arr: texture_2d_array<f32>;
-@group(0) @binding(14) var tex_srgb: texture_2d_array<f32>;   // as mesmas camadas lidas como sRGB (decodifica antes de filtrar)
+// um arranjo por classe de tamanho (1024 << c); tex_sN são as mesmas camadas lidas como sRGB (decodifica antes de
+// filtrar). O índice de camada é (classe << 16) | camada
+@group(0) @binding(9) var tex_0: texture_2d_array<f32>;
+@group(0) @binding(15) var tex_1: texture_2d_array<f32>;
+@group(0) @binding(16) var tex_2: texture_2d_array<f32>;
+@group(0) @binding(17) var tex_3: texture_2d_array<f32>;
+@group(0) @binding(14) var tex_s0: texture_2d_array<f32>;
+@group(0) @binding(18) var tex_s1: texture_2d_array<f32>;
+@group(0) @binding(19) var tex_s2: texture_2d_array<f32>;
+@group(0) @binding(20) var tex_s3: texture_2d_array<f32>;
 @group(0) @binding(10) var<storage, read> layers: array<Lay>;   // por material; -1 = nenhuma
 @group(0) @binding(11) var out_tex: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(12) var<storage, read_write> aux: array<vec4f>;    // 3 por pixel: albedo+prof., normal, (lum, lum²)
@@ -236,21 +244,41 @@ var<private> t_lod: f32;
 // cone do raio: largura na origem (m) e abertura (rad), para escolher o mip (ray cones)
 var<private> cone_w: f32;
 var<private> cone_sp: f32;
+// t_lod é o nível para a classe 0 (1024²) sem limite; cada classe acima soma um nível
+fn samp(layer: i32, uv: vec2f, srgb: bool) -> vec4f {
+    let c = layer >> 16;
+    let k = layer & 0xffff;
+    let lod = clamp(t_lod + f32(c), 0.0, 10.0 + f32(c));
+    let p = fract(uv);
+    if (srgb) {
+        switch c {
+            case 1: { return textureSampleLevel(tex_s1, lin, p, k, lod); }
+            case 2: { return textureSampleLevel(tex_s2, lin, p, k, lod); }
+            case 3: { return textureSampleLevel(tex_s3, lin, p, k, lod); }
+            default: { return textureSampleLevel(tex_s0, lin, p, k, lod); }
+        }
+    }
+    switch c {
+        case 1: { return textureSampleLevel(tex_1, lin, p, k, lod); }
+        case 2: { return textureSampleLevel(tex_2, lin, p, k, lod); }
+        case 3: { return textureSampleLevel(tex_3, lin, p, k, lod); }
+        default: { return textureSampleLevel(tex_0, lin, p, k, lod); }
+    }
+}
 fn tex(layer: i32, uv: vec2f) -> vec4f {
-    return textureSampleLevel(tex_arr, lin, fract(uv), layer, t_lod);
+    return samp(layer, uv, false);
 }
 // mip pelo cone: texels por metro no ponto (pela razão de áreas UV/mundo do triângulo) × largura do cone. Sem o
 // termo de inclinação (eixo menor da pegada): o chão que foge fica com um pouco de ruído em vez de borrado
 fn cone_lod(w: f32, texel_per_m2: f32) -> f32 {
-    if (!(w > 0.0) || !(texel_per_m2 > 0.0)) { return 0.0; }
+    if (!(w > 0.0) || !(texel_per_m2 > 0.0)) { return -100.0; }
     let l = 0.5 * log2(texel_per_m2) + log2(w);
-    return select(0.0, clamp(l, 0.0, 10.0), l == l);
+    return select(-100.0, clamp(l, -100.0, 20.0), l == l);
 }
 // cor: camadas sRGB pela vista sRGB, que decodifica cada texel antes de filtrar (filtrar os bytes sRGB escurece
 // as misturas, sobretudo entre níveis de mip)
 fn tex_c(layer: i32, uv: vec2f, srgb: i32) -> vec4f {
-    if (srgb != 0) { return textureSampleLevel(tex_srgb, lin, fract(uv), layer, t_lod); }
-    return tex(layer, uv);
+    return samp(layer, uv, srgb != 0);
 }
 fn box_uv(op: vec3f, on: vec3f, layer: i32, srgb: i32) -> vec4f {
     var w = pow(abs(on), vec3f(4.0));
@@ -268,7 +296,7 @@ fn n_img(slot: u32, uv: vec2f, lk: u32, c: NCtx) -> vec4f {
     if (l < 0) { return vec4f(1.0); }
     // UV transformadas pelo grafo: sem estimativa de escala, fica no nível 0
     let keep = t_lod;
-    t_lod = 0.0;
+    t_lod = -100.0;
     let r = tex_c(l, uv, sr);
     t_lod = keep;
     return r;
@@ -326,7 +354,7 @@ fn surface(h: Hit, ro: vec3f, rd: vec3f, shade: bool) -> Surf {
     let uv = (vec2f(a.n0.w, a.v.x) * b0 + vec2f(a.n1.w, a.v.y) * h.b1 + vec2f(a.n2.w, a.v.z) * h.b2) * sc;
     let op = (a.o0.xyz * b0 + a.o1.xyz * h.b1 + a.o2.xyz * h.b2);
     // mip: recortes (alfa-teste) ficam no nível 0 para não apagar formas finas
-    t_lod = 0.0;
+    t_lod = -100.0;
     if (m.g.x <= 0.5) {
         let pa = length(cross(p1 - p0, p2 - p0));
         let cw = cone_w + cone_sp * h.t;

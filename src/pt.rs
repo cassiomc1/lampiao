@@ -11,6 +11,26 @@ pub const F_SHADOW: u32 = 2;
 pub const TEX_SIDE: u32 = 1024;
 /// níveis de mip das camadas (1024 → 1)
 pub const TEX_MIPS: u32 = TEX_SIDE.ilog2() + 1;
+/// Classes de tamanho do path: TEX_SIDE << c (1024, 2048, 4096, 8192); cada uma é um arranjo próprio
+pub const TEX_CLASSES: u32 = 4;
+/// Teto da memória de texturas do path (com mips); acima dele as maiores descem de classe
+const TEX_BUDGET: u64 = 3 << 30;
+
+/// Menor classe que guarda a imagem sem reduzi-la (imagens menores que TEX_SIDE ficam na classe 0)
+pub fn tex_class(w: u32, h: u32, max_class: u32) -> u32 {
+    let m = w.max(h).max(1);
+    let mut c = 0;
+    while c < max_class && (TEX_SIDE << c) < m {
+        c += 1;
+    }
+    c
+}
+
+/// Bytes de uma camada da classe c com todos os mips (≈ 4/3 do nível 0)
+fn class_bytes(c: u32) -> u64 {
+    let s = (TEX_SIDE << c) as u64;
+    s * s * 4 * 4 / 3
+}
 const SPP_PER_PASS: u32 = 4;
 const DN_STEPS: u32 = 5;
 
@@ -264,11 +284,11 @@ pub struct Img {
     pub srgb: bool,
 }
 
-/// Redimensiona para TEX_SIDE²: média da área de origem ao reduzir (sem serrilhar), bilinear ao ampliar (sem
+/// Redimensiona para lado²: média da área de origem ao reduzir (sem serrilhar), bilinear ao ampliar (sem
 /// degraus, que achatariam a derivada do relevo). Os bytes ficam como estão; a cor sRGB é decodificada no shader.
-/// Níveis de mip de uma camada (TEX_SIDE² → 1²), média 2×2; camadas sRGB são decodificadas antes da média e
+/// Níveis de mip de uma camada (lado² → 1²), média 2×2; camadas sRGB são decodificadas antes da média e
 /// codificadas de novo (média nos bytes sRGB escureceria texturas contrastadas de longe). Alfa é sempre linear.
-pub fn layer_mips(base: Vec<u8>, srgb: bool) -> Vec<Vec<u8>> {
+pub fn layer_mips(base: Vec<u8>, side: u32, srgb: bool) -> Vec<Vec<u8>> {
     let dec: Vec<f32> = (0..256)
         .map(|i| {
             let c = i as f32 / 255.0;
@@ -281,7 +301,7 @@ pub fn layer_mips(base: Vec<u8>, srgb: bool) -> Vec<Vec<u8>> {
         (c * 255.0 + 0.5) as u8
     };
     let mut out = vec![base];
-    let mut side = TEX_SIDE as usize;
+    let mut side = side as usize;
     while side > 1 {
         let p = out.last().unwrap();
         let ns = side / 2;
@@ -307,8 +327,8 @@ pub fn layer_mips(base: Vec<u8>, srgb: bool) -> Vec<Vec<u8>> {
     out
 }
 
-pub fn to_layer(im: &Img) -> Vec<u8> {
-    let s = TEX_SIDE as u64;
+pub fn to_layer(im: &Img, side: u32) -> Vec<u8> {
+    let s = side as u64;
     let (iw, ih) = (im.w.max(1) as u64, im.h.max(1) as u64);
     let mut out = vec![0u8; (s * s * 4) as usize];
     if iw < s || ih < s {
@@ -368,8 +388,8 @@ pub struct Pt {
     geo_sig: u64,
     lights: wgpu::Buffer,
     mats: Option<wgpu::Buffer>,
-    tex_view: wgpu::TextureView,
-    tex_view_s: wgpu::TextureView,
+    /// por classe de tamanho: vista linear e vista sRGB do mesmo arranjo
+    tex_views: Vec<(wgpu::TextureView, wgpu::TextureView)>,
     layers: wgpu::Buffer,
     accum: Option<(u32, u32, wgpu::Buffer)>,
     /// por tamanho: aux, grupos do denoiser (ping→pong, pong→ping), passes AOV e sua leitura
@@ -424,6 +444,7 @@ impl Pt {
             ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: ro }, has_dynamic_offset: false, min_binding_size: None },
             count: None,
         };
+        let tx = |b: u32| wgpu::BindGroupLayoutEntry { binding: b, visibility: cs, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None };
         let bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("pt"),
             entries: &[
@@ -436,8 +457,14 @@ impl Pt {
                 st(6, false),
                 wgpu::BindGroupLayoutEntry { binding: 7, visibility: cs, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
                 wgpu::BindGroupLayoutEntry { binding: 8, visibility: cs, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
-                wgpu::BindGroupLayoutEntry { binding: 9, visibility: cs, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None },
-                wgpu::BindGroupLayoutEntry { binding: 14, visibility: cs, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None },
+                tx(9),
+                tx(14),
+                tx(15),
+                tx(16),
+                tx(17),
+                tx(18),
+                tx(19),
+                tx(20),
                 st(10, true),
                 wgpu::BindGroupLayoutEntry { binding: 11, visibility: cs, ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: wgpu::TextureFormat::Rgba16Float, view_dimension: wgpu::TextureViewDimension::D2 }, count: None },
                 st(12, false),
@@ -476,61 +503,86 @@ impl Pt {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &pass_buf, offset: 0, size: wgpu::BufferSize::new(16) }) }],
         });
         let lights = dev.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_lights"), size: (crate::gpu::MAX_LIGHTS * std::mem::size_of::<LightU>()) as u64, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        // arranjo de texturas: uma camada por imagem distinta (até o limite do dispositivo)
-        let max_layers = dev.limits().max_texture_array_layers.min(256) as usize;
+        // arranjos de texturas, um por classe de tamanho: uma camada por imagem distinta (até o limite do
+        // dispositivo); a camada vai no índice como (classe << 16) | camada
+        let lim = dev.limits();
+        let max_layers = lim.max_texture_array_layers.min(256) as usize;
+        let mut max_class = 0;
+        while max_class + 1 < TEX_CLASSES && (TEX_SIDE << (max_class + 1)) <= lim.max_texture_dimension_2d {
+            max_class += 1;
+        }
         let mut uniq: Vec<*const Img> = Vec::new();
-        let srgb = |im: &Option<std::rc::Rc<Img>>| im.as_ref().map(|i| i.srgb as i32).unwrap_or(0);
-        let layer_of = |im: &Option<std::rc::Rc<Img>>, uniq: &mut Vec<*const Img>| -> i32 {
-            match im {
-                Some(rc) => {
-                    let p = std::rc::Rc::as_ptr(rc);
-                    if let Some(k) = uniq.iter().position(|q| *q == p) {
-                        return k as i32;
-                    }
-                    if uniq.len() >= max_layers {
-                        return -1;
-                    }
+        for t in imgs {
+            for im in t.iter().flatten() {
+                let p = std::rc::Rc::as_ptr(im);
+                if !uniq.contains(&p) {
                     uniq.push(p);
-                    (uniq.len() - 1) as i32
                 }
-                None => -1,
             }
-        };
+        }
+        // SAFETY: os ponteiros vêm de Rc vivos em `imgs`, emprestado durante toda esta função
+        let img = |p: *const Img| unsafe { &*p };
+        let mut cls: Vec<u32> = uniq.iter().map(|p| tex_class(img(*p).w, img(*p).h, max_class)).collect();
+        // teto de memória: desce de classe a maior imagem até caber
+        let total = |cls: &[u32]| cls.iter().map(|c| class_bytes(*c)).sum::<u64>();
+        let mut demoted = 0;
+        while total(&cls) > TEX_BUDGET {
+            let Some((i, _)) = cls.iter().enumerate().filter(|(_, c)| **c > 0).max_by_key(|(_, c)| **c) else { break };
+            cls[i] -= 1;
+            demoted += 1;
+        }
+        if demoted > 0 {
+            eprintln!("{}", serde_json::json!({"ev": "warn", "msg": format!("path: texturas passam de {} GiB com mips; {demoted} redução(ões) de classe nas maiores", TEX_BUDGET >> 30)}));
+        }
+        let mut slot: Vec<i32> = vec![-1; uniq.len()];
+        let mut per_class: Vec<Vec<usize>> = vec![Vec::new(); TEX_CLASSES as usize];
+        for (i, c) in cls.iter().enumerate() {
+            let v = &mut per_class[*c as usize];
+            if v.len() < max_layers {
+                slot[i] = ((*c as i32) << 16) | v.len() as i32;
+                v.push(i);
+            }
+        }
+        let srgb = |im: &Option<std::rc::Rc<Img>>| im.as_ref().map(|i| i.srgb as i32).unwrap_or(0);
+        let layer_of = |im: &Option<std::rc::Rc<Img>>| -> i32 { im.as_ref().map(|rc| slot[uniq.iter().position(|q| *q == std::rc::Rc::as_ptr(rc)).unwrap()]).unwrap_or(-1) };
         // por material: [cor, extra, relevo, -] e [sRGB de cada uma]
         let mut layers: Vec<[i32; 8]> = Vec::with_capacity(imgs.len().max(1));
         for t in imgs {
-            let (a, b, c) = (layer_of(&t[0], &mut uniq), layer_of(&t[1], &mut uniq), layer_of(&t[2], &mut uniq));
-            layers.push([a, b, c, -1, srgb(&t[0]), srgb(&t[1]), 0, 0]);
+            layers.push([layer_of(&t[0]), layer_of(&t[1]), layer_of(&t[2]), -1, srgb(&t[0]), srgb(&t[1]), 0, 0]);
         }
         if layers.is_empty() {
             layers.push([-1, -1, -1, -1, 0, 0, 0, 0]);
         }
-        let nl = uniq.len().max(1) as u32;
-        let tex = dev.create_texture(&wgpu::TextureDescriptor {
-            label: Some("pt_tex"),
-            size: wgpu::Extent3d { width: TEX_SIDE, height: TEX_SIDE, depth_or_array_layers: nl },
-            mip_level_count: TEX_MIPS,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
-        });
-        for (k, p) in uniq.iter().enumerate() {
-            // SAFETY: os ponteiros vêm de Rc vivos em `imgs`, emprestado durante toda esta função
-            let im = unsafe { &**p };
-            for (lv, data) in layer_mips(to_layer(im), im.srgb).iter().enumerate() {
-                let side = TEX_SIDE >> lv;
-                gpu.q.write_texture(
-                    wgpu::ImageCopyTexture { texture: &tex, mip_level: lv as u32, origin: wgpu::Origin3d { x: 0, y: 0, z: k as u32 }, aspect: wgpu::TextureAspect::All },
-                    data,
-                    wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(side * 4), rows_per_image: Some(side) },
-                    wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
-                );
+        let mut tex_views = Vec::new();
+        for (c, members) in per_class.iter().enumerate() {
+            // classe vazia: arranjo 1×1 só para preencher a ligação
+            let side = if members.is_empty() { 1 } else { TEX_SIDE << c };
+            let tex = dev.create_texture(&wgpu::TextureDescriptor {
+                label: Some("pt_tex"),
+                size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: members.len().max(1) as u32 },
+                mip_level_count: side.ilog2() + 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+            });
+            for (k, i) in members.iter().enumerate() {
+                let im = img(uniq[*i]);
+                for (lv, data) in layer_mips(to_layer(im, side), side, im.srgb).iter().enumerate() {
+                    let sd = side >> lv;
+                    gpu.q.write_texture(
+                        wgpu::ImageCopyTexture { texture: &tex, mip_level: lv as u32, origin: wgpu::Origin3d { x: 0, y: 0, z: k as u32 }, aspect: wgpu::TextureAspect::All },
+                        data,
+                        wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(sd * 4), rows_per_image: Some(sd) },
+                        wgpu::Extent3d { width: sd, height: sd, depth_or_array_layers: 1 },
+                    );
+                }
             }
+            let v = tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+            let vs = tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), format: Some(wgpu::TextureFormat::Rgba8UnormSrgb), ..Default::default() });
+            tex_views.push((v, vs));
         }
-        let tex_view = tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
-        let tex_view_s = tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), format: Some(wgpu::TextureFormat::Rgba8UnormSrgb), ..Default::default() });
         let layers = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("pt_layers"), contents: bytemuck::cast_slice(&layers), usage: wgpu::BufferUsages::STORAGE });
         let sampler = dev.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -540,7 +592,7 @@ impl Pt {
             mipmap_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Ok(Pt { pipe_trace, pipe_resolve, pipe_dn, pipe_aov, dummy_out, dn_bgl, bufs: None, bgl, u_buf, pass_buf, pass_bind, pass_cap, nodes: None, tpos: None, tatt: None, n_nodes: 0, n_tris: 0, geo_sig: 0, lights, mats: None, tex_view, tex_view_s, layers, accum: None, sampler, pass_bgl })
+        Ok(Pt { pipe_trace, pipe_resolve, pipe_dn, pipe_aov, dummy_out, dn_bgl, bufs: None, bgl, u_buf, pass_buf, pass_bind, pass_cap, nodes: None, tpos: None, tatt: None, n_nodes: 0, n_tris: 0, geo_sig: 0, lights, mats: None, tex_views, layers, accum: None, sampler, pass_bgl })
     }
 
     /// Envia a geometria (se mudou desde o último quadro, pela assinatura `sig`).
@@ -665,8 +717,14 @@ impl Pt {
                 wgpu::BindGroupEntry { binding: 6, resource: accum.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(f.env_view) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&self.tex_view) },
-                wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&self.tex_view_s) },
+                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&self.tex_views[0].0) },
+                wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&self.tex_views[1].0) },
+                wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(&self.tex_views[2].0) },
+                wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(&self.tex_views[3].0) },
+                wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&self.tex_views[0].1) },
+                wgpu::BindGroupEntry { binding: 18, resource: wgpu::BindingResource::TextureView(&self.tex_views[1].1) },
+                wgpu::BindGroupEntry { binding: 19, resource: wgpu::BindingResource::TextureView(&self.tex_views[2].1) },
+                wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::TextureView(&self.tex_views[3].1) },
                 wgpu::BindGroupEntry { binding: 10, resource: self.layers.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(out.unwrap_or(&self.dummy_out)) },
                 wgpu::BindGroupEntry { binding: 12, resource: b.aux.as_entire_binding() },
@@ -854,16 +912,31 @@ mod tests {
         // 2048×2048 em xadrez preto/branco por pixel → reduzido à metade: cinza médio, sem serrilhar
         let n = 2048u32;
         let rgba: Vec<u8> = (0..n * n).flat_map(|i| { let v = if (i % n + i / n) % 2 == 0 { 0 } else { 255 }; [v, v, v, 255] }).collect();
-        let l = to_layer(&Img { w: n, h: n, rgba, srgb: true });
+        let l = to_layer(&Img { w: n, h: n, rgba, srgb: true }, TEX_SIDE);
         assert!(l.chunks_exact(4).all(|p| (p[0] as i32 - 128).abs() <= 1 && p[3] == 255));
         // tons escuros sRGB não colapsam: 1..16 continuam distintos
         let rgba: Vec<u8> = (0..16u8).flat_map(|v| [v + 1, v + 1, v + 1, 255]).collect();
-        let l = to_layer(&Img { w: 16, h: 1, rgba, srgb: true });
+        let l = to_layer(&Img { w: 16, h: 1, rgba, srgb: true }, TEX_SIDE);
         // ampliado por bilinear: perto do centro de cada texel de origem o valor é o original
         let step = TEX_SIDE as usize / 16;
         let vals: Vec<u8> = (0..16).map(|k| l[(k * step + step / 2) * 4]).collect();
         assert!(vals.iter().zip(1..=16u8).all(|(a, b)| (*a as i32 - b as i32).abs() <= 1), "{vals:?}");
         assert!(vals.windows(2).all(|w| w[1] > w[0]));
+    }
+
+    #[test]
+    fn classe_de_tamanho_guarda_a_imagem_sem_reduzir() {
+        assert_eq!(tex_class(16, 1, 3), 0);
+        assert_eq!(tex_class(1024, 1024, 3), 0);
+        assert_eq!(tex_class(1025, 300, 3), 1);
+        assert_eq!(tex_class(300, 4096, 3), 2);
+        assert_eq!(tex_class(5000, 5000, 3), 3);
+        assert_eq!(tex_class(16384, 16384, 3), 3);
+        assert_eq!(tex_class(4096, 4096, 1), 1);
+        // os mips de uma camada 2048² vão até 1×1
+        let m = layer_mips(vec![128; 2048 * 2048 * 4], 2048, true);
+        assert_eq!(m.len(), 12);
+        assert_eq!(m.last().unwrap().len(), 4);
     }
 
     #[test]

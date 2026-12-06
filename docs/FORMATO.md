@@ -174,8 +174,13 @@ Useful for checking framing and occlusion by number: "how many pixels does objec
 | `toon` | 0 | cel/toon: number of light bands (2–4); 0 = normal shading. In `path` the bands apply to direct light (light × shadow, like raster); bounced light stays smooth, so bands look softer where indirect light is strong |
 | `unlit` | false | emission only: no light or reflection |
 | `sss`, `sss_radius` | 0, 0.01 | subsurface: `sss` = weight 0..1 (light entering skin/wax and coming out mottled), `sss_radius` = diffusion radius in meters (skin ~0.01, wax ~0.02) |
+| `ior`, `spec_tint` | 1.45, `[1,1,1]` | dielectric index of refraction (glass refraction + specular `f0`) and specular tint |
+| `coat`, `coat_rough` | 0, 0.03 | layered clearcoat weight (0..1) and roughness (car paint, lacquer) |
+| `sheen`, `sheen_tint` | 0, `[1,1,1]` | grazing microfibre sheen weight (0..1) and tint (velvet, cloth) |
+| `aniso` | 0 | anisotropic GGX specular (0..0.99, brushed metal; `path`) |
+| `thin_film` | 0 | thin-film interference thickness in nm (0 = off, iridescent soap/oil; `path`) |
 | `nodes` | — | material node graph: name → `{"type":…, inputs:…}` (see table below) |
-| `out` | — | graph outputs: `base`/`alpha`/`rough`/`metal`/`emit`/`height`/`transm` → `"node.output"` or literal number/color |
+| `out` | — | graph outputs: `base`/`alpha`/`rough`/`metal`/`emit`/`height`/`transm`/`normal` → `"node.output"` or literal number/color |
 | `bump_dist` | 0.01 | meters of displacement per height unit from the graph's `height` output |
 
 ### Material node graph

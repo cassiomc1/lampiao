@@ -150,6 +150,9 @@ fn mat_u(m: &Material, has_albedo: bool, has_bump: bool, has_emit_tex: bool, gra
         // w = subsurface (0..1)
         g: [if m.alpha_test { 1.0 } else { 0.0 }, m.toon as f32, if m.unlit { 1.0 } else { 0.0 }, m.sss],
         x: [graph.map(|g| g.id as f32).unwrap_or(0.0), m.bump_dist, 0.0, 0.0],
+        p2: [m.ior.max(1.0), m.coat.clamp(0.0, 1.0), m.coat_rough.clamp(0.0, 1.0), m.sheen.clamp(0.0, 1.0)],
+        p3: [m.sheen_tint[0], m.sheen_tint[1], m.sheen_tint[2], m.aniso.clamp(0.0, 0.99)],
+        p4: [m.spec_tint[0], m.spec_tint[1], m.spec_tint[2], m.thin_film.max(0.0)],
     }
 }
 
@@ -445,6 +448,9 @@ impl World {
                     flame: flame.unwrap_or([0.0; 4]),
                     g: [if gm.alpha_mask { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
                     x: [0.0; 4],
+                    p2: [1.45, 0.0, 0.03, 0.0],
+                    p3: [1.0, 1.0, 1.0, 0.0],
+                    p4: [1.0, 1.0, 1.0, 0.0],
                 };
                 if gm.base_tex.is_none() {
                     u.base = [gm.base[0], gm.base[1], gm.base[2], gm.base[3]];

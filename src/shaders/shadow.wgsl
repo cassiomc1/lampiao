@@ -11,6 +11,9 @@ struct Mat {
     flame: vec4f,
     g: vec4f,     // x: recorte pelo alfa (alpha test)
     x: vec4f,     // grafo de nós (não usado aqui; mantém o passo igual ao MatU)
+    p2: vec4f,
+    p3: vec4f,
+    p4: vec4f,
 };
 @group(0) @binding(0) var<uniform> lvp: mat4x4f;
 @group(0) @binding(1) var<storage, read> mats: array<Mat>;

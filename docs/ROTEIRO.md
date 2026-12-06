@@ -19,7 +19,7 @@ one enters by option.
 | motion blur in `path` (time per sample) | **partial** (moving/spinning objects, camera pan, `time` node; deformation blur and moving lights to do) |
 | rectangle/disc/ellipse area lights visible, portals, IES, emissive mesh light with NEE + MIS | **partial** (`rect`/`disk`/`ellipse` area lights with `spread` & `visible`, plus emissive mesh NEE + MIS done; portals and IES to do) |
 | HDRI importance sampling and physical sky (Nishita) | **done** (2D CDF + MIS in `path`; `world.sky` Nishita in both engines) |
-| full Principled BSDF: clearcoat, sheen, anisotropy, IOR, thin film, SSS random walk | to do |
+| full Principled BSDF: clearcoat, sheen, anisotropy, IOR, thin film, SSS random walk | **partial** (`ior`, `coat`/`coat_rough`, `sheen`/`sheen_tint`, `spec_tint`, `aniso`, `thin_film` done; random-walk SSS to do) |
 | caustics (MNEE / bidirectional path), real displacement, hair/curves | to do |
 | cel/toon, outline (Freestyle/line art) and cartoon in `path` | **partial** (toon direct bands and ink outline done; antialiased ink and Freestyle/line art to do) |
 | tiled/progressive render, multi-GPU, CPU fallback | to do |

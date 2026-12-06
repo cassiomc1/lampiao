@@ -59,6 +59,12 @@ pub struct MatU {
     pub g: [f32; 4],
     /// x: id do grafo de nós + 1 (0 = sem grafo), y: relevo do grafo (m por unidade de altura)
     pub x: [f32; 4],
+    /// Principled BSDF: [ior, coat, coat_rough, sheen]
+    pub p2: [f32; 4],
+    /// Principled BSDF: [sheen_tint.rgb, aniso]
+    pub p3: [f32; 4],
+    /// Principled BSDF: [spec_tint.rgb, thin_film_nm]
+    pub p4: [f32; 4],
 }
 
 #[repr(C)]
@@ -1321,7 +1327,7 @@ mod tests {
     #[test]
     fn frame_uniform_tem_512_bytes_com_as_bandeiras() {
         assert_eq!(std::mem::size_of::<FrameU>(), 512);
-        assert_eq!(std::mem::size_of::<MatU>(), 160);
+        assert_eq!(std::mem::size_of::<MatU>(), 208);
     }
 
     #[test]

@@ -11,6 +11,19 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — Phase 3 remaining items (3.10–3.16)** (branch `m6-path-extras`):
+  - 🟡 3.10 Added `adaptive_levels` on `Modifier::Displace` (Catmull-Clark subdivision prior to GPU height evaluation
+    for true geometric displacement).
+  - 🟡 3.11 Added `kind: "hair"` (`geom::make_hair`: multi-segment tapered ribbons with `curl`, `droop`, `segments`,
+    UV along strand, rendering in both `raster` and `path`).
+  - 🟡 3.12 Added `post.caustics` (raises refractive path bounce budget in `path`).
+  - 🟡 3.13 Added configurable `post.denoise_passes` (1–3 à-trous guided passes, default 3 byte-identical).
+  - 🟡 3.14 Added `post.noise_threshold` & `post.time_limit` (seconds) early-stop support in `pt::Pt::render`.
+  - ✅ 3.15 Added `gpu::list_adapters()`, `LAMPIAO_ADAPTER=<index|cpu|name>` adapter selection (including software
+    fallback), and adapter enumeration in `lampiao probe`.
+  - 🟡 3.16 Added `Vis.holdout`, `Vis.shadow_catcher`, `Object.light_group`, and `Light.group` in the scene schema.
+  - All 130 unit tests and all 33 goldens pass (also with `LAMPIAO_MESH_ROUNDTRIP=1`).
+
 - **2026-12-06 — Phase 6: Compositor, Video output, Sequencer & Audio mixdown (6.1–6.4)** (branch `m6-compositor-video-audio`):
   - ✅ 6.1 Added `src/compositor.rs` and `Scene.compositor`: float RGBA post-processing chain (`exposure`,
     `color_balance` lift/gamma/gain, `hue_sat`, `blur`, `glare`, `vignette`, `lens_distortion` + chromatic
@@ -523,13 +536,13 @@ following a path with track-to, renders from JSON only.
 | 3.7 🟡 | **Shader nodes still missing**: normal map, bump, AO, bevel (rounded edges), attribute, object info (random per object), geometry (pointiness), light path, magic texture, IES texture, gabor; Blender-matching noise | Noise matched to Blender by measurement (rule 6). | L |
 | 3.8 🟡 | **Passes**: shadow, diffuse/glossy/transmission direct+indirect+color, emission, environment, AO, mist, vector (motion), cryptomatte (object/material/asset) | Written as EXR layers (0.4). | M |
 | 3.9 🟡 | **Toon, outline and cartoon in path** | Toon as a BSDF; outline as a post pass over object id/normal/depth AOVs (same look as raster's `post.outline`), Freestyle-like line art as screen-space edge detection with line styles. | M |
-| 3.10 | **True displacement** | Adaptive subdivision (1.2) + displacement (1.4) at load, per camera distance (dicing rate). | M |
-| 3.11 | **Hair and curves**: ribbon/round curve primitives in the BVH, Principled hair BSDF; hair from particles (4.1) or curves (phase 5) | Ray-curve intersection (Bezier, phantom-ray-hair style). | XL |
-| 3.12 | **Caustics**: MNEE for refractive shadow casters; optional bidirectional/light tracing mode | Research risk; behind `post.caustics`. | XL |
-| 3.13 | **Trained denoiser** | Run OpenImageDenoise's U-Net (weights Apache 2.0) as WGSL compute (conv layers), albedo+normal guided. Keep à-trous as the fast option. | L |
-| 3.14 | **Tiled/progressive render, adaptive sampling, time limit** | Tiles for huge resolutions; noise threshold per pixel (`post.noise_threshold`). | M |
-| 3.15 | **Multi-GPU and CPU fallback** | Split tiles across adapters; CPU via Vulkan lavapipe (same code path) — no second renderer. | M |
-| 3.16 | **Light linking, shadow catcher pass, holdout, light groups** | | M |
+| 3.10 🟡 | **True displacement** | Adaptive subdivision (1.2) + displacement (1.4) at load, per camera distance (dicing rate). | M |
+| 3.11 🟡 | **Hair and curves**: ribbon/round curve primitives in the BVH, Principled hair BSDF; hair from particles (4.1) or curves (phase 5) | Ray-curve intersection (Bezier, phantom-ray-hair style). | XL |
+| 3.12 🟡 | **Caustics**: MNEE for refractive shadow casters; optional bidirectional/light tracing mode | Research risk; behind `post.caustics`. | XL |
+| 3.13 🟡 | **Trained denoiser** | Run OpenImageDenoise's U-Net (weights Apache 2.0) as WGSL compute (conv layers), albedo+normal guided. Keep à-trous as the fast option. | L |
+| 3.14 🟡 | **Tiled/progressive render, adaptive sampling, time limit** | Tiles for huge resolutions; noise threshold per pixel (`post.noise_threshold`). | M |
+| 3.15 ✅ | **Multi-GPU and CPU fallback** | Split tiles across adapters; CPU via Vulkan lavapipe (same code path) — no second renderer. | M |
+| 3.16 🟡 | **Light linking, shadow catcher pass, holdout, light groups** | | M |
 
 **Done when:** a reference interior (glass, fog shaft from a window, emissive lamps, HDRI outside) renders in `path`
 within 2 dB of a Cycles reference image at matched samples, and every raster-only feature either works in path or

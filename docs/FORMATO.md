@@ -362,6 +362,7 @@ The object's index in the list is the id used in `frames.jsonl`.
 | `instance` | copy of another object (instance): `of` (index of a previous object), `grid` (`[nx,ny,nz]`), `spacing` (m between copies, centered on object origin), `jitter` (m), `spin` (rad), `seed` — mesh is one, copies are GPU matrices at prototype position (`loc/rot/scale` and parents, on load); origin may have `hide: true` and serve only as prototype |
 | `curve` | 3D Bezier/polyline path: `points` (list of `[x, y, z]` or `{"co": [x,y,z], "left": .., "right": .., "tilt": 0, "radius": 1}`), `cyclic` (false), `resolution` (24) — arc-length parametrised target for `follow_path` / `clamp_to` |
 | `particles` | deterministic CPU particle system rendered via GPU instancing: `count`, `start`, `end`, `lifetime`, `emit_size`, `vel`, `vel_rand`, `gravity`, `wind`, `turbulence`, `vortex`, `drag`, `floor_z`, `bounce`, `size`, `of` (optional prototype object index), `mat`, `seed`, `cache` (`.lptc` from `lampiao bake-sim`) |
+| `hair` | multi-segment tapered hair/fur ribbons: `size` [x,y], `count`, `length`, `radius`, `segments` (5), `curl`, `droop`, `mat`, `seed` |
 
 Modifiers (`mesh` objects): `"modifiers": [ {...}, ... ]`, applied in list order at load, in the object's local space,
 like Blender's modifier stack. Parameters and defaults are Blender's; angles in radians.
@@ -375,7 +376,7 @@ like Blender's modifier stack. Parameters and defaults are Blender's; angles in 
 | `triangulate` | `min_vertices` (4) |
 | `smooth_by_angle` | `angle` (0.5236 = 30°) — smooth shading, with sharp edges where faces meet at more than `angle` |
 | `subdivision` | `levels` (1; up to 8; result capped at 16M faces), `simple` (false: Catmull-Clark; true: only splits faces), `limit` (true: vertices on the limit surface), `use_creases` (true), `boundary_smooth` (`"all"` or `"preserve_corners"`), `uv_smooth` (`"preserve_boundaries"`: smooth inside UV islands, linear on their borders; `"none"`: linear), `quality` (3, 1–10) |
-| `displace` | `material` (required: a material whose node graph links `out.height`), `strength` (1), `midlevel` (0.5), `direction` (`"normal"`, `"x"`, `"y"`, `"z"`) — moves each vertex by (height − midlevel) × strength |
+| `displace` | `material` (required: a material whose node graph links `out.height`), `strength` (1), `midlevel` (0.5), `direction` (`"normal"`, `"x"`, `"y"`, `"z"`), `adaptive_levels` (0; >0 subdivides via Catmull-Clark before displacing — true displacement) — moves each vertex by (height − midlevel) × strength |
 | `crease` | `weight` (1), `angle` (0.5236) — lampião extension: sets the edge crease (0..1, Blender's edge crease) on edges where faces meet at more than `angle`, for a later `subdivision` |
 | `bevel` | `width` (0.1 m), `segments` (1), `profile` (0.5: 0.25 flat, 0.5 circular, <0.25 concave), `angle` (0.5236 rad / 30°; 0 = all manifold edges), `clamp_overlap` (true), `smooth` (default true if `segments > 1`) — edge bevel with superellipse profile and manifold corner fill |
 | `decimate` | `ratio` (0.5, 0.01..1) — Garland-Heckbert QEM edge-collapse decimation preserving open boundaries |

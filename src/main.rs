@@ -98,7 +98,10 @@ fn main() {
             println!("{}", include_str!("../docs/FORMATO.md"));
             Ok(())
         }
-        Some("probe") => gpu::Gpu::new(256, &nodes::empty()).map(|g| println!("{{\"gpu\":{:?}}}", g.info)),
+        Some("probe") => gpu::Gpu::new(256, &nodes::empty()).map(|g| {
+            let adapters = gpu::list_adapters();
+            println!("{}", serde_json::json!({"gpu": g.info, "adapters": adapters}));
+        }),
         Some("mcp") => mcp::run(),
         _ => {
             eprintln!("{USO}");

@@ -121,7 +121,8 @@ pub enum Modifier {
         angle: f32,
     },
     /// desloca cada vértice por (`height` do grafo do `material` − `midlevel`) × `strength`, na `direction`; o grafo
-    /// vê coordenadas do objeto (generated, object/position, uv, normal do vértice), tempo 0
+    /// vê coordenadas do objeto (generated, object/position, uv, normal do vértice), tempo 0; `adaptive_levels` > 0
+    /// subdivide automaticamente antes do deslocamento (true displacement, item 3.10)
     Displace {
         material: String,
         #[serde(default = "d_one")]
@@ -130,6 +131,8 @@ pub enum Modifier {
         midlevel: f32,
         #[serde(default)]
         direction: DispDir,
+        #[serde(default)]
+        adaptive_levels: u32,
     },
     /// vinco (0..1, como o `crease` das arestas do Blender) nas arestas cujo ângulo entre faces passa de `angle`
     /// (radianos; padrão 30°); extensão do lampião para marcar vincos antes da `subdivision`
@@ -297,8 +300,24 @@ pub fn apply_with(m: &mut Mesh, mods: &[Modifier], height: Option<HeightFn>) -> 
                 smooth_by_angle(m, *angle);
                 Ok(())
             }
-            Modifier::Displace { material, strength, midlevel, direction } => match height {
-                Some(h) => displace(m, |inp| h(material, inp), *strength, *midlevel, *direction),
+            Modifier::Displace { material, strength, midlevel, direction, adaptive_levels } => match height {
+                Some(h) => {
+                    if *adaptive_levels > 0 {
+                        crate::subdiv::subdivide(
+                            m,
+                            crate::subdiv::Opts {
+                                levels: (*adaptive_levels).min(5),
+                                simple: false,
+                                limit: true,
+                                creases: true,
+                                keep_corners: false,
+                                uv_smooth: true,
+                                quality: 3,
+                            },
+                        )?;
+                    }
+                    displace(m, |inp| h(material, inp), *strength, *midlevel, *direction)
+                }
                 None => Err(anyhow::anyhow!("displace sem avaliador de altura")),
             },
             Modifier::Crease { weight, angle } => {
@@ -840,7 +859,7 @@ mod tests {
     #[test]
     fn displace_bate_com_o_blender() {
         let um = |_: &str, inp: &[crate::heighteval::HIn]| -> anyhow::Result<Vec<f32>> { Ok(vec![1.0; inp.len()]) };
-        let d = |dir, strength, midlevel| Modifier::Displace { material: "m".into(), strength, midlevel, direction: dir };
+        let d = |dir, strength, midlevel| Modifier::Displace { material: "m".into(), strength, midlevel, direction: dir, adaptive_levels: 0 };
         let casos: Vec<(geom::MeshData, Modifier, usize, [f32; 3], [f32; 3])> = vec![
             (geom::make_box([1.0; 3]), d(DispDir::Normal, 1.0, 0.5), 8, [-0.78868; 3], [0.78868; 3]),
             (geom::make_cyl(0.5, 0.5, 1.0, 12), d(DispDir::Normal, 1.0, 0.5), 26, [-0.87858, -0.87858, -1.0], [0.87858, 0.87858, 1.0]),

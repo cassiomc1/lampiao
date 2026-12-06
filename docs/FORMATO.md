@@ -361,6 +361,7 @@ The object's index in the list is the id used in `frames.jsonl`.
 | `rain` | rain: `drops` = list of `[x, y, z0, height, speed]`; each drop falls over frame time; `mat` |
 | `instance` | copy of another object (instance): `of` (index of a previous object), `grid` (`[nx,ny,nz]`), `spacing` (m between copies, centered on object origin), `jitter` (m), `spin` (rad), `seed` — mesh is one, copies are GPU matrices at prototype position (`loc/rot/scale` and parents, on load); origin may have `hide: true` and serve only as prototype |
 | `curve` | 3D Bezier/polyline path: `points` (list of `[x, y, z]` or `{"co": [x,y,z], "left": .., "right": .., "tilt": 0, "radius": 1}`), `cyclic` (false), `resolution` (24) — arc-length parametrised target for `follow_path` / `clamp_to` |
+| `particles` | deterministic CPU particle system rendered via GPU instancing: `count`, `start`, `end`, `lifetime`, `emit_size`, `vel`, `vel_rand`, `gravity`, `wind`, `turbulence`, `vortex`, `drag`, `floor_z`, `bounce`, `size`, `of` (optional prototype object index), `mat`, `seed`, `cache` (`.lptc` from `lampiao bake-sim`) |
 
 Modifiers (`mesh` objects): `"modifiers": [ {...}, ... ]`, applied in list order at load, in the object's local space,
 like Blender's modifier stack. Parameters and defaults are Blender's; angles in radians.

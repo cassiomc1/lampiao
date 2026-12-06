@@ -11,6 +11,16 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 3.6 Principled BSDF layers** (branch `principled-3-6`):
+  - 🟡 3.6 Added Principled BSDF parameters to `Material` and `MatU` (208 bytes): `ior` (default 1.45, used in
+    dielectric `f0` and glass refraction), `coat` + `coat_rough` (layered GGX clearcoat with energy attenuation and
+    importance sampling), `sheen` + `sheen_tint` (grazing microfibre lobe), `spec_tint`, `aniso` (Heitz 2018
+    anisotropic GGX evaluation + VNDF sampling in `path`), and `thin_film` (RGB thin-film interference in nm). Raster
+    gets fast approximations for `ior`, `spec_tint`, `coat` and `sheen`; defaults preserve byte-identical goldens.
+    New golden `path_principled` (car paint, velvet, brushed metal, thin-film iridescence, IOR 2.2 crystal); all 101
+    unit tests and all 25 goldens pass (also with `LAMPIAO_MESH_ROUNDTRIP=1`).
+  - Not yet: random-walk SSS (per-channel radius), separate `transmission_roughness`, `coat`/`sheen` graph outputs.
+
 - **2026-12-06 — 3.8 Extra render passes (AOV / EXR)** (branch `passes-3-8`):
   - 🟡 3.8 Expanded `post.aov` from 5 to 13 passes (`depth`, `normal`, `albedo`, `object`, `material`, plus
     `emission`, `environment`, `ao`, `shadow`, `mist` with `post.mist: [start, depth]`, `vector` motion in pixels,
@@ -391,7 +401,7 @@ following a path with track-to, renders from JSON only.
 | 3.3 🟡 | **Volumes in path**: homogeneous (absorption, scattering, emission, HG anisotropy) in boxes/meshes, then heterogeneous from 3D textures/grids (phase 4 smoke) | Delta/ratio tracking, null scattering; NEE through volumes. Replaces the raster fog box semantics with the same parameters. | L |
 | 3.4 🟡 | **Light shapes and importance**: rectangle/disc/ellipse area lights (visible to camera, spread), emissive meshes as lights (light tree over emissive triangles), MIS for all lights, IES profiles, portals | Light tree (Conty/Kulla style) built on the CPU next to the BVH. | L |
 | 3.5 🟡 | **World**: HDRI importance sampling (2D CDF), physical sky (Nishita/Hosek-Wilkie, sun disc), world node graph (reuse material nodes with a `direction` input) | | M |
-| 3.6 | **Principled BSDF complete**: IOR, specular tint, anisotropy (+ rotation, tangent), clearcoat, sheen, thin film, transmission roughness, emission strength, random-walk SSS (radius per channel) | Layered BSDF following the Principled v2 description (public Cycles docs/Apache kernel for reference). Raster gets the cheap approximations. Node graph gains matching outputs. | XL |
+| 3.6 🟡 | **Principled BSDF complete**: IOR, specular tint, anisotropy (+ rotation, tangent), clearcoat, sheen, thin film, transmission roughness, emission strength, random-walk SSS (radius per channel) | Layered BSDF following the Principled v2 description (public Cycles docs/Apache kernel for reference). Raster gets the cheap approximations. Node graph gains matching outputs. | XL |
 | 3.7 🟡 | **Shader nodes still missing**: normal map, bump, AO, bevel (rounded edges), attribute, object info (random per object), geometry (pointiness), light path, magic texture, IES texture, gabor; Blender-matching noise | Noise matched to Blender by measurement (rule 6). | L |
 | 3.8 🟡 | **Passes**: shadow, diffuse/glossy/transmission direct+indirect+color, emission, environment, AO, mist, vector (motion), cryptomatte (object/material/asset) | Written as EXR layers (0.4). | M |
 | 3.9 🟡 | **Toon, outline and cartoon in path** | Toon as a BSDF; outline as a post pass over object id/normal/depth AOVs (same look as raster's `post.outline`), Freestyle-like line art as screen-space edge detection with line styles. | M |

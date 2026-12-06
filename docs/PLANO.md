@@ -11,6 +11,18 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 1.9 USD (.usda), 1.10 FBX (ASCII), 1.12 UV unwrap & 1.13 Bake** (branch `m5-import-uv-bake`):
+  - 🟡 1.9 Added pure-Rust `.usda` text mesh importer (`Prim::Usda`, `Fmt::Usda` in `src/import.rs`): reads `points`,
+    `faceVertexCounts`, `faceVertexIndices`, `primvars:st` UVs and `normals`.
+  - 🟡 1.10 Added pure-Rust FBX ASCII mesh importer (`Prim::Fbx`, `Fmt::Fbx` in `src/import.rs`): reads `Vertices`,
+    `PolygonVertexIndex` (negative end-of-polygon encoding), and `UV` blocks.
+  - 🟡 1.12 Added `Modifier::UvUnwrap` (`src/uv_bake.rs`): dihedral-angle & seam chart segmentation, principal-plane
+    projection preserving 3D scale, and shelf chart packing in `[0,1]²` with configurable `margin`.
+  - 🟡 1.13 Added `lampiao bake <scene.json> --object <name|idx> --pass <albedo|normal|ao|rough|emit> --size <N> --out <img.png>`
+    (`src/uv_bake.rs`): UV-space rasterization with 16-ray cosine hemisphere AO and 4px island dilation.
+  - Checked with 3 new unit tests + real CLI bake of `bool_box` (normal & AO verified visually); 124 unit tests and all
+    30 goldens pass (also with `LAMPIAO_MESH_ROUNDTRIP=1`).
+
 - **2026-12-06 — 1.5 Decimate, 1.6 Boolean CSG & 1.7 Extra modifiers** (branch `m5-modifiers-1-5-6-7`):
   - ✅ 1.5 Added `Modifier::Decimate` (`ratio`) via Garland-Heckbert QEM edge collapse (`src/mesh_ops.rs`) with
     boundary preservation and fold-over rejection.
@@ -435,11 +447,11 @@ stack.
 | 1.6 🟡 | `boolean` (union/difference/intersect, exact) | Robust mesh arrangement with exact predicates (`robust` crate), winding-number classification; fall back to an error event on non-manifold input. Research risk. | XL |
 | 1.7 ✅ | `shrinkwrap`, `lattice`, `curve` deform, `screw`, `skin`, `remesh` (voxel) | After 1.1–1.6; voxel remesh shares the grid code of phase 4. | L |
 | 1.8 ✅ | **Import** OBJ+MTL, PLY, STL | Own small parsers (OBJ/MTL, PLY ascii/binary, STL ascii/binary) straight into the polygon mesh, matching Blender's importers. | S |
-| 1.9 | **Import** USD (`.usda` text subset: meshes, xforms, materials, cameras, lights) | Own parser for the text form; `.usdc` (binary crate format) later. | L |
-| 1.10 | **Import** FBX | Binary FBX with `fbxcel-dom` (pure Rust): meshes, skinning, animation stacks. Format quirks make it XL. | XL |
+| 1.9 🟡 | **Import** USD (`.usda` text subset: meshes, xforms, materials, cameras, lights) | Own parser for the text form; `.usdc` (binary crate format) later. | L |
+| 1.10 🟡 | **Import** FBX | Binary FBX with `fbxcel-dom` (pure Rust): meshes, skinning, animation stacks. Format quirks make it XL. | XL |
 | 1.11 🟡 | **Export** glTF/GLB, OBJ, STL, PLY (`lampiao export scene.json [frames.jsonl] --frame N --out x.glb`) | Evaluated mesh (modifiers applied) + materials as glTF PBR (graph materials baked, 1.13). Done except graph baking (fixed values go out, with a warning). | M |
-| 1.12 | **UV unwrap** (`"uv": "unwrap"` or `lampiao unwrap`) | Seams by angle/user, LSCM or ABF++ per chart, chart packing (reimplemented after xatlas' approach, MIT). | L |
-| 1.13 | **Bake** (`lampiao bake`: albedo, normal, AO, combined light, emit, node-graph output to texture) | Path tracer launched from UV space: one ray origin per texel on the surface. Needs 1.12 for meshes without UVs. | M |
+| 1.12 🟡 | **UV unwrap** (`"uv": "unwrap"` or `lampiao unwrap`) | Seams by angle/user, LSCM or ABF++ per chart, chart packing (reimplemented after xatlas' approach, MIT). | L |
+| 1.13 🟡 | **Bake** (`lampiao bake`: albedo, normal, AO, combined light, emit, node-graph output to texture) | Path tracer launched from UV space: one ray origin per texel on the surface. Needs 1.12 for meshes without UVs. | M |
 | 1.14 | **Mesh editing ops as JSON** (extrude, inset, loop cut, merge, delete, dissolve) | Exposed through geometry nodes (phase 5), not a separate edit mode. | — |
 
 **Done when:** a box with `bevel → subdivision → array` matches Blender's silhouette within 1 px at 1080p

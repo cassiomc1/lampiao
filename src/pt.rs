@@ -87,6 +87,8 @@ pub struct PtU {
     pub mb1: [f32; 4],
     pub mb2: [f32; 4],
     pub mb3: [f32; 4],
+    /// contorno de tinta: cor, w = limiar (0 = sem contorno)
+    pub ink: [f32; 4],
 }
 
 /// Um triângulo no mundo, antes da BVH.
@@ -447,6 +449,9 @@ pub struct PtFrame<'a> {
     pub mb: Option<(Vec3, Vec3, f32)>,
     /// valores do quadro das entradas animadas dos grafos de nós
     pub ngp: &'a [[f32; 4]],
+    /// contorno de tinta (`post.outline`): cor e limiar (0 = sem), largura em px
+    pub ink: [f32; 4],
+    pub ink_px: f32,
     pub lights: &'a [LightU],
     pub mats: &'a [MatU],
     pub env_view: &'a wgpu::TextureView,
@@ -716,11 +721,12 @@ impl Pt {
             dawn: [f.dawn[0], f.dawn[1], f.dawn[2], 0.0],
             cam_bg: f.cam_bg,
             prm: [f.max_bounces as f32, if f.transparent { 1.0 } else { 0.0 }, f.seed as f32, f.clamp],
-            prm2: [self.n_nodes as f32, self.n_tris as f32, f.time, 0.0],
+            prm2: [self.n_nodes as f32, self.n_tris as f32, f.time, f.ink_px],
             mb0: [0.0; 4],
             mb1: [0.0; 4],
             mb2: [f.eye.x, f.eye.y, f.eye.z, 0.0],
             mb3: [f.tgt.x, f.tgt.y, f.tgt.z, 0.0],
+            ink: f.ink,
         };
         let mut u = u;
         if let Some((e0, g0, dur)) = f.mb {
@@ -812,6 +818,13 @@ impl Pt {
         {
             let mut cp = enc.begin_compute_pass(&Default::default());
             cp.set_bind_group(0, &bind, &[]);
+            if f.ink[3] > 0.0 {
+                // contorno: profundidade do centro de cada pixel (passe AOV), lida pela saída
+                cp.set_pipeline(&self.pipe_aov);
+                cp.set_bind_group(1, &self.pass_bind, &[0]);
+                cp.set_bind_group(2, ab, &[]);
+                cp.dispatch_workgroups(gx, gy, 1);
+            }
             if f.denoise {
                 // init → ping; cada passo alterna; a saída lê o último escrito
                 cp.set_pipeline(&self.pipe_dn[0]);

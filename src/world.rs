@@ -320,9 +320,7 @@ impl World {
             // rótulos vêm da matriz de paridade (src/parity.rs), a mesma que gera a tabela do FORMATO.md
             let mut ign: Vec<&str> = Vec::new();
             if sc.objects.iter().any(|o| matches!(o.kind, Kind::Fog { .. })) { ign.push(crate::parity::label("fog")); }
-            if sc.post.outline > 0.0 { ign.push(crate::parity::label("outline")); }
             if sc.post.gi > 0.0 { ign.push(crate::parity::label("gi")); }
-            if sc.materials.values().any(|m| m.toon > 0) { ign.push(crate::parity::label("toon")); }
             if sc.objects.iter().any(|o| !o.vis.diffuse || !o.vis.glossy) { ign.push(crate::parity::label("vis_diffuse_glossy")); }
             if !ign.is_empty() {
                 eprintln!("{}", serde_json::json!({"ev": "warn", "msg": "ignorado no engine path", "what": ign}));
@@ -1406,6 +1404,8 @@ impl World {
             time: f.t.unwrap_or(f.f as f32 / sc.fps),
             mb: self.mb_open.as_ref().map(|(_, e, g, d)| (*e, *g, *d)),
             ngp: &self.ngp,
+            ink: [sc.post.outline_color[0], sc.post.outline_color[1], sc.post.outline_color[2], sc.post.outline],
+            ink_px: sc.post.outline_px,
             lights,
             mats: &self.mats,
             env_view: &self.env_tex.radiance.view,

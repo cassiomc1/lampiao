@@ -115,7 +115,7 @@ no denoiser needed. `gi` costs a half-res pass and HDR sum, only when enabled.)
 ## Limits
 
 - in raster, screen-space global illumination (`post.gi`): only sees what's in the frame — ceilings, closed interiors get darker;
-  use `post.engine: "path"` when indirect light matters (slower, no fog/outline yet — see `docs/FORMATO.md`);
+  use `post.engine: "path"` when indirect light matters (slower, no fog yet — see `docs/FORMATO.md`);
 - approximated subsurface (diffusion via wrap and translucency, not a "random walk");
 - passes only depth, normal, albedo and ids (no fog, shadow or motion vector; area light shapes: rectangle/disc, volumetric
   absorption, displacement and light portals);

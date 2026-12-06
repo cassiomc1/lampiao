@@ -32,7 +32,8 @@ fn tools() -> Value {
                     "only": {"type": "string", "description": "intervalo de quadros A-B"},
                     "every": {"type": "integer", "minimum": 1, "description": "renderiza 1 a cada N quadros"},
                     "skip_existing": {"type": "boolean", "description": "pula quadros que já existem (retomada)"},
-                    "threads": {"type": "integer", "minimum": 1, "description": "threads de gravação de imagem"}
+                    "threads": {"type": "integer", "minimum": 1, "description": "threads de gravação de imagem"},
+                    "video": {"type": "string", "description": "arquivo de vídeo de saída (.avi MJPEG ou .y4m)"}
                 },
                 "required": ["scene", "frames"],
                 "additionalProperties": false
@@ -67,6 +68,63 @@ fn tools() -> Value {
                     "frame": {"type": "integer", "description": "quadro (padrão: o primeiro)"}
                 },
                 "required": ["scene", "out"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "bake",
+            "description": "Assa um passe em espaço UV (albedo, normal, ao, rough, emit) de um objeto para PNG.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scene": {"type": "string"},
+                    "object": {"type": "string"},
+                    "pass": {"type": "string"},
+                    "size": {"type": "integer", "minimum": 16},
+                    "out": {"type": "string"}
+                },
+                "required": ["scene", "object", "out"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "bake_sim",
+            "description": "Pré-simula sistemas de partículas para arquivos de cache binário (.lptc).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scene": {"type": "string"},
+                    "frames": {"type": "string"},
+                    "out": {"type": "string"}
+                },
+                "required": ["scene", "frames", "out"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "edit",
+            "description": "Executa o sequencer (edit.json): clipes, transições, legendas SRT, áudio WAV e vídeo.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "spec": {"type": "string"},
+                    "out": {"type": "string"}
+                },
+                "required": ["spec", "out"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "edit_scene",
+            "description": "Aplica JSON Merge Patch (RFC 7396) em um scene.json e valida a cena resultante.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scene": {"type": "string"},
+                    "patch": {"type": "string"},
+                    "out": {"type": "string"}
+                },
+                "required": ["scene", "patch"],
                 "additionalProperties": false
             }
         }
@@ -114,6 +172,9 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             if let Some(n) = int_arg(a, "threads")? {
                 v.extend(["--threads".into(), n.to_string()]);
             }
+            if let Some(vp) = str_arg(a, "video")? {
+                v.extend(["--video".into(), vp]);
+            }
         }
         "snapshot" => {
             v.extend(["snapshot".into(), need(a, "scene")?, "--out".into(), need(a, "out")?]);
@@ -134,6 +195,21 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
                 v.extend(["--frame".into(), n.to_string()]);
             }
         }
+        "bake" => {
+            v.extend(["bake".into(), need(a, "scene")?, "--object".into(), need(a, "object")?, "--out".into(), need(a, "out")?]);
+            if let Some(p) = str_arg(a, "pass")? { v.extend(["--pass".into(), p]); }
+            if let Some(n) = int_arg(a, "size")? { v.extend(["--size".into(), n.to_string()]); }
+        }
+        "bake_sim" => {
+            v.extend(["bake-sim".into(), need(a, "scene")?, need(a, "frames")?, "--out".into(), need(a, "out")?]);
+        }
+        "edit" => {
+            v.extend(["edit".into(), need(a, "spec")?, "--out".into(), need(a, "out")?]);
+        }
+        "edit_scene" => {
+            v.extend(["edit-scene".into(), need(a, "scene")?, "--patch".into(), need(a, "patch")?]);
+            if let Some(o) = str_arg(a, "out")? { v.extend(["--out".into(), o]); }
+        }
         _ => return Err(format!("ferramenta sem subprocesso: {name}")),
     }
     if let Some(k) = a.keys().find(|k| !tool_keys(name).contains(&k.as_str())) {
@@ -144,9 +220,13 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
 
 fn tool_keys(name: &str) -> &'static [&'static str] {
     match name {
-        "render" => &["scene", "frames", "out", "only", "every", "skip_existing", "threads"],
+        "render" => &["scene", "frames", "out", "only", "every", "skip_existing", "threads", "video"],
         "snapshot" => &["scene", "out", "width", "height", "samples", "quality"],
         "export" => &["scene", "frames", "out", "frame"],
+        "bake" => &["scene", "object", "pass", "size", "out"],
+        "bake_sim" => &["scene", "frames", "out"],
+        "edit" => &["spec", "out"],
+        "edit_scene" => &["scene", "patch", "out"],
         _ => &[],
     }
 }
@@ -178,7 +258,7 @@ fn call_tool(name: &str, args: &Map<String, Value>) -> Value {
     match name {
         "spec" => text(include_str!("../docs/FORMATO.md"), false),
         "probe" => run_self(&["probe".into()]),
-        "render" | "snapshot" | "export" => match command_args(name, args) {
+        "render" | "snapshot" | "export" | "bake" | "bake_sim" | "edit" | "edit_scene" => match command_args(name, args) {
             Ok(a) => run_self(&a),
             Err(e) => text(e, true),
         },
@@ -277,7 +357,7 @@ mod tests {
         assert_eq!(r["result"]["protocolVersion"], PROTOCOL);
         let r = handle_line(r#"{"jsonrpc":"2.0","id":"a","method":"tools/list"}"#).unwrap();
         let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["spec", "probe", "render", "snapshot", "export"]);
+        assert_eq!(names, ["spec", "probe", "render", "snapshot", "export", "bake", "bake_sim", "edit", "edit_scene"]);
     }
 
     #[test]
@@ -297,6 +377,14 @@ mod tests {
             ["export", "s.json", "f.jsonl", "--out", "x.glb", "--frame", "12"]
         );
         assert_eq!(command_args("export", &a(r#"{"scene":"s.json","out":"x.stl"}"#)).unwrap(), ["export", "s.json", "--out", "x.stl"]);
+        assert_eq!(
+            command_args("bake", &a(r#"{"scene":"s.json","object":"box","pass":"ao","size":256,"out":"ao.png"}"#)).unwrap(),
+            ["bake", "s.json", "--object", "box", "--out", "ao.png", "--pass", "ao", "--size", "256"]
+        );
+        assert_eq!(
+            command_args("edit_scene", &a(r#"{"scene":"s.json","patch":"p.json","out":"o.json"}"#)).unwrap(),
+            ["edit-scene", "s.json", "--patch", "p.json", "--out", "o.json"]
+        );
         assert!(command_args("export", &a(r#"{"scene":"s.json"}"#)).unwrap_err().contains("out"));
         assert!(command_args("render", &a(r#"{"scene":"s","frames":"f","every":0}"#)).is_err());
         assert!(command_args("render", &a(r#"{"scene":"s","frames":"f","quality":3}"#)).unwrap_err().contains("quality"));

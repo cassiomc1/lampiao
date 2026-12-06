@@ -11,6 +11,22 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 1.2 subdivision** (branch `subdivisao`):
+  - 🟡 1.2 `src/subdiv.rs`: `subdivision` modifier — Catmull-Clark on the polygon core (n-gons, OpenSubdiv rules):
+    semi-sharp creases (sharpness 10·crease², uniform decrement, fractional transition weights), borders and
+    non-manifold edges sharp, `boundary_smooth` all/preserve corners, `simple` (bilinear), face-varying UVs
+    (smooth inside islands, linear on island borders) and limit-surface masks. Blender's `quality` isolation is
+    emulated (found by experiment: after level `quality` leftover semi-sharpness is dropped, and a border vertex with
+    one face stays at its level-`quality` position). New `crease` modifier (lampião extension) marks creases by angle,
+    since nothing else sets them yet.
+    Checked against Blender 5 (`blender -b`): 21 cases pinned (vertex/face counts, bounds, mean radius: cube levels
+    1–4, no limit, simple, creases 0.3/0.5/0.7/0.9/1 at levels 1–4, plane all/preserve corners, cylinder), every
+    vertex of an L-shaped grid, and UVs of a bent-UV grid in both `uv_smooth` modes at levels 1–2 (all 81 values
+    matched in a one-off dump; 12 pinned). Smoke test: sphere and cone stay closed all-quad. Golden scene `subdivisao`
+    (simple, smooth, creased, UV-checker cube, cylinder, plate); also rendered in `path`.
+    Not yet: limit-surface normals (normals are recomputed from the subdivided mesh), vertex creases, the other
+    `uv_smooth` modes, adaptive subdivision (3.10).
+
 - **2026-12-05 — 1.1 modifiers** (branch `modificadores`):
   - ✅ 1.1 `src/modifiers.rs`: `"modifiers"` stack on `mesh` objects, applied in order on the polygon core at load:
     `mirror` (axes X→Y→Z, merge on the plane), `array` (count, relative × bbox, constant, merge), `solidify`
@@ -124,7 +140,7 @@ stack.
 | # | item | approach | size |
 |---|---|---|---|
 | 1.1 ✅ | `mirror`, `array` (count/offset/relative/merge), `solidify` (offset, even thickness, rim), `weld`, `triangulate`, `smooth_by_angle` | Direct half-edge operations. | M |
-| 1.2 | `subdivision` (Catmull-Clark, levels, creases, UV smoothing) | Classic CC on the half-edge mesh; crease weights from 0.2. Limit-surface normals. | L |
+| 1.2 🟡 | `subdivision` (Catmull-Clark, levels, creases, UV smoothing) | Classic CC on the half-edge mesh; crease weights from 0.2. Limit-surface normals. | L |
 | 1.3 | `bevel` (width, segments, profile, by angle or weight, clamp overlap) | Vertex/edge bevel with offset polygons; start with edges-only + uniform profile, then vertex bevel and clamp. Hardest of the "basic" set. | XL |
 | 1.4 | `displace` (texture or node graph height, strength, midlevel, direction) | Evaluate the material-node height on the CPU (port `nodes_lib.wgsl` evaluation to a small Rust interpreter so CPU and GPU agree; test equality). Pairs with subdivision for real displacement (3.10). | M |
 | 1.5 | `decimate` (ratio, planar) | Quadric error metric collapse with attribute-aware costs. | L |

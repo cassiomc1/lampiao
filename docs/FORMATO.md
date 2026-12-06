@@ -299,6 +299,8 @@ like Blender's modifier stack. Parameters and defaults are Blender's; angles in 
 | `weld` | `distance` (0.001 m) — merge by distance; closes the seams and poles of `sphere`/`cyl` |
 | `triangulate` | `min_vertices` (4) |
 | `smooth_by_angle` | `angle` (0.5236 = 30°) — smooth shading, with sharp edges where faces meet at more than `angle` |
+| `subdivision` | `levels` (1; up to 8; result capped at 16M faces), `simple` (false: Catmull-Clark; true: only splits faces), `limit` (true: vertices on the limit surface), `use_creases` (true), `boundary_smooth` (`"all"` or `"preserve_corners"`), `uv_smooth` (`"preserve_boundaries"`: smooth inside UV islands, linear on their borders; `"none"`: linear), `quality` (3, 1–10) |
+| `crease` | `weight` (1), `angle` (0.5236) — lampião extension: sets the edge crease (0..1, Blender's edge crease) on edges where faces meet at more than `angle`, for a later `subdivision` |
 
 ```json
 {"name": "stairs", "kind": "mesh", "mesh": {"prim": "box", "size": [0.5, 1.2, 0.25]}, "mat": "red",
@@ -310,6 +312,23 @@ combine with `array` or use a `raw` mesh. Vertex counts, face counts and bounds 
 unit test `bate_com_o_blender`. Generated texture coordinates follow the source vertex (copies repeat the texture
 space of the original). Modifiers are static (evaluated once at load) and do not change the physics collider.
 Unknown fields in a modifier are an error.
+
+`subdivision` follows the OpenSubdiv rules Blender uses: crease weight `c` becomes sharpness 10·c² (1 = never
+smoothed), sharpness drops by one per level, borders and non-manifold edges stay sharp, and loose vertices are kept.
+With `limit` the result is what Blender evaluates at `quality` (isolation level): crease sharpness left after that
+level is dropped and a border vertex with a single face stops at its `quality`-level position. Vertex counts, face
+counts, bounds and mean radius match Blender 5 for 21 cases (levels 1–4, simple, creases, plane borders, cylinder),
+every vertex of an L-shaped grid and the UVs of a grid in both `uv_smooth` modes (unit tests in `src/subdiv.rs`).
+Extra levels up to `quality` are computed only when they change the result (leftover semi-sharp creases or a
+single-face border corner), and count towards the size limit. Shading follows the faces: a `box` has flat
+faces, so add `smooth_by_angle` after `subdivision` for a smooth result. Sharp/seam flags and bevel weights pass to
+the split edges; vertex groups and generated coordinates are interpolated linearly. Not in yet: vertex creases,
+`uv_smooth` modes other than the two above, adaptive (per-camera) subdivision.
+
+```json
+{"name": "pebble", "kind": "mesh", "mesh": {"prim": "box", "size": [1, 1, 0.6]}, "mat": "stone",
+ "modifiers": [{"type": "crease", "weight": 0.5}, {"type": "subdivision", "levels": 2}, {"type": "smooth_by_angle"}]}
+```
 
 Ray visibility, common to any object:
 `"vis": {"cam": true, "shadow": true, "diffuse": true, "glossy": true}` — `cam: false` hides from camera (object

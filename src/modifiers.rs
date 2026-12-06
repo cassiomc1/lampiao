@@ -31,6 +31,8 @@ fn d_skin_r() -> f32 { 0.05 }
 fn d_bool_op() -> String { "difference".into() }
 fn d_ones3() -> [f32; 3] { [1.0, 1.0, 1.0] }
 fn d_lat_res() -> [u32; 3] { [2, 2, 2] }
+fn d_uv_angle() -> f32 { 66f32.to_radians() }
+fn d_uv_margin() -> f32 { 0.02 }
 
 /// Direção do `displace` (`direction` do Blender).
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Default)]
@@ -237,6 +239,13 @@ pub enum Modifier {
         #[serde(default = "d_skin_r")]
         radius: f32,
     },
+    /// desdobra UVs automaticamente (Smart UV Project por ângulo diedro + costuras + empacotamento em [0,1]²)
+    UvUnwrap {
+        #[serde(default = "d_uv_angle")]
+        angle: f32,
+        #[serde(default = "d_uv_margin")]
+        margin: f32,
+    },
 }
 
 /// Distância da soldagem automática antes da pilha: fecha as costuras e polos das primitivas (que diferem no último
@@ -350,6 +359,10 @@ pub fn apply_with(m: &mut Mesh, mods: &[Modifier], height: Option<HeightFn>) -> 
             }
             Modifier::Skin { radius } => {
                 *m = crate::mesh_ops::skin(m, *radius);
+                Ok(())
+            }
+            Modifier::UvUnwrap { angle, margin } => {
+                crate::uv_bake::uv_unwrap(m, *angle, *margin);
                 Ok(())
             }
         };

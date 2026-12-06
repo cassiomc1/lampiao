@@ -41,6 +41,8 @@ pub enum Fmt {
     Obj,
     Ply,
     Stl,
+    Usda,
+    Fbx,
 }
 
 pub fn load(path: &str, fmt: Fmt, up: Up) -> Result<Imported> {
@@ -50,6 +52,8 @@ pub fn load(path: &str, fmt: Fmt, up: Up) -> Result<Imported> {
         Fmt::Obj => obj(&String::from_utf8_lossy(&b), dir),
         Fmt::Ply => ply(&b),
         Fmt::Stl => stl(&b),
+        Fmt::Usda => usda(&String::from_utf8_lossy(&b)),
+        Fmt::Fbx => fbx(&b),
     }
     .with_context(|| format!("{path}"))?;
     ensure!(!im.mesh.faces.is_empty(), "{path}: nenhuma face");
@@ -624,6 +628,180 @@ fn stl(b: &[u8]) -> Result<Imported> {
     }
     normals(&mut m, false);
     Ok(Imported { mesh: m, mats: Vec::new(), mat_names: Vec::new(), images: Vec::new(), warns: Vec::new() })
+}
+
+// ------------------------------------------------------------------ USD (.usda ASCII, item 1.9)
+
+fn extract_bracket_floats(src: &str, key: &str) -> Option<Vec<f32>> {
+    let pos = src.find(key)?;
+    let rest = &src[pos + key.len()..];
+    let eq = rest.find('=')?;
+    let after = &rest[eq + 1..];
+    let open = after.find('[')?;
+    let close = after[open + 1..].find(']')?;
+    let inner = &after[open + 1..open + 1 + close];
+    let mut out = Vec::new();
+    for tok in inner.split(|c: char| c == ',' || c == '(' || c == ')' || c.is_ascii_whitespace()) {
+        if let Ok(v) = tok.parse::<f32>() {
+            out.push(v);
+        }
+    }
+    Some(out)
+}
+
+fn extract_bracket_ints(src: &str, key: &str) -> Option<Vec<i32>> {
+    let pos = src.find(key)?;
+    let rest = &src[pos + key.len()..];
+    let eq = rest.find('=')?;
+    let after = &rest[eq + 1..];
+    let open = after.find('[')?;
+    let close = after[open + 1..].find(']')?;
+    let inner = &after[open + 1..open + 1 + close];
+    let mut out = Vec::new();
+    for tok in inner.split(|c: char| c == ',' || c.is_ascii_whitespace()) {
+        if let Ok(v) = tok.parse::<i32>() {
+            out.push(v);
+        }
+    }
+    Some(out)
+}
+
+fn usda(text: &str) -> Result<Imported> {
+    ensure!(text.trim_start().starts_with("#usda"), "arquivo não começa com #usda");
+    let pts_f = extract_bracket_floats(text, "points").ok_or_else(|| anyhow!("USDA: sem array points"))?;
+    let counts = extract_bracket_ints(text, "faceVertexCounts").ok_or_else(|| anyhow!("USDA: sem faceVertexCounts"))?;
+    let indices = extract_bracket_ints(text, "faceVertexIndices").ok_or_else(|| anyhow!("USDA: sem faceVertexIndices"))?;
+    let uvs_f = extract_bracket_floats(text, "primvars:st").or_else(|| extract_bracket_floats(text, "st"));
+    let nrms_f = extract_bracket_floats(text, "normals");
+
+    let mut m = Mesh::default();
+    for c in pts_f.chunks_exact(3) {
+        m.pos.push(Vec3::new(c[0], c[1], c[2]));
+    }
+    let uvs: Vec<Vec2> = uvs_f
+        .map(|v| v.chunks_exact(2).map(|c| Vec2::new(c[0], 1.0 - c[1])).collect())
+        .unwrap_or_default();
+    let nrms: Vec<Vec3> = nrms_f
+        .map(|v| v.chunks_exact(3).map(|c| Vec3::new(c[0], c[1], c[2])).collect())
+        .unwrap_or_default();
+
+    let mut cursor = 0usize;
+    let has_n = !nrms.is_empty();
+    for &cnt in &counts {
+        let n = cnt.max(0) as usize;
+        if cursor + n > indices.len() || n < 3 {
+            cursor += n;
+            continue;
+        }
+        let mut vs = Vec::with_capacity(n);
+        let mut us = Vec::with_capacity(n);
+        let mut ns = Vec::with_capacity(n);
+        for k in 0..n {
+            let ci = cursor + k;
+            let vi = indices[ci].max(0) as usize;
+            ensure!(vi < m.pos.len(), "USDA: índice de vértice {vi} fora do intervalo");
+            vs.push(vi as u32);
+            let uv = if uvs.len() == indices.len() { uvs[ci] } else if vi < uvs.len() { uvs[vi] } else { Vec2::ZERO };
+            let nrm = if nrms.len() == indices.len() { nrms[ci] } else if vi < nrms.len() { nrms[vi] } else { Vec3::ZERO };
+            us.push(uv);
+            ns.push(nrm);
+        }
+        m.add_face(&vs, &us, &ns, 0, has_n);
+        cursor += n;
+    }
+    normals(&mut m, has_n);
+    Ok(Imported { mesh: m, mats: Vec::new(), mat_names: Vec::new(), images: Vec::new(), warns: Vec::new() })
+}
+
+// ------------------------------------------------------------------ FBX (ASCII, item 1.10)
+
+fn extract_fbx_block_nums(src: &str, key: &str) -> Option<Vec<f64>> {
+    let pos = src.find(key)?;
+    let rest = &src[pos + key.len()..];
+    let a_pos = rest.find("a:")?;
+    let after = &rest[a_pos + 2..];
+    let end = after.find('}').unwrap_or(after.len());
+    let body = &after[..end];
+    let mut out = Vec::new();
+    for tok in body.split(|c: char| c == ',' || c.is_ascii_whitespace()) {
+        if let Ok(v) = tok.parse::<f64>() {
+            out.push(v);
+        }
+    }
+    Some(out)
+}
+
+fn fbx(b: &[u8]) -> Result<Imported> {
+    if b.starts_with(b"Kaydara FBX Binary") {
+        bail!("FBX binário detectado: converta para FBX ASCII ou glTF/OBJ (suporte ASCII nativo ativo)");
+    }
+    let text = std::str::from_utf8(b).map_err(|_| anyhow!("FBX: codificação inválida"))?;
+    let verts = extract_fbx_block_nums(text, "Vertices:").ok_or_else(|| anyhow!("FBX: bloco Vertices não encontrado"))?;
+    let polys = extract_fbx_block_nums(text, "PolygonVertexIndex:").ok_or_else(|| anyhow!("FBX: bloco PolygonVertexIndex não encontrado"))?;
+    let uvs_raw = extract_fbx_block_nums(text, "UV:");
+    let uvs: Vec<Vec2> = uvs_raw
+        .map(|v| v.chunks_exact(2).map(|c| Vec2::new(c[0] as f32, 1.0 - c[1] as f32)).collect())
+        .unwrap_or_default();
+
+    let mut m = Mesh::default();
+    for c in verts.chunks_exact(3) {
+        m.pos.push(Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32));
+    }
+    let mut cur_vs: Vec<u32> = Vec::new();
+    let mut cur_us: Vec<Vec2> = Vec::new();
+    let mut corner_i = 0usize;
+    for raw in polys {
+        let idx_i = raw.round() as i32;
+        let end_face = idx_i < 0;
+        let vi = if end_face { (!idx_i) as usize } else { idx_i as usize };
+        ensure!(vi < m.pos.len(), "FBX: índice de vértice {vi} fora do intervalo");
+        cur_vs.push(vi as u32);
+        let uv = uvs.get(corner_i).or_else(|| uvs.get(vi)).copied().unwrap_or(Vec2::ZERO);
+        cur_us.push(uv);
+        corner_i += 1;
+        if end_face {
+            if cur_vs.len() >= 3 {
+                let ns = vec![Vec3::ZERO; cur_vs.len()];
+                m.add_face(&cur_vs, &cur_us, &ns, 0, false);
+            }
+            cur_vs.clear();
+            cur_us.clear();
+        }
+    }
+    normals(&mut m, false);
+    Ok(Imported { mesh: m, mats: Vec::new(), mat_names: Vec::new(), images: Vec::new(), warns: Vec::new() })
+}
+
+#[cfg(test)]
+mod usda_fbx_tests {
+    use super::*;
+
+    #[test]
+    fn importa_usda_e_fbx_ascii() {
+        let u = r#"#usda 1.0
+def Mesh "Quad" {
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+    texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)]
+}"#;
+        let im_u = usda(u).unwrap();
+        assert_eq!(im_u.mesh.pos.len(), 4);
+        assert_eq!(im_u.mesh.faces.len(), 1);
+        assert_eq!(im_u.mesh.faces[0].len, 4);
+
+        let f = r#"; FBX 7.4.0 project file
+Objects: {
+    Geometry: 1, "Geometry::Quad", "Mesh" {
+        Vertices: *12 { a: 0,0,0, 1,0,0, 1,1,0, 0,1,0 }
+        PolygonVertexIndex: *4 { a: 0,1,2,-4 }
+    }
+}"#;
+        let im_f = fbx(f.as_bytes()).unwrap();
+        assert_eq!(im_f.mesh.pos.len(), 4);
+        assert_eq!(im_f.mesh.faces.len(), 1);
+        assert_eq!(im_f.mesh.faces[0].len, 4);
+    }
 }
 
 #[cfg(test)]

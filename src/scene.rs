@@ -263,6 +263,18 @@ pub enum Kind {
         color: [f32; 3],
         #[serde(default = "d_size")]
         size: f32,
+        /// segundo lado da luz AREA ("rect"/"ellipse"); padrão = size
+        #[serde(default)]
+        size_y: Option<f32>,
+        /// forma da luz AREA: "square" (padrão), "rect", "disk", "ellipse"
+        #[serde(default)]
+        shape: Option<String>,
+        /// abertura do feixe da luz AREA em radianos (padrão π = 180°)
+        #[serde(default)]
+        spread: Option<f32>,
+        /// luz AREA visível diretamente para câmera e reflexões no `path` (padrão false)
+        #[serde(default)]
+        visible: bool,
         #[serde(default = "d_spot")]
         spot: f32,
         #[serde(default = "d_blend")]

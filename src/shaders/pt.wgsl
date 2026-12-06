@@ -34,7 +34,7 @@ struct Att {
     g0: vec4f, g1: vec4f, g2: vec4f,   // coordenada "generated" de cada vértice (nós de material)
 };
 struct Lay { l: vec4i, s: vec4i };   // l: camada da cor, extra (emissão ou metal/rug.), relevo; s: sRGB de cada uma
-struct Light { pos: vec4f, dir: vec4f, col: vec4f, spot: vec4f };
+struct Light { pos: vec4f, dir: vec4f, col: vec4f, spot: vec4f, u_axis: vec4f, v_axis: vec4f };
 struct Mat {
     base: vec4f, emit: vec4f, p0: vec4f, p1: vec4f, tint: vec4f, plaster: vec4f, f: vec4f, flame: vec4f, g: vec4f, x: vec4f,
 };
@@ -46,6 +46,7 @@ struct Mat {
 @group(0) @binding(21) var<storage, read> tdel: array<vec4f>;
 @group(0) @binding(22) var<storage, read> ngp: array<vec4f>;    // entradas animadas dos grafos de nós
 @group(0) @binding(23) var<storage, read> env_cdf: array<f32>;  // CDF 2D do HDRI/céu para amostragem de importância
+@group(0) @binding(24) var<storage, read> em_tris: array<vec4f>; // triângulos emissivos: [0]=(n, tot_flux), [1..]=(tri, area, cdf, flux)
 @group(0) @binding(4) var<storage, read> mats: array<Mat>;
 @group(0) @binding(5) var<storage, read> lights: array<Light>;
 @group(0) @binding(6) var<storage, read_write> accum: array<vec4f>;
@@ -864,6 +865,90 @@ fn shadow_tr(p: vec3f, d: vec3f, dist: f32) -> vec3f {
     return tr;
 }
 
+// interseção de raio com luzes AREA marcadas `visible: true` (spot.y >= 2.0)
+// devolve vec4f(radiância.rgb, hit_t) com hit_t = BIG se não acertou nenhuma
+fn intersect_area_lights(ro: vec3f, rd: vec3f, tmax: f32) -> vec4f {
+    let nl = u32(u.res.w);
+    var best_t = tmax;
+    var rad = vec3f(0.0);
+    for (var k = 0u; k < nl; k++) {
+        let l = lights[k];
+        if (u32(l.pos.w) != 3u || l.u_axis.w <= 0.0 || l.spot.y < 1.5) { continue; }
+        let denom = dot(rd, l.dir.xyz);
+        if (denom >= -1e-5) { continue; }   // lado de trás ou paralelo
+        let t = dot(l.pos.xyz - ro, l.dir.xyz) / denom;
+        if (t <= 1e-4 || t >= best_t) { continue; }
+        let hit = ro + rd * t - l.pos.xyz;
+        let sx = l.u_axis.w; let sy = l.v_axis.w;
+        let pu = dot(hit, l.u_axis.xyz) / (sx * 0.5);
+        let pv = dot(hit, l.v_axis.xyz) / (sy * 0.5);
+        let is_disk = (u32(l.spot.y) & 1u) != 0u;
+        let inside = select(abs(pu) <= 1.0 && abs(pv) <= 1.0, pu * pu + pv * pv <= 1.0, is_disk);
+        if (!inside) { continue; }
+        let area = select(sx * sy, 0.25 * PI * sx * sy, is_disk);
+        var sp_w = 1.0;
+        if (l.spot.x > 1e-4) {
+            let ca = -denom;
+            if (ca < l.spot.x) { continue; }
+            sp_w = smoothstep(0.0, 1.0, (ca - l.spot.x) / max(1.0 - l.spot.x, 1e-4)) / max(1.0 - l.spot.x, 0.1);
+        }
+        best_t = t;
+        rad = l.col.rgb / max(area, 1e-5) * sp_w;
+    }
+    return vec4f(rad, select(best_t, BIG, best_t >= tmax));
+}
+
+// NEE + MIS para malhas emissivas (amostragem por fluxo via CDF 1D)
+fn em_cdf_find(n: u32, x: f32) -> u32 {
+    var lo = 0u; var hi = n - 1u;
+    while (lo < hi) {
+        let mid = (lo + hi) >> 1u;
+        if (em_tris[1u + mid].z < x) { lo = mid + 1u; } else { hi = mid; }
+    }
+    return lo;
+}
+fn direct_emissive(s: Surf, v: vec3f) -> vec3f {
+    let ne = u32(u.mb2.w);
+    if (ne == 0u) { return vec3f(0.0); }
+    let tot_flux = em_tris[0].y;
+    if (tot_flux <= 1e-12) { return vec3f(0.0); }
+    let idx = em_cdf_find(ne, rnd());
+    let et = em_tris[1u + idx];
+    let tk = u32(et.x);
+    let area = et.y;
+    let p_tri = et.w / tot_flux;
+    let q0 = tpos[tk * 3u].xyz;
+    let q1 = tpos[tk * 3u + 1u];
+    let tp = tri_at(tk, q0, q1);
+    let u1 = sqrt(rnd());
+    let b1 = 1.0 - u1;
+    let b2 = rnd() * u1;
+    let lp = tp[0] * (1.0 - b1 - b2) + tp[1] * b1 + tp[2] * b2;
+    let po = s.p + s.ng * 1e-3 * max(1.0, length(s.p) * 1e-3);
+    let dv = lp - po;
+    let dist = length(dv);
+    if (dist < 1e-3) { return vec3f(0.0); }
+    let ld = dv / dist;
+    let ln = normalize(cross(tp[1] - tp[0], tp[2] - tp[0]));
+    let cos_l = abs(dot(ln, -ld));
+    if (cos_l < 1e-5) { return vec3f(0.0); }
+    let pdf_em = p_tri * (dist * dist) / max(area * cos_l, 1e-8);
+    if (pdf_em <= 1e-8) { return vec3f(0.0); }
+    let f = bsdf_eval(s, v, ld);
+    if (dot(f, f) <= 0.0) { return vec3f(0.0); }
+    let pb = bsdf_pdf(s, v, ld);
+    let mis = pdf_em / max(pdf_em + pb, 1e-8);
+    var sp = po;
+    if (dot(ld, s.ng) < 0.0) { sp = s.p - s.ng * 1e-3 * max(1.0, length(s.p) * 1e-3); }
+    let tr = shadow_tr(sp, ld, max(dist - 2e-3, 1e-4));
+    if (dot(tr, tr) <= 0.0) { return vec3f(0.0); }
+    let ea = tatt[tk];
+    let em_m = mats[u32(ea.v.w)];
+    let ek = select(em_m.emit.w, ea.o1.w, ea.o1.w >= 0.0);
+    let emit = em_m.emit.rgb * ek;
+    return f * emit * tr * (mis / pdf_em);
+}
+
 fn direct_vol(p: vec3f, rd: vec3f, g: f32) -> vec3f {
     let nl = u32(u.res.w);
     if (nl == 0u) { return vec3f(0.0); }
@@ -888,9 +973,22 @@ fn direct_vol(p: vec3f, rd: vec3f, g: f32) -> vec3f {
             var lp = l.pos.xyz;
             var rr = l.dir.w * l.dir.w;
             if (t == 3u) {
-                let fr = frame_of(l.dir.xyz);
-                lp += fr * vec3f((rnd() - 0.5) * l.dir.w, (rnd() - 0.5) * l.dir.w, 0.0);
-                rr = rr / PI;
+                if (l.u_axis.w > 0.0) {
+                    let sx = l.u_axis.w; let sy = l.v_axis.w;
+                    let is_disk = (u32(l.spot.y) & 1u) != 0u;
+                    if (is_disk) {
+                        let r = sqrt(rnd()) * 0.5; let ph = 2.0 * PI * rnd();
+                        lp += l.u_axis.xyz * (r * cos(ph) * sx) + l.v_axis.xyz * (r * sin(ph) * sy);
+                        rr = 0.25 * sx * sy;
+                    } else {
+                        lp += l.u_axis.xyz * ((rnd() - 0.5) * sx) + l.v_axis.xyz * ((rnd() - 0.5) * sy);
+                        rr = sx * sy / PI;
+                    }
+                } else {
+                    let fr = frame_of(l.dir.xyz);
+                    lp += fr * vec3f((rnd() - 0.5) * l.dir.w, (rnd() - 0.5) * l.dir.w, 0.0);
+                    rr = rr / PI;
+                }
             } else if (l.dir.w > 0.0) {
                 let z = 1.0 - 2.0 * rnd(); let ph = 2.0 * PI * rnd(); let r = sqrt(max(1.0 - z * z, 0.0));
                 lp += vec3f(r * cos(ph), r * sin(ph), z) * l.dir.w;
@@ -905,7 +1003,11 @@ fn direct_vol(p: vec3f, rd: vec3f, g: f32) -> vec3f {
                 let ca = dot(-normalize(dc), l.dir.xyz);
                 kk *= smoothstep(0.0, 1.0, (ca - l.spot.x) / max(l.spot.y, 1e-4));
             } else if (t == 3u) {
-                kk *= max(dot(-ld, l.dir.xyz), 0.0);
+                let ca = max(dot(-ld, l.dir.xyz), 0.0);
+                kk *= ca;
+                if (l.u_axis.w > 0.0 && l.spot.x > 1e-4) {
+                    kk *= smoothstep(0.0, 1.0, (ca - l.spot.x) / max(1.0 - l.spot.x, 1e-4)) / max(1.0 - l.spot.x, 0.1);
+                }
             }
             e = l.col.rgb * kk;
         }
@@ -942,10 +1044,23 @@ fn direct(s: Surf, v: vec3f) -> vec3f {
         } else {
             var lp = l.pos.xyz;
             var rr = l.dir.w * l.dir.w;
-            if (t == 3u) {   // área quadrada de lado `size`, voltada para `dir`
-                let fr = frame_of(l.dir.xyz);
-                lp += fr * vec3f((rnd() - 0.5) * l.dir.w, (rnd() - 0.5) * l.dir.w, 0.0);
-                rr = rr / PI;
+            if (t == 3u) {   // área quadrada/retangular/disco/elipse, voltada para `dir`
+                if (l.u_axis.w > 0.0) {
+                    let sx = l.u_axis.w; let sy = l.v_axis.w;
+                    let is_disk = (u32(l.spot.y) & 1u) != 0u;
+                    if (is_disk) {
+                        let r = sqrt(rnd()) * 0.5; let ph = 2.0 * PI * rnd();
+                        lp += l.u_axis.xyz * (r * cos(ph) * sx) + l.v_axis.xyz * (r * sin(ph) * sy);
+                        rr = 0.25 * sx * sy;
+                    } else {
+                        lp += l.u_axis.xyz * ((rnd() - 0.5) * sx) + l.v_axis.xyz * ((rnd() - 0.5) * sy);
+                        rr = sx * sy / PI;
+                    }
+                } else {
+                    let fr = frame_of(l.dir.xyz);
+                    lp += fr * vec3f((rnd() - 0.5) * l.dir.w, (rnd() - 0.5) * l.dir.w, 0.0);
+                    rr = rr / PI;
+                }
             } else if (l.dir.w > 0.0) {   // esfera de raio `size`
                 let z = 1.0 - 2.0 * rnd(); let ph = 2.0 * PI * rnd(); let r = sqrt(max(1.0 - z * z, 0.0));
                 lp += vec3f(r * cos(ph), r * sin(ph), z) * l.dir.w;
@@ -960,7 +1075,11 @@ fn direct(s: Surf, v: vec3f) -> vec3f {
                 let ca = dot(-normalize(dc), l.dir.xyz);
                 kk *= smoothstep(0.0, 1.0, (ca - l.spot.x) / max(l.spot.y, 1e-4));
             } else if (t == 3u) {
-                kk *= max(dot(-ld, l.dir.xyz), 0.0);
+                let ca = max(dot(-ld, l.dir.xyz), 0.0);
+                kk *= ca;
+                if (l.u_axis.w > 0.0 && l.spot.x > 1e-4) {
+                    kk *= smoothstep(0.0, 1.0, (ca - l.spot.x) / max(1.0 - l.spot.x, 1e-4)) / max(1.0 - l.spot.x, 0.1);
+                }
             }
             e = l.col.rgb * kk;
         }
@@ -1117,6 +1236,16 @@ fn path(px: vec2f) -> vec4f {
             }
         }
         if (hh.tri == 0xffffffffu) {
+            let al = intersect_area_lights(ro, rd, BIG);
+            if (al.w < BIG) {
+                if (bounce == 0u) {
+                    a_alb = vec3f(1.0); a_nrm = -rd; a_dep = al.w; a_dif = 0.0;
+                    col += al.rgb;
+                } else if (spec_prev) {
+                    col += clampc(thr * al.rgb, u.prm.w);
+                }
+                break;
+            }
             if (bounce == 0u) {
                 a_alb = vec3f(1.0); a_nrm = -rd; a_dep = 0.0; a_dif = 0.0;
                 if (u.prm.y > 0.5) { alpha = 0.0; }
@@ -1128,6 +1257,16 @@ fn path(px: vec2f) -> vec4f {
                     mis = prev_pdf / max(prev_pdf + pe, 1e-8);
                 }
                 col += clampc(thr * sky(rd) * mis, u.prm.w);
+            }
+            break;
+        }
+        let al_hit = intersect_area_lights(ro, rd, hh.t);
+        if (al_hit.w < hh.t) {
+            if (bounce == 0u) {
+                a_alb = vec3f(1.0); a_nrm = -rd; a_dep = al_hit.w; a_dif = 0.0;
+                col += al_hit.rgb;
+            } else if (spec_prev) {
+                col += clampc(thr * al_hit.rgb, u.prm.w);
             }
             break;
         }
@@ -1145,14 +1284,38 @@ fn path(px: vec2f) -> vec4f {
             a_nrm = s.n; a_dep = hh.t;
             a_dif = (1.0 - s.metal) * (1.0 - s.transm) * smoothstep(0.25, 0.6, s.rough);
         }
-        if (bounce == 0u) { col += s.emission; } else { col += clampc(thr * s.emission, u.prm.w); }
+        if (bounce == 0u) {
+            col += s.emission;
+        } else if (dot(s.emission, s.emission) > 0.0) {
+            var em_mis = 1.0;
+            if (u.mb2.w > 0.5 && prev_pdf > 0.0) {
+                let em_m = mats[s.mat];
+                if (em_m.f.z < 0.5 && em_m.flame.y <= 0.0 && em_m.x.x < 0.5) {
+                    let tk = hh.tri;
+                    let tp = tri_at(tk, tpos[tk * 3u].xyz, tpos[tk * 3u + 1u]);
+                    let area = 0.5 * length(cross(tp[1] - tp[0], tp[2] - tp[0]));
+                    let tot_flux = em_tris[0].y;
+                    let cos_l = max(abs(dot(s.ng, -rd)), 1e-5);
+                    if (tot_flux > 1e-12 && area > 1e-10) {
+                        let p_tri = (area * lum(s.emission)) / tot_flux;
+                        let pdf_em = p_tri * (hh.t * hh.t) / max(area * cos_l, 1e-8);
+                        em_mis = prev_pdf / max(prev_pdf + pdf_em, 1e-8);
+                    }
+                }
+            }
+            col += clampc(thr * s.emission * em_mis, u.prm.w);
+        }
         if (s.unlit) { break; }
         let dl = thr * direct(s, v);
         if (bounce == 0u) { col += dl; } else { col += clampc(dl, u.prm.w); }
-        let use_env_is = u.env.w > 0.5 && mats[s.mat].g.y <= 0.5 && s.transm * (1.0 - s.metal) <= 0.5;
-        if (use_env_is) {
+        let use_mis = mats[s.mat].g.y <= 0.5 && s.transm * (1.0 - s.metal) <= 0.5;
+        if (use_mis && u.env.w > 0.5) {
             let de = thr * direct_env(s, v);
             if (bounce == 0u) { col += de; } else { col += clampc(de, u.prm.w); }
+        }
+        if (use_mis && u.mb2.w > 0.5) {
+            let dm = thr * direct_emissive(s, v);
+            if (bounce == 0u) { col += dm; } else { col += clampc(dm, u.prm.w); }
         }
         if (bounce >= maxb) { break; }
         let sm = bsdf_sample(s, v);
@@ -1170,7 +1333,7 @@ fn path(px: vec2f) -> vec4f {
         ro = s.p + select(-off, off, dot(sm.d, s.ng) > 0.0);
         rd = sm.d;
         spec_prev = sm.spec;
-        prev_pdf = select(0.0, sm.pdf, use_env_is);
+        prev_pdf = select(0.0, sm.pdf, use_mis);
         r_flags = select(4u, 8u | select(0u, 16u, s.rough < 0.05), sm.spec);
         bounce++;
         r_depth = f32(bounce);

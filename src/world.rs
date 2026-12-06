@@ -1149,7 +1149,7 @@ impl World {
         let mut ls: Vec<L> = Vec::new();
         let mut bounce = Vec3::ZERO;
         for (i, o) in sc.objects.iter().enumerate() {
-            if let Kind::Light { ltype, color, size, spot, blend, shadow, .. } = &o.kind {
+            if let Kind::Light { ltype, color, size, size_y, shape, spread, visible, spot, blend, shadow, .. } = &o.kind {
                 let s = &self.st[i];
                 if s.hide || s.energy <= 0.0 {
                     continue;
@@ -1173,12 +1173,27 @@ impl World {
                     let frac = if kind == 1 { (1.0 - cos_half) * 0.5 } else if kind == 3 { 0.125 } else { 1.0 };
                     bounce += inten * frac / (d2 + 4.0);
                 }
+                let (spot0, spot1, u_axis, v_axis) = if kind == 3 && (shape.is_some() || size_y.is_some() || spread.is_some() || *visible) {
+                    let sh = shape.as_deref().unwrap_or("square");
+                    let is_disk = matches!(sh, "disk" | "ellipse");
+                    let sy = size_y.unwrap_or(*size).max(1e-4);
+                    let sx = size.max(1e-4);
+                    let sp_cos = spread.map(|a| (a.clamp(0.02, std::f32::consts::PI) * 0.5).cos()).unwrap_or(0.0);
+                    let flags = (if is_disk { 1.0 } else { 0.0 }) + (if *visible { 2.0 } else { 0.0 });
+                    let ux = wm.transform_vector3(Vec3::X).normalize_or_zero();
+                    let vy = wm.transform_vector3(Vec3::Y).normalize_or_zero();
+                    (sp_cos, flags, [ux.x, ux.y, ux.z, sx], [vy.x, vy.y, vy.z, sy])
+                } else {
+                    (cos_half, (1.0 - cos_half) * blend, [0.0; 4], [0.0; 4])
+                };
                 ls.push(L {
                     u: LightU {
                         pos: [pos.x, pos.y, pos.z, kind as f32],
                         dir: [dir.x, dir.y, dir.z, *size],
                         col: [inten.x, inten.y, inten.z, -1.0],
-                        spot: [cos_half, (1.0 - cos_half) * blend, 1.0, self.gpu.shadow_res as f32],
+                        spot: [spot0, spot1, 1.0, self.gpu.shadow_res as f32],
+                        u_axis,
+                        v_axis,
                     },
                     kind,
                     imp,
@@ -1243,7 +1258,7 @@ impl World {
                 let sky = Vec3::new(el.cos() * az.cos(), el.cos() * az.sin(), el.sin());
                 let d = -sky;
                 let upv = if d.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
-                lights.push(LightU { pos: [0.0, 0.0, 0.0, 4.0], dir: [d.x, d.y, d.z, 0.5], col: [0.0, 0.0, 0.0, smats.len() as f32], spot: [0.0, 0.0, 0.0, self.gpu.shadow_res as f32] });
+                lights.push(LightU { pos: [0.0, 0.0, 0.0, 4.0], dir: [d.x, d.y, d.z, 0.5], col: [0.0, 0.0, 0.0, smats.len() as f32], spot: [0.0, 0.0, 0.0, self.gpu.shadow_res as f32], u_axis: [0.0; 4], v_axis: [0.0; 4] });
                 smats.push(Mat4::orthographic_rh(-r, r, -r, r, 0.1, 300.0) * Mat4::look_to_rh(focus - d * 150.0, d, upv));
             }
         }
@@ -1353,7 +1368,7 @@ impl World {
         let (nf, fu) = self.collect_fogs();
         let pt = self.pt.as_mut().unwrap();
         let (cv, ci, to) = (&self.cpu_v, &self.cpu_i, &self.tri_obj);
-        let (ntri, ms) = pt.set_geometry(&self.gpu, sig, || crate::pt::gather(cv, ci, to, inst, &pieces));
+        let (ntri, ms) = pt.set_geometry(&self.gpu, sig, &self.mats, || crate::pt::gather(cv, ci, to, inst, &pieces));
         if ms > 0.0 {
             eprintln!("{{\"ev\":\"bvh\",\"f\":{},\"triangles\":{ntri},\"ms\":{}}}", f.f, ms.round());
         }

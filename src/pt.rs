@@ -410,6 +410,9 @@ pub struct Pt {
     ngp: wgpu::Buffer,
     /// CDF 2D do HDRI/céu para amostragem de importância
     env_cdf: wgpu::Buffer,
+    /// triângulos emissivos para NEE + MIS (`[n, total_flux, 0, 0]` + `[tri, area, cdf, flux]`)
+    em_tris: Option<wgpu::Buffer>,
+    n_em: u32,
     tatt: Option<wgpu::Buffer>,
     n_nodes: u32,
     n_tris: u32,
@@ -473,7 +476,7 @@ impl Pt {
     pub fn new(gpu: &Gpu, imgs: &[[Option<std::rc::Rc<Img>>; 3]], graphs: &str, n_ngp: usize, env_cdf_data: &[f32]) -> anyhow::Result<Pt> {
         let dev = &gpu.dev;
         let have = dev.limits().max_storage_buffers_per_shader_stage;
-        anyhow::ensure!(have >= 12, "path tracer/passes precisam de 12 buffers de armazenamento por estágio; esta GPU dá {have}");
+        anyhow::ensure!(have >= 13, "path tracer/passes precisam de 13 buffers de armazenamento por estágio; esta GPU dá {have}");
         let sm = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pt"), source: wgpu::ShaderSource::Wgsl(pt_src(graphs).into()) });
         let cs = wgpu::ShaderStages::COMPUTE;
         let st = |b: u32, ro: bool| wgpu::BindGroupLayoutEntry {
@@ -510,6 +513,7 @@ impl Pt {
                 st(21, true),
                 st(22, true),
                 st(23, true),
+                st(24, true),
             ],
         });
         let dn_bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("pt_dn"), entries: &[st(0, true), st(1, false)] });
@@ -640,11 +644,11 @@ impl Pt {
             mipmap_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Ok(Pt { pipe_trace, pipe_resolve, pipe_dn, pipe_aov, dummy_out, dn_bgl, bufs: None, bgl, u_buf, pass_buf, pass_bind, pass_cap, nodes: None, tpos: None, tdel: None, ngp, env_cdf, tatt: None, n_nodes: 0, n_tris: 0, geo_sig: 0, lights, mats: None, tex_views, layers, accum: None, sampler, pass_bgl })
+        Ok(Pt { pipe_trace, pipe_resolve, pipe_dn, pipe_aov, dummy_out, dn_bgl, bufs: None, bgl, u_buf, pass_buf, pass_bind, pass_cap, nodes: None, tpos: None, tdel: None, ngp, env_cdf, em_tris: None, n_em: 0, tatt: None, n_nodes: 0, n_tris: 0, geo_sig: 0, lights, mats: None, tex_views, layers, accum: None, sampler, pass_bgl })
     }
 
     /// Envia a geometria (se mudou desde o último quadro, pela assinatura `sig`).
-    pub fn set_geometry(&mut self, gpu: &Gpu, sig: u64, tris: impl FnOnce() -> Vec<Tri>) -> (u32, f32) {
+    pub fn set_geometry(&mut self, gpu: &Gpu, sig: u64, mats: &[MatU], tris: impl FnOnce() -> Vec<Tri>) -> (u32, f32) {
         if sig == self.geo_sig && self.nodes.is_some() {
             return (self.n_tris, 0.0);
         }
@@ -655,7 +659,8 @@ impl Pt {
         let mut att: Vec<Att> = Vec::with_capacity(order.len());
         let moving = tris.iter().any(|t| t.d.is_some());
         let mut del: Vec<[f32; 4]> = Vec::with_capacity(if moving { order.len() * 3 } else { 0 });
-        for &i in &order {
+        let mut em_raw: Vec<(u32, f32, f32)> = Vec::new();
+        for (tri_k, &i) in order.iter().enumerate() {
             let t = &tris[i as usize];
             // w do 1º vértice = bandeiras (câmera/sombra): a travessia não precisa ler os atributos; w do 2º = 1
             // se o triângulo se move durante o obturador
@@ -667,7 +672,33 @@ impl Pt {
                     del.push([q.x, q.y, q.z, 0.0]);
                 }
             }
+            let mi = t.att.v[3] as usize;
+            if mi < mats.len() {
+                let m = &mats[mi];
+                let ek = if t.att.o1[3] >= 0.0 { t.att.o1[3] } else { m.emit[3] };
+                // só malhas de emissão fixa (sem textura de emissão, chama pintada ou grafo de emissão)
+                if ek > 0.0 && m.f[2] < 0.5 && m.flame[1] <= 0.0 && m.x[0] < 0.5 {
+                    let e = Vec3::new(m.emit[0], m.emit[1], m.emit[2]) * ek;
+                    let lum = e.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+                    if lum > 1e-6 {
+                        let area = 0.5 * (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).length();
+                        let flux = area * lum;
+                        if flux > 1e-8 {
+                            em_raw.push((tri_k as u32, area, flux));
+                        }
+                    }
+                }
+            }
             att.push(t.att);
+        }
+        let tot_flux: f64 = em_raw.iter().map(|e| e.2 as f64).sum();
+        let mut em_buf: Vec<[f32; 4]> = Vec::with_capacity(em_raw.len() + 1);
+        em_buf.push([em_raw.len() as f32, tot_flux as f32, 0.0, 0.0]);
+        let mut acc_f = 0.0f64;
+        for (idx, (tk, area, flux)) in em_raw.iter().enumerate() {
+            acc_f += *flux as f64 / tot_flux.max(1e-15);
+            let cdf = if idx + 1 == em_raw.len() { 1.0 } else { (acc_f as f32).min(1.0) };
+            em_buf.push([*tk as f32, *area, cdf, *flux]);
         }
         let dummy4 = [[0f32; 4]; 3];
         let (dn, da) = ([Node::default()], [Att::default()]);
@@ -676,6 +707,8 @@ impl Pt {
         self.tpos = Some(mk("pt_pos", if pos.is_empty() { bytemuck::cast_slice(&dummy4) } else { bytemuck::cast_slice(&pos) }));
         self.tdel = Some(mk("pt_del", if del.is_empty() { bytemuck::cast_slice(&dummy4) } else { bytemuck::cast_slice(&del) }));
         self.tatt = Some(mk("pt_att", if att.is_empty() { bytemuck::cast_slice(&da) } else { bytemuck::cast_slice(&att) }));
+        self.em_tris = Some(mk("pt_em", bytemuck::cast_slice(&em_buf)));
+        self.n_em = em_raw.len() as u32;
         self.n_nodes = nodes.len() as u32;
         self.n_tris = order.len() as u32;
         self.geo_sig = sig;
@@ -738,7 +771,7 @@ impl Pt {
             prm2: [self.n_nodes as f32, self.n_tris as f32, f.time, f.ink_px],
             mb0: [0.0; 4],
             mb1: [0.0; 4],
-            mb2: [f.eye.x, f.eye.y, f.eye.z, 0.0],
+            mb2: [f.eye.x, f.eye.y, f.eye.z, self.n_em as f32],
             mb3: [f.tgt.x, f.tgt.y, f.tgt.z, 0.0],
             ink: f.ink,
             fogs: f.fogs,
@@ -785,6 +818,7 @@ impl Pt {
                 wgpu::BindGroupEntry { binding: 21, resource: self.tdel.as_ref().unwrap().as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 22, resource: self.ngp.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 23, resource: self.env_cdf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 24, resource: self.em_tris.as_ref().unwrap().as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: self.tatt.as_ref().unwrap().as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 4, resource: self.mats.as_ref().unwrap().as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 5, resource: self.lights.as_entire_binding() },

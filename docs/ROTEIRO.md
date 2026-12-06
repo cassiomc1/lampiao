@@ -17,7 +17,7 @@ one enters by option.
 | textures with mipmaps in `path` (no 1024² cap) | **done** (full mip chains + ray cones, size classes up to device limit) |
 | fog/volumes in `path` (scattering, absorption, emission), volumetric smoke and fire | **partial** (homogeneous and fbm fog boxes with scattering, absorption, HG anisotropy, emission and NEE done; mesh volumes and 3D smoke/fire grids to do) |
 | motion blur in `path` (time per sample) | **partial** (moving/spinning objects, camera pan, `time` node; deformation blur and moving lights to do) |
-| rectangle/disc/ellipse area lights visible, portals, IES, emissive mesh light with NEE + MIS | to do |
+| rectangle/disc/ellipse area lights visible, portals, IES, emissive mesh light with NEE + MIS | **partial** (`rect`/`disk`/`ellipse` area lights with `spread` & `visible`, plus emissive mesh NEE + MIS done; portals and IES to do) |
 | HDRI importance sampling and physical sky (Nishita) | **done** (2D CDF + MIS in `path`; `world.sky` Nishita in both engines) |
 | full Principled BSDF: clearcoat, sheen, anisotropy, IOR, thin film, SSS random walk | to do |
 | caustics (MNEE / bidirectional path), real displacement, hair/curves | to do |
@@ -50,6 +50,6 @@ The detailed implementation plan (format, approach, size and milestones for ever
 1. ~~AOVs to file + relief/normal map in `path`~~ (done).
 2. ~~Material node graph in JSON (unlocks procedural textures that today become average color in the bridge).~~ (done).
 3. Basic modifiers (~~array, mirror, solidify, subdivision, displace~~; bevel and boolean to do).
-4. ~~Volumes in `path` (boxes), motion blur, mipmaps, toon/outline, HDRI importance and Nishita sky~~ done; emissive lights with MIS.
+4. ~~Volumes in `path` (boxes), motion blur, mipmaps, toon/outline, HDRI importance, Nishita sky, area shapes and emissive NEE + MIS~~ (done).
 5. Constraints/drivers (~~F-Curves with easing~~ done); IK.
 6. Physics beyond rigid body; geometry nodes; compositor; video editor.

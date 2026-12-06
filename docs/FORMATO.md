@@ -445,10 +445,13 @@ Ray visibility, common to any object:
 still casts shadow), `shadow: false` casts no shadow, `diffuse`/`glossy: false` = object receives no diffuse/specular
 light (sky and emission only).
 
-Physics: any parentless object can have `"rigid": {"type": "active"\|"passive", "size": [x,y,z] \| "radius": r,
+Physics: any parentless object can have `"rigid": {"type": "active"|"passive"|"kinematic", "size": [x,y,z] | "radius": r,
 "center": [..], "bounce": 0.35, "friction": 0.5, "mass": 1, "vel": [..], "spin": [..]}`. Without `size`/`radius` uses the
-mesh primitive (box, plane, sphere, cylinder). Simulation (rapier3d) is pre-calculated on load for all
-`frames.jsonl` frames, so `--only`/`--every` give the same result. Active bodies ignore `loc`/`rot` from frames.
+mesh primitive (box, plane, sphere, cylinder). `kinematic` bodies follow their `frames.jsonl`/`anim` transform and push
+active bodies. Top-level `"joints": [{"type": "fixed"|"revolute"|"spherical"|"prismatic", "a": i, "b": j, "anchor_a": [..],
+"anchor_b": [..], "axis": [0,0,1], "limits": [min,max]}]` links pairs of rigid bodies (with self-collision disabled between
+the pair). Simulation (rapier3d) is pre-calculated on load for all `frames.jsonl` frames, so `--only`/`--every` give the
+same result. Active bodies ignore `loc`/`rot` from frames.
 
 GLB: Y-up is converted to Z-up; to "rest on the floor at height H", use a parent `empty` with `scale` and `loc`.
 

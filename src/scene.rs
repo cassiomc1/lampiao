@@ -53,6 +53,9 @@ pub struct Scene {
     /// drivers: expressões matemáticas avaliadas por quadro (src/drivers.rs)
     #[serde(default)]
     pub drivers: Vec<crate::drivers::DriverSpec>,
+    /// juntas de corpo rígido (fixed, revolute, spherical, prismatic)
+    #[serde(default)]
+    pub joints: Vec<JointSpec>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -513,7 +516,7 @@ impl Vis {
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct Body {
-    /// "active" (cai/quica) ou "passive" (chão, mesa, rampa)
+    /// "active" (cai/quica), "passive" (fixo: chão, mesa) ou "kinematic" (animado, empurra ativos)
     #[serde(rename = "type", default = "d_active")]
     pub kind: String,
     /// forma: caixa (tamanho total) ou esfera; sem isso usa a primitiva da malha
@@ -539,6 +542,25 @@ fn d_active() -> String { "active".into() }
 fn d_bounce_b() -> f32 { 0.35 }
 fn d_friction() -> f32 { 0.5 }
 fn d_one_b() -> f32 { 1.0 }
+fn d_axis_z() -> [f32; 3] { [0.0, 0.0, 1.0] }
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct JointSpec {
+    /// "fixed" | "revolute" | "spherical" | "prismatic"
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub a: usize,
+    pub b: usize,
+    #[serde(default)]
+    pub anchor_a: [f32; 3],
+    #[serde(default)]
+    pub anchor_b: [f32; 3],
+    #[serde(default = "d_axis_z")]
+    pub axis: [f32; 3],
+    #[serde(default)]
+    pub limits: Option<[f32; 2]>,
+}
 
 // ------------------------------------------------------------------ quadros
 #[derive(Deserialize, Clone, Debug, Default)]

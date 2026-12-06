@@ -33,7 +33,7 @@ pub const FEATURES: &[Feat] = &[
     Feat { key: "indirect", what: "bounced (indirect) light", raster: Approx("`post.gi`: one screen-space bounce"), path: Yes },
     Feat { key: "gi", what: "`post.gi`", raster: Yes, path: No },
     Feat { key: "sky", what: "HDRI, dawn mix, camera-only background", raster: Yes, path: Yes },
-    Feat { key: "fog", what: "volumetric fog box (`kind: fog`)", raster: Yes, path: No },
+    Feat { key: "fog", what: "volumetric fog box (`kind: fog`)", raster: Yes, path: Yes },
     Feat { key: "motion_blur", what: "motion blur (`post.motion_blur`)", raster: Yes, path: Yes },
     Feat { key: "outline", what: "ink outline (`post.outline`)", raster: Yes, path: Yes },
     Feat { key: "dof", what: "depth of field (`fstop`)", raster: Approx("post blur by depth"), path: Yes },

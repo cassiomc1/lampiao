@@ -1,7 +1,7 @@
 //! Motor "path" (como o Cycles): path tracing em compute shader (WGSL) sobre uma BVH montada na CPU.
 //! Funciona em qualquer GPU do wgpu (Metal/Vulkan), sem ray query: a travessia é feita no próprio shader.
 use crate::geom::Vertex;
-use crate::gpu::{Gpu, Instance, LightU, MatU};
+use crate::gpu::{FogU, Gpu, Instance, LightU, MatU, MAX_FOGS};
 use glam::{Mat3, Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
@@ -89,6 +89,8 @@ pub struct PtU {
     pub mb3: [f32; 4],
     /// contorno de tinta: cor, w = limiar (0 = sem contorno)
     pub ink: [f32; 4],
+    /// caixas de névoa/volume (mesmo formato do raster; quantidade em `dawn[3]`)
+    pub fogs: [FogU; MAX_FOGS],
 }
 
 /// Um triângulo no mundo, antes da BVH.
@@ -452,6 +454,9 @@ pub struct PtFrame<'a> {
     /// contorno de tinta (`post.outline`): cor e limiar (0 = sem), largura em px
     pub ink: [f32; 4],
     pub ink_px: f32,
+    /// caixas de névoa/volume visíveis neste quadro
+    pub n_fogs: u32,
+    pub fogs: [FogU; MAX_FOGS],
     pub lights: &'a [LightU],
     pub mats: &'a [MatU],
     pub env_view: &'a wgpu::TextureView,
@@ -718,7 +723,7 @@ impl Pt {
             cam: [tanx, tany, lens_r, focus],
             res: [w as f32, h as f32, spp as f32, nl as f32],
             env: f.env,
-            dawn: [f.dawn[0], f.dawn[1], f.dawn[2], 0.0],
+            dawn: [f.dawn[0], f.dawn[1], f.dawn[2], f.n_fogs as f32],
             cam_bg: f.cam_bg,
             prm: [f.max_bounces as f32, if f.transparent { 1.0 } else { 0.0 }, f.seed as f32, f.clamp],
             prm2: [self.n_nodes as f32, self.n_tris as f32, f.time, f.ink_px],
@@ -727,6 +732,7 @@ impl Pt {
             mb2: [f.eye.x, f.eye.y, f.eye.z, 0.0],
             mb3: [f.tgt.x, f.tgt.y, f.tgt.z, 0.0],
             ink: f.ink,
+            fogs: f.fogs,
         };
         let mut u = u;
         if let Some((e0, g0, dur)) = f.mb {
@@ -1027,5 +1033,25 @@ mod tests {
     fn shader_do_path_tracer_valida() {
         let m = naga::front::wgsl::parse_str(&pt_src(&crate::nodes::empty())).expect("WGSL");
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&m).expect("válido");
+        let u_ty = m.types.iter().find(|(_, t)| t.name.as_deref() == Some("U")).map(|(_, t)| t).expect("struct U");
+        let span = match u_ty.inner { naga::TypeInner::Struct { span, .. } => span as usize, _ => 0 };
+        assert_eq!(span, std::mem::size_of::<PtU>(), "PtU e struct U do pt.wgsl desalinhados");
+    }
+
+    #[test]
+    fn fog_aceita_emit_opcional() {
+        let a: crate::scene::Kind = serde_json::from_str(r#"{"kind":"fog","size":[2,2,2],"dens":[0.1,0.1]}"#).unwrap();
+        match a {
+            crate::scene::Kind::Fog { emit, .. } => assert_eq!(emit, [0.0, 0.0, 0.0]),
+            _ => panic!("esperava Fog"),
+        }
+        let b: crate::scene::Kind = serde_json::from_str(r#"{"kind":"fog","size":[2,2,2],"dens":[0.1,0.2],"emit":[0.5,0.2,0.1]}"#).unwrap();
+        match b {
+            crate::scene::Kind::Fog { emit, dens, .. } => {
+                assert_eq!(emit, [0.5, 0.2, 0.1]);
+                assert_eq!(dens, [0.1, 0.2]);
+            }
+            _ => panic!("esperava Fog"),
+        }
     }
 }

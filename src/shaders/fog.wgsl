@@ -83,7 +83,17 @@ fn fs_scatter(i: FsOut) -> @location(0) vec4f {
         let t = t0 + (f32(s) + j) * dt;
         let p = ro + rd * t;
         let dn = density(p, nf);
-        if (dn.w <= 0.0) { continue; }
+        var em = vec3f(0.0);
+        for (var q = 0u; q < nf; q++) {
+            let f = fr.fogs[q];
+            if (all(p >= f.lo.xyz) && all(p <= f.hi.xyz)) { em += f.p.yzw; }
+        }
+        let has_em = dot(em, em) > 0.0;
+        if (dn.w <= 0.0 && !has_em) { continue; }
+        if (dn.w <= 0.0) {
+            S += T * em * dt;
+            continue;
+        }
         var g = 0.0;
         for (var q = 0u; q < nf; q++) {
             let f = fr.fogs[q];
@@ -100,7 +110,7 @@ fn fs_scatter(i: FsOut) -> @location(0) vec4f {
         }
         let ext = dn.w;
         let tr = exp(-ext * dt);
-        S += T * dn.rgb * li * (1.0 - tr) / max(ext, 1e-6);
+        S += T * (dn.rgb * li + em) * (1.0 - tr) / max(ext, 1e-6);
         T *= tr;
         if (T < 0.003) { break; }
     }

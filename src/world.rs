@@ -319,7 +319,6 @@ impl World {
             // o que o motor path ainda não faz (relevo e normal map já fazem): avisa em vez de ignorar calado
             // rótulos vêm da matriz de paridade (src/parity.rs), a mesma que gera a tabela do FORMATO.md
             let mut ign: Vec<&str> = Vec::new();
-            if sc.objects.iter().any(|o| matches!(o.kind, Kind::Fog { .. })) { ign.push(crate::parity::label("fog")); }
             if sc.post.gi > 0.0 { ign.push(crate::parity::label("gi")); }
             if sc.objects.iter().any(|o| !o.vis.diffuse || !o.vis.glossy) { ign.push(crate::parity::label("vis_diffuse_glossy")); }
             if !ign.is_empty() {
@@ -1265,32 +1264,7 @@ impl World {
         }
 
         // ---- névoa: caixas visíveis (AABB no mundo), as mais densas primeiro
-        let mut fogs: Vec<(f32, FogU)> = Vec::new();
-        for (i, o) in sc.objects.iter().enumerate() {
-            if let Kind::Fog { size, dens, col, aniso, noise } = &o.kind {
-                if self.st[i].hide || dens[1] <= 0.0 {
-                    continue;
-                }
-                let h = Vec3::from(*size) * 0.5;
-                let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-                for sx in [-1.0, 1.0] {
-                    for sy in [-1.0, 1.0] {
-                        for sz in [-1.0, 1.0] {
-                            let p = self.world[i].transform_point3(h * Vec3::new(sx, sy, sz));
-                            lo = lo.min(p);
-                            hi = hi.max(p);
-                        }
-                    }
-                }
-                fogs.push((dens[1], FogU { lo: [lo.x, lo.y, lo.z, dens[0]], hi: [hi.x, hi.y, hi.z, dens[1]], col: [col[0], col[1], col[2], *aniso], p: [*noise, 0.0, 0.0, 0.0] }));
-            }
-        }
-        fogs.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-        let mut fu = [FogU::default(); MAX_FOGS];
-        let nf = fogs.len().min(MAX_FOGS);
-        for k in 0..nf {
-            fu[k] = fogs[k].1;
-        }
+        let (nf, fu) = self.collect_fogs();
         let dawn = sc.world.dawn_color.unwrap_or([0.55, 0.62, 0.72]);
         let b = bounce * sc.post.bounce;
         let fr = FrameU {
@@ -1376,6 +1350,7 @@ impl World {
                 mix(bytemuck::cast_slice(&m.to_cols_array()));
             }
         }
+        let (nf, fu) = self.collect_fogs();
         let pt = self.pt.as_mut().unwrap();
         let (cv, ci, to) = (&self.cpu_v, &self.cpu_i, &self.tri_obj);
         let (ntri, ms) = pt.set_geometry(&self.gpu, sig, || crate::pt::gather(cv, ci, to, inst, &pieces));
@@ -1406,6 +1381,8 @@ impl World {
             ngp: &self.ngp,
             ink: [sc.post.outline_color[0], sc.post.outline_color[1], sc.post.outline_color[2], sc.post.outline],
             ink_px: sc.post.outline_px,
+            n_fogs: nf as u32,
+            fogs: fu,
             lights,
             mats: &self.mats,
             env_view: &self.env_tex.radiance.view,
@@ -1423,6 +1400,47 @@ impl World {
             self.aov_out = crate::pt::aov_images(&raw, w, h, &self.aov);
         }
         img
+    }
+
+    /// Caixas de névoa/volume visíveis (AABB no mundo), ordenadas da mais densa para a menos densa.
+    fn collect_fogs(&self) -> (usize, [FogU; MAX_FOGS]) {
+        let mut fogs: Vec<(f32, FogU)> = Vec::new();
+        for (i, o) in self.sc.objects.iter().enumerate() {
+            if let Kind::Fog { size, dens, col, aniso, noise, emit } = &o.kind {
+                let dmax = dens[0].max(dens[1]);
+                let has_emit = emit[0] > 0.0 || emit[1] > 0.0 || emit[2] > 0.0;
+                if self.st[i].hide || (dmax <= 0.0 && !has_emit) {
+                    continue;
+                }
+                let h = Vec3::from(*size) * 0.5;
+                let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                for sx in [-1.0, 1.0] {
+                    for sy in [-1.0, 1.0] {
+                        for sz in [-1.0, 1.0] {
+                            let p = self.world[i].transform_point3(h * Vec3::new(sx, sy, sz));
+                            lo = lo.min(p);
+                            hi = hi.max(p);
+                        }
+                    }
+                }
+                fogs.push((
+                    dmax,
+                    FogU {
+                        lo: [lo.x, lo.y, lo.z, dens[0]],
+                        hi: [hi.x, hi.y, hi.z, dens[1]],
+                        col: [col[0], col[1], col[2], *aniso],
+                        p: [*noise, emit[0], emit[1], emit[2]],
+                    },
+                ));
+            }
+        }
+        fogs.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut fu = [FogU::default(); MAX_FOGS];
+        let nf = fogs.len().min(MAX_FOGS);
+        for k in 0..nf {
+            fu[k] = fogs[k].1;
+        }
+        (nf, fu)
     }
 }
 

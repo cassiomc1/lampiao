@@ -243,6 +243,8 @@ pub enum Kind {
         aniso: f32,
         #[serde(default = "d_noise")]
         noise: f32,
+        #[serde(default)]
+        emit: [f32; 3],
     },
     Glb {
         path: String,

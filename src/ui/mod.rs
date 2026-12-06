@@ -76,6 +76,8 @@ struct App {
     vp_size: (u32, u32),
     vp_dirty: bool,
     outline_dirty: bool,
+    is_interacting: bool,
+    was_interacting: bool,
     gpu_label: String,
     last_frame_time: Instant,
     fps_smooth: f32,
@@ -112,6 +114,8 @@ impl App {
             vp_size: (640, 400),
             vp_dirty: true,
             outline_dirty: false,
+            is_interacting: false,
+            was_interacting: false,
             gpu_label: "wgpu".into(),
             last_frame_time: Instant::now(),
             fps_smooth: 60.0,
@@ -183,7 +187,9 @@ impl App {
     /// Recarrega o `World` só em mudanças estruturais; transformações atualizam via `frame.set` em ~1 ms (60 FPS).
     /// Suporta resolução física nativa HiDPI / Retina (até 3840×2400 em Raster).
     fn update_viewport_render(&mut self, ctx: &egui::Context, logical_w: f32, logical_h: f32) {
-        let ppp = ctx.pixels_per_point().max(1.0);
+        // Durante arraste interativo (gizmo/órbita/G/R/S), usa resolução 1x e pula passe AOV para resposta instantânea (zero lag).
+        // Assim que o usuário solta o mouse, renderiza 1 quadro em Retina nativo completo + passe `object` + contorno âmbar.
+        let ppp = if self.is_interacting { 1.0 } else { ctx.pixels_per_point().max(1.0) };
         let phys_w = (logical_w * ppp).round() as u32;
         let phys_h = (logical_h * ppp).round() as u32;
         let (max_w, max_h) = if self.shading == ShadingMode::Path { (1280, 800) } else { (3840, 2400) };
@@ -193,6 +199,10 @@ impl App {
             self.vp_size = (rw, rh);
             self.vp_dirty = true;
         }
+        if self.was_interacting && !self.is_interacting {
+            self.vp_dirty = true;
+        }
+        self.was_interacting = self.is_interacting;
         if self.loaded_transform_version != self.doc.transform_version {
             self.loaded_transform_version = self.doc.transform_version;
             self.vp_dirty = true;
@@ -268,6 +278,7 @@ impl App {
             return;
         }
         let Some(world) = self.world.as_mut() else { return; };
+        world.skip_aov = self.is_interacting && self.shading != ShadingMode::Aov;
         let eye = self.cam.eye();
         let tgt = self.cam.target;
         let frame = Frame {
@@ -290,11 +301,12 @@ impl App {
             skip: false,
         };
         if let Some((iw, ih, pix)) = world.frame(&frame, true) {
-            // Extrai passe `object` para picking exato por pixel e contorno âmbar
-            self.vp_obj_ids.clear();
-            if let Some(obj_aov) = world.aov_out.iter().find(|a| a.name == "object") {
-                if let Some(l16) = &obj_aov.l16 {
-                    self.vp_obj_ids = l16.clone();
+            if !world.skip_aov {
+                self.vp_obj_ids.clear();
+                if let Some(obj_aov) = world.aov_out.iter().find(|a| a.name == "object") {
+                    if let Some(l16) = &obj_aov.l16 {
+                        self.vp_obj_ids = l16.clone();
+                    }
                 }
             }
             let mut rgba = if self.shading == ShadingMode::Aov {
@@ -328,7 +340,9 @@ impl App {
                 }
             };
             self.vp_rgba_base = rgba.clone();
-            composite_selection_outline(&mut rgba, iw, ih, &self.vp_obj_ids, &self.selected);
+            if !self.is_interacting {
+                composite_selection_outline(&mut rgba, iw, ih, &self.vp_obj_ids, &self.selected);
+            }
             let img = egui::ColorImage::from_rgba_unmultiplied([iw as usize, ih as usize], &rgba);
             match &mut self.vp_tex {
                 Some(h) => h.set(img, egui::TextureOptions::LINEAR),
@@ -570,7 +584,7 @@ impl App {
                         let hit_axis = draw_gizmo(&painter, &self.cam, rect, origin, self.gizmo_op, hover);
                         if resp.drag_started_by(egui::PointerButton::Primary) && self.modal.is_none() {
                             if let Some(ax) = hit_axis {
-                                self.start_modal(self.gizmo_op, ax, hover.unwrap_or(rect.center()));
+                                self.start_modal(self.gizmo_op, ax, hover.unwrap_or(rect.center()), true);
                             }
                         }
                     }
@@ -744,6 +758,7 @@ impl App {
 
     fn handle_viewport_input(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: egui::Rect) {
         let mouse = ui.input(|i| i.pointer.hover_pos()).unwrap_or(rect.center());
+        self.is_interacting = false;
 
         // Navegação orbital (MMB ou Alt+LMB), pan (Shift+MMB) e zoom (Scroll)
         if resp.dragged_by(egui::PointerButton::Middle)
@@ -755,12 +770,14 @@ impl App {
             } else {
                 self.cam.orbit(d.x, d.y);
             }
+            self.is_interacting = true;
             self.vp_dirty = true;
         }
         if resp.hovered() {
             let sc = ui.input(|i| i.smooth_scroll_delta.y);
             if sc.abs() > 0.1 {
                 self.cam.zoom(sc);
+                self.is_interacting = true;
                 self.vp_dirty = true;
             }
         }
@@ -768,9 +785,9 @@ impl App {
         // Inicia transformação modal G/R/S no Modo Objeto
         if self.edit_mode == EditMode::Object && self.modal.is_none() && !ui.ctx().wants_keyboard_input() {
             ui.input(|i| {
-                if i.key_pressed(egui::Key::G) { self.gizmo_op = TransformOp::Move; self.start_modal(TransformOp::Move, AxisConstraint::Free, mouse); }
-                if i.key_pressed(egui::Key::R) { self.gizmo_op = TransformOp::Rotate; self.start_modal(TransformOp::Rotate, AxisConstraint::Free, mouse); }
-                if i.key_pressed(egui::Key::S) && !i.modifiers.command { self.gizmo_op = TransformOp::Scale; self.start_modal(TransformOp::Scale, AxisConstraint::Free, mouse); }
+                if i.key_pressed(egui::Key::G) { self.gizmo_op = TransformOp::Move; self.start_modal(TransformOp::Move, AxisConstraint::Free, mouse, false); }
+                if i.key_pressed(egui::Key::R) { self.gizmo_op = TransformOp::Rotate; self.start_modal(TransformOp::Rotate, AxisConstraint::Free, mouse, false); }
+                if i.key_pressed(egui::Key::S) && !i.modifiers.command { self.gizmo_op = TransformOp::Scale; self.start_modal(TransformOp::Scale, AxisConstraint::Free, mouse, false); }
             });
         }
 
@@ -792,7 +809,12 @@ impl App {
                     }
                 }
                 if i.key_pressed(egui::Key::Backspace) { mt.num_input.pop(); }
-                if i.key_pressed(egui::Key::Enter) || i.pointer.primary_clicked() { confirm = true; }
+                if mt.from_gizmo_drag && !i.pointer.primary_down() {
+                    confirm = true;
+                }
+                if i.key_pressed(egui::Key::Enter) || (!mt.from_gizmo_drag && i.pointer.primary_clicked()) {
+                    confirm = true;
+                }
                 if i.key_pressed(egui::Key::Escape) || i.pointer.secondary_clicked() { cancel = true; }
             });
 
@@ -808,6 +830,7 @@ impl App {
                 }
                 self.vp_dirty = true;
                 if !confirm {
+                    self.is_interacting = true;
                     self.modal = Some(mt);
                 }
             }
@@ -839,7 +862,7 @@ impl App {
         }
     }
 
-    fn start_modal(&mut self, op: TransformOp, axis: AxisConstraint, mouse: egui::Pos2) {
+    fn start_modal(&mut self, op: TransformOp, axis: AxisConstraint, mouse: egui::Pos2, from_gizmo_drag: bool) {
         if self.selected.is_empty() {
             return;
         }
@@ -850,7 +873,7 @@ impl App {
             .filter(|&&i| i < self.doc.objects().len())
             .map(|&i| (i, self.doc.object_loc(i), self.doc.object_rot(i), self.doc.object_scale(i)))
             .collect();
-        self.modal = Some(ModalTransform { op, axis, start_mouse: mouse, num_input: String::new(), orig_transforms });
+        self.modal = Some(ModalTransform { op, axis, start_mouse: mouse, num_input: String::new(), orig_transforms, from_gizmo_drag });
     }
 
     fn toggle_edit_mesh(&mut self) {
@@ -984,11 +1007,17 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 self.render_frame();
+                if self.dock.playing || self.vp_dirty || self.outline_dirty || self.is_interacting || self.was_interacting {
+                    if let Some(gfx) = self.gfx.as_ref() {
+                        gfx.window.request_redraw();
+                    }
+                }
+            }
+            _ => {
                 if let Some(gfx) = self.gfx.as_ref() {
                     gfx.window.request_redraw();
                 }
             }
-            _ => {}
         }
     }
 }

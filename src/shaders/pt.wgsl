@@ -37,6 +37,7 @@ struct Mat {
 @group(0) @binding(7) var env_tex: texture_2d<f32>;
 @group(0) @binding(8) var lin: sampler;
 @group(0) @binding(9) var tex_arr: texture_2d_array<f32>;
+@group(0) @binding(14) var tex_srgb: texture_2d_array<f32>;   // as mesmas camadas lidas como sRGB (decodifica antes de filtrar)
 @group(0) @binding(10) var<storage, read> layers: array<Lay>;   // por material; -1 = nenhuma
 @group(0) @binding(11) var out_tex: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(12) var<storage, read_write> aux: array<vec4f>;    // 3 por pixel: albedo+prof., normal, (lum, lum²)
@@ -49,6 +50,7 @@ const PI: f32 = 3.14159265;
 const F_CAM: u32 = 1u;
 const F_SHADOW: u32 = 2u;
 const BIG: f32 = 1e30;
+const TEX_SIDE: u32 = 1024u;
 
 // ---------------------------------------------------------------- aleatório (PCG)
 var<private> rng: u32;
@@ -191,7 +193,7 @@ fn height_at(a: Att, m: Mat, ly: Lay, b1: f32, b2: f32, kind: u32) -> f32 {
         return tex(ly.l.z, uv).r;
     }
     let op = a.o0.xyz * b0 + a.o1.xyz * b1 + a.o2.xyz * b2;
-    if (kind == 1u) { return box_uv(op * sc, normalize(a.on.xyz), ly.l.z).r; }
+    if (kind == 1u) { return box_uv(op * sc, normalize(a.on.xyz), ly.l.z, 0).r; }
     return fbm(op * 60.0, 2);
 }
 
@@ -229,18 +231,32 @@ fn srgb_lin(c: vec3f) -> vec3f {
     return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
 }
 // camadas de cor guardam os bytes sRGB (sem perder os tons escuros em 8 bits) e decodificam depois de filtrar
+// nível de mip das amostras de textura da superfície atual (cone do raio; 0 = nítido)
+var<private> t_lod: f32;
+// cone do raio: largura na origem (m) e abertura (rad), para escolher o mip (ray cones)
+var<private> cone_w: f32;
+var<private> cone_sp: f32;
 fn tex(layer: i32, uv: vec2f) -> vec4f {
-    return textureSampleLevel(tex_arr, lin, fract(uv), layer, 0.0);
+    return textureSampleLevel(tex_arr, lin, fract(uv), layer, t_lod);
 }
+// mip pelo cone: texels por metro no ponto (pela razão de áreas UV/mundo do triângulo) × largura do cone. Sem o
+// termo de inclinação (eixo menor da pegada): o chão que foge fica com um pouco de ruído em vez de borrado
+fn cone_lod(w: f32, texel_per_m2: f32) -> f32 {
+    if (!(w > 0.0) || !(texel_per_m2 > 0.0)) { return 0.0; }
+    let l = 0.5 * log2(texel_per_m2) + log2(w);
+    return select(0.0, clamp(l, 0.0, 10.0), l == l);
+}
+// cor: camadas sRGB pela vista sRGB, que decodifica cada texel antes de filtrar (filtrar os bytes sRGB escurece
+// as misturas, sobretudo entre níveis de mip)
 fn tex_c(layer: i32, uv: vec2f, srgb: i32) -> vec4f {
-    let t = tex(layer, uv);
-    return select(t, vec4f(srgb_lin(t.rgb), t.a), srgb != 0);
+    if (srgb != 0) { return textureSampleLevel(tex_srgb, lin, fract(uv), layer, t_lod); }
+    return tex(layer, uv);
 }
-fn box_uv(op: vec3f, on: vec3f, layer: i32) -> vec4f {
+fn box_uv(op: vec3f, on: vec3f, layer: i32, srgb: i32) -> vec4f {
     var w = pow(abs(on), vec3f(4.0));
     w = w / max(w.x + w.y + w.z, 1e-4);
     let s = vec3f(select(1.0, -1.0, on.x < 0.0), select(1.0, -1.0, on.y > 0.0), select(1.0, -1.0, on.z > 0.0));
-    return tex(layer, vec2f(s.x * op.y, -op.z)) * w.x + tex(layer, vec2f(s.y * op.x, -op.z)) * w.y + tex(layer, vec2f(s.z * op.y, -op.x)) * w.z;
+    return tex_c(layer, vec2f(s.x * op.y, -op.z), srgb) * w.x + tex_c(layer, vec2f(s.y * op.x, -op.z), srgb) * w.y + tex_c(layer, vec2f(s.z * op.y, -op.x), srgb) * w.z;
 }
 
 // textura do material para o nó `image` (0 cor, 1 emissão/extra, 2 relevo), já linear
@@ -250,7 +266,12 @@ fn n_img(slot: u32, uv: vec2f, lk: u32, c: NCtx) -> vec4f {
     if (slot == 1u) { l = ly.l.y; sr = ly.s.y; }
     if (slot == 2u) { l = ly.l.z; sr = ly.s.z; }
     if (l < 0) { return vec4f(1.0); }
-    return tex_c(l, uv, sr);
+    // UV transformadas pelo grafo: sem estimativa de escala, fica no nível 0
+    let keep = t_lod;
+    t_lod = 0.0;
+    let r = tex_c(l, uv, sr);
+    t_lod = keep;
+    return r;
 }
 // contexto dos nós no ponto baricêntrico (b1, b2) do triângulo
 fn nctx(a: Att, b1: f32, b2: f32, p: vec3f, n: vec3f, v: vec3f, mi: u32) -> NCtx {
@@ -304,6 +325,22 @@ fn surface(h: Hit, ro: vec3f, rd: vec3f, shade: bool) -> Surf {
     let sc = m.p0.w;
     let uv = (vec2f(a.n0.w, a.v.x) * b0 + vec2f(a.n1.w, a.v.y) * h.b1 + vec2f(a.n2.w, a.v.z) * h.b2) * sc;
     let op = (a.o0.xyz * b0 + a.o1.xyz * h.b1 + a.o2.xyz * h.b2);
+    // mip: recortes (alfa-teste) ficam no nível 0 para não apagar formas finas
+    t_lod = 0.0;
+    if (m.g.x <= 0.5) {
+        let pa = length(cross(p1 - p0, p2 - p0));
+        let cw = cone_w + cone_sp * h.t;
+        if (m.p1.z > 0.5) {   // caixa: escala do objeto pela razão de áreas mundo/objeto
+            let po = length(cross(a.o1.xyz - a.o0.xyz, a.o2.xyz - a.o0.xyz));
+            let k = sc * f32(TEX_SIDE);
+            t_lod = cone_lod(cw, k * k * po / max(pa, 1e-20));
+        } else {
+            let d1 = (vec2f(a.n1.w, a.v.y) - vec2f(a.n0.w, a.v.x)) * sc;
+            let d2 = (vec2f(a.n2.w, a.v.z) - vec2f(a.n0.w, a.v.x)) * sc;
+            let ta = abs(d1.x * d2.y - d1.y * d2.x) * f32(TEX_SIDE * TEX_SIDE);
+            t_lod = cone_lod(cw, ta / max(pa, 1e-20));
+        }
+    }
     s.albedo = m.base.rgb;
     s.alpha = m.base.a;
     s.rough = m.p0.x;
@@ -314,8 +351,7 @@ fn surface(h: Hit, ro: vec3f, rd: vec3f, shade: bool) -> Surf {
     var texc = vec3f(1.0);
     if (m.tint.w > 0.5 && ly.l.x >= 0) {
         var t: vec4f;
-        if (m.p1.z > 0.5) { t = box_uv(op * sc, normalize(a.on.xyz), ly.l.x); } else { t = tex(ly.l.x, uv); }
-        if (ly.s.x != 0) { t = vec4f(srgb_lin(t.rgb), t.a); }
+        if (m.p1.z > 0.5) { t = box_uv(op * sc, normalize(a.on.xyz), ly.l.x, ly.s.x); } else { t = tex_c(ly.l.x, uv, ly.s.x); }
         texc = t.rgb;
         s.albedo = t.rgb * m.tint.rgb;
         s.alpha *= t.a;
@@ -623,6 +659,8 @@ fn path(px: vec2f) -> vec4f {
     }
     var ro = (u.cam_to_world * vec4f(oc, 1.0)).xyz;
     var rd = normalize((u.cam_to_world * vec4f(dc, 0.0)).xyz);
+    cone_w = 0.0;
+    cone_sp = 2.0 * u.cam.y / h;   // um pixel
     var thr = vec3f(1.0);
     var col = vec3f(0.0);
     var alpha = 1.0;
@@ -645,6 +683,7 @@ fn path(px: vec2f) -> vec4f {
             break;
         }
         let s = surface(hh, ro, rd, true);
+        cone_w += cone_sp * hh.t;
         if (s.cut) {   // recorte/transparência: segue reto sem contar rebatimento
             ro = s.p + rd * 1e-4;
             skips++;
@@ -665,6 +704,8 @@ fn path(px: vec2f) -> vec4f {
         let sm = bsdf_sample(s, v);
         if (!sm.ok) { break; }
         thr *= sm.w;
+        // o cone abre com o lóbulo: pouco no especular liso, muito no difuso
+        cone_sp += select(1.0, 2.0 * s.rough * s.rough, sm.spec);
         if (bounce >= 3u) {   // roleta russa
             let q = clamp(max(thr.r, max(thr.g, thr.b)), 0.05, 0.95);
             if (rnd() > q) { break; }
@@ -788,12 +829,15 @@ fn aov_main(@builtin(global_invocation_id) gid: vec3u) {
     let dc = normalize(vec3f(ndc.x * u.cam.x, ndc.y * u.cam.y, -1.0));
     var ro = (u.cam_to_world * vec4f(0.0, 0.0, 0.0, 1.0)).xyz;
     let rd = normalize((u.cam_to_world * vec4f(dc, 0.0)).xyz);
+    cone_w = 0.0;
+    cone_sp = 2.0 * u.cam.y / u.res.y;
     var dist = 0.0;
     var o0 = vec4f(-1.0, 0.0, 0.0, 0.0); var o1 = vec4f(0.0); var o2 = vec4f(0.0);
     for (var k = 0; k < 32; k++) {
         let hh = trace(ro, rd, 1e-5, BIG, F_CAM, false);
         if (hh.tri == 0xffffffffu) { break; }
         let s = surface(hh, ro, rd, true);
+        cone_w += cone_sp * hh.t;
         dist += hh.t;
         if (s.cut) { ro = s.p + rd * 1e-4; dist += 1e-4; continue; }
         o0 = vec4f(dist * -dc.z, s.obj + 1.0, f32(s.mat) + 1.0, 1.0);

@@ -68,6 +68,9 @@ pub struct LightU {
     pub dir: [f32; 4],
     pub col: [f32; 4],
     pub spot: [f32; 4],
+    /// eixos X e Y no mundo da luz AREA + dimensões (w = 0 usa modo clássico square)
+    pub u_axis: [f32; 4],
+    pub v_axis: [f32; 4],
 }
 
 #[repr(C)]

@@ -11,6 +11,16 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 3.4 Area light shapes & emissive mesh NEE + MIS** (branch `luzes-3-4`):
+  - 🟡 3.4 Added `shape` (`square`/`rect`/`disk`/`ellipse`), `size_y`, `spread` (beam cone angle in rad) and `visible`
+    (direct visibility to camera and glossy reflections in `path`) on `AREA` lights, using the light's actual world
+    X/Y axes (`u_axis`, `v_axis` in `LightU`). Classic `AREA` lights without those fields keep the exact previous path
+    for byte-identical goldens. Added flux-weighted 1D CDF importance sampling (`em_tris` buffer) with balance-heuristic
+    MIS for emissive meshes in `path`, visibly cleaning up `path_cornell`'s ceiling-lit walls at the same energy.
+    New golden `path_luzes` (visible rect light with spread, visible disk light, emissive neon bar + chrome sphere);
+    all 101 unit tests and all goldens pass (also with `LAMPIAO_MESH_ROUNDTRIP=1`).
+  - Not yet: IES profiles, light portals.
+
 - **2026-12-06 — 3.7 Extra shader nodes** (branch `nos-extras`):
   - 🟡 3.7 Added 6 material shader nodes (`object_info`, `geometry`, `light_path`, `magic`, `normal_map`, `ao`) and the
     `out.normal` graph output in both engines (`src/nodes.rs`, `src/shaders/nodes_lib.wgsl`, `main.wgsl`, `pt.wgsl`,
@@ -370,7 +380,7 @@ following a path with track-to, renders from JSON only.
 | 3.1 ✅ | **Mipmaps in path** | Ray cones for texture LOD; texture array with mip levels (needs bindless-style layout: keep one array per size class). Also lifts the 1024² cap. | M |
 | 3.2 🟡 | **Motion blur in path** | Time per sample; per-instance transform at shutter open/close (TLAS refit per time or two-level BVH with motion bounds); skinned meshes: vertex positions at two times, interpolated. | L |
 | 3.3 🟡 | **Volumes in path**: homogeneous (absorption, scattering, emission, HG anisotropy) in boxes/meshes, then heterogeneous from 3D textures/grids (phase 4 smoke) | Delta/ratio tracking, null scattering; NEE through volumes. Replaces the raster fog box semantics with the same parameters. | L |
-| 3.4 | **Light shapes and importance**: rectangle/disc/ellipse area lights (visible to camera, spread), emissive meshes as lights (light tree over emissive triangles), MIS for all lights, IES profiles, portals | Light tree (Conty/Kulla style) built on the CPU next to the BVH. | L |
+| 3.4 🟡 | **Light shapes and importance**: rectangle/disc/ellipse area lights (visible to camera, spread), emissive meshes as lights (light tree over emissive triangles), MIS for all lights, IES profiles, portals | Light tree (Conty/Kulla style) built on the CPU next to the BVH. | L |
 | 3.5 🟡 | **World**: HDRI importance sampling (2D CDF), physical sky (Nishita/Hosek-Wilkie, sun disc), world node graph (reuse material nodes with a `direction` input) | | M |
 | 3.6 | **Principled BSDF complete**: IOR, specular tint, anisotropy (+ rotation, tangent), clearcoat, sheen, thin film, transmission roughness, emission strength, random-walk SSS (radius per channel) | Layered BSDF following the Principled v2 description (public Cycles docs/Apache kernel for reference). Raster gets the cheap approximations. Node graph gains matching outputs. | XL |
 | 3.7 🟡 | **Shader nodes still missing**: normal map, bump, AO, bevel (rounded edges), attribute, object info (random per object), geometry (pointiness), light path, magic texture, IES texture, gabor; Blender-matching noise | Noise matched to Blender by measurement (rule 6). | L |

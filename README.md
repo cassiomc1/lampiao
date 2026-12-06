@@ -89,7 +89,7 @@ per frame) for the 0 alpha of the background to appear — `.jpg` has no alpha.
 | physics | pre-calculated rigid body simulation (rapier3d): falls, kicks, ramps, adjustable gravity |
 | light | sky occlusion (dark interiors), spherical light with radius, screen-space indirect (`gi`, one bounce) |
 | path tracing | `post.engine: "path"`: real bounces, glass with refraction, soft shadows, thin-lens DoF, mipmapped textures (no 1024² cap), relief and normal map, volumetric fog, motion blur, cel/toon and ink outline, denoiser; deterministic |
-| AOV passes | `post.aov`: depth (cm), normal, albedo, object and material id as PNG next to each frame, both engines |
+| AOV passes | `post.aov`: depth (cm/m), normal, albedo, object/material id, emission, environment, ao, shadow, mist, motion vector, cryptomatte (object/material) as PNG or EXR channels, both engines |
 | ray visibility | `vis` per object (camera, shadow, diffuse, glossy) |
 | post | mipmap bloom chain, exposure, AgX (3D LUT), 2× supersampling, film transparent (PNG with alpha) |
 | material node graph | JSON node graph per material (`nodes` + `out` in `materials.*`): coord, time, noise, voronoi, wave, checker,

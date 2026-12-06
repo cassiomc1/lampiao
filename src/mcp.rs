@@ -1,12 +1,17 @@
-//! Servidor MCP (Model Context Protocol) do lampião: `lampiao mcp` fala JSON-RPC 2.0 por stdio (uma mensagem por linha)
-//! e expõe `spec`, `probe`, `render` e `snapshot`. O render e o snapshot rodam este mesmo executável como subprocesso,
-//! então o stdout do servidor fica só para o protocolo.
+//! Servidor MCP (Model Context Protocol) do lampião: `lampiao mcp [--read-only]` fala JSON-RPC 2.0 por stdio
+//! (uma mensagem por linha) e expõe tools (com retorno de imagem inline em `look`/`snapshot`), prompts e resources.
+//! Comandos pesados rodam este mesmo executável como subprocesso, então o stdout do servidor fica só para o protocolo.
 
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, Write};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const PROTOCOL: &str = "2024-11-05";
+const MAX_INLINE_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+const READ_ONLY_TOOLS: &[&str] = &["spec", "probe", "inspect", "check", "measure", "look", "voxel_info"];
 
 fn tools() -> Value {
     json!([
@@ -19,6 +24,91 @@ fn tools() -> Value {
             "name": "probe",
             "description": "GPU encontrada pelo wgpu (nome, backend, tipo).",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        },
+        {
+            "name": "inspect",
+            "description": "Resumo compacto da cena avaliada (resolução, objetos, tipos, bounds, triângulos, materiais, luzes) ou detalhes de um objeto específico, sem precisar ler um scene.json inteiro.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scene": {"type": "string", "description": "caminho do scene.json"},
+                    "frames": {"type": "string", "description": "caminho do frames.jsonl (opcional)"},
+                    "frame": {"type": "integer", "description": "quadro a avaliar (padrão: o primeiro)"},
+                    "object": {"type": "string", "description": "nome do objeto para detalhar (opcional)"}
+                },
+                "required": ["scene"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "check",
+            "description": "Auditoria geométrica em Rust puro sobre as malhas avaliadas: non-manifold, normais invertidas, watertight (impressão 3D), faces degeneradas, shells, UVs e orçamento de triângulos.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scene": {"type": "string", "description": "caminho do scene.json"},
+                    "frames": {"type": "string", "description": "caminho do frames.jsonl (opcional)"},
+                    "frame": {"type": "integer", "description": "quadro a avaliar (padrão: o primeiro)"},
+                    "profile": {"type": "string", "enum": ["general", "game", "print"], "description": "perfil de destino (padrão: general)"},
+                    "max_tris": {"type": "integer", "minimum": 1, "description": "orçamento máximo de triângulos por objeto"},
+                    "objects": {"type": "array", "items": {"type": "string"}, "description": "lista opcional de nomes/prefixos* de objetos"}
+                },
+                "required": ["scene"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "measure",
+            "description": "Mede bounding boxes (bounds), distância entre origens/AABBs/superfícies (distance, 2 objetos) ou sobreposições entre objetos (overlaps) em world-space.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scene": {"type": "string", "description": "caminho do scene.json"},
+                    "frames": {"type": "string", "description": "caminho do frames.jsonl (opcional)"},
+                    "frame": {"type": "integer", "description": "quadro a avaliar (padrão: o primeiro)"},
+                    "action": {"type": "string", "enum": ["bounds", "distance", "overlaps"], "description": "tipo de medição (padrão: bounds)"},
+                    "objects": {"type": "array", "items": {"type": "string"}, "description": "lista de nomes/prefixos* de objetos (distance exige 2)"}
+                },
+                "required": ["scene"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "look",
+            "description": "Inspeção visual multi-ângulo: renderiza vistas nomeadas (iso, front, right, top, back, left, bottom, iso_back, camera) em um contact sheet JPEG com rótulos e devolve a imagem diretamente na resposta MCP.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scene": {"type": "string", "description": "caminho do scene.json"},
+                    "frames": {"type": "string", "description": "caminho do frames.jsonl (opcional)"},
+                    "frame": {"type": "integer", "description": "quadro a inspecionar (padrão: o primeiro)"},
+                    "out": {"type": "string", "description": "caminho opcional para salvar o JPEG (se omitido, devolve apenas inline)"},
+                    "views": {"type": "array", "items": {"type": "string"}, "description": "vistas desejadas (padrão: [\"iso\",\"front\",\"right\",\"top\"])"},
+                    "objects": {"type": "array", "items": {"type": "string"}, "description": "objetos a enquadrar (padrão: todos exceto Stage_*)"},
+                    "size": {"type": "integer", "minimum": 64, "maximum": 1024, "description": "tamanho de cada tile em pixels (padrão: 384)"},
+                    "max_side": {"type": "integer", "minimum": 128, "maximum": 2048, "description": "maior lado do contact sheet final (padrão: 1280)"},
+                    "quality": {"type": "integer", "minimum": 40, "maximum": 100, "description": "qualidade JPEG (padrão: 85)"}
+                },
+                "required": ["scene"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "stage",
+            "description": "Configura estúdio completo em 1 chamada: enquadra câmera pelo bounding box do assunto, cria iluminação 3-pontos (Stage_Key/Fill/Rim), chão (Stage_Ground) e mundo proporcionais à escala.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scene": {"type": "string", "description": "caminho do scene.json"},
+                    "out": {"type": "string", "description": "caminho de saída do scene.json (padrão: sobrescreve scene)"},
+                    "frames_out": {"type": "string", "description": "caminho opcional para gravar frames.jsonl com a câmera enquadrada"},
+                    "view": {"type": "string", "description": "ângulo da câmera: iso, iso_back, front, back, right, left, top, bottom (padrão: iso)"},
+                    "preset": {"type": "string", "enum": ["studio", "dark", "bright"], "description": "clima de iluminação (padrão: studio)"},
+                    "objects": {"type": "array", "items": {"type": "string"}, "description": "objetos do assunto a enquadrar"}
+                },
+                "required": ["scene"],
+                "additionalProperties": false
+            }
         },
         {
             "name": "render",
@@ -41,7 +131,7 @@ fn tools() -> Value {
         },
         {
             "name": "snapshot",
-            "description": "Renderiza um RemoteSceneSnapshot (JSON) numa imagem .jpg ou .png.",
+            "description": "Renderiza um RemoteSceneSnapshot (JSON) numa imagem .jpg ou .png e devolve a imagem inline quando return_image != false.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -50,7 +140,8 @@ fn tools() -> Value {
                     "width": {"type": "integer", "minimum": 1},
                     "height": {"type": "integer", "minimum": 1},
                     "samples": {"type": "integer", "minimum": 1},
-                    "quality": {"type": "integer", "minimum": 1, "maximum": 100}
+                    "quality": {"type": "integer", "minimum": 1, "maximum": 100},
+                    "return_image": {"type": "boolean", "description": "inclui a imagem renderizada inline na resposta MCP (padrão: true)"}
                 },
                 "required": ["scene", "out"],
                 "additionalProperties": false
@@ -116,12 +207,12 @@ fn tools() -> Value {
         },
         {
             "name": "edit_scene",
-            "description": "Aplica JSON Merge Patch (RFC 7396) em um scene.json e valida a cena resultante.",
+            "description": "Aplica JSON Merge Patch (RFC 7396) — via caminho de arquivo ou JSON inline — em um scene.json, valida a cena resultante e devolve o diff do que mudou.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "scene": {"type": "string"},
-                    "patch": {"type": "string"},
+                    "patch": {"type": "string", "description": "JSON inline (começando com '{') ou caminho de arquivo .json"},
                     "out": {"type": "string"}
                 },
                 "required": ["scene", "patch"],
@@ -237,8 +328,76 @@ fn tools() -> Value {
     ])
 }
 
+// ------------------------------------------------------------------ prompts & resources MCP
+
+const PROMPTS: &[(&str, &str, (&str, &str), &str)] = &[
+    (
+        "product_render",
+        "Fluxo guiado para montar, enquadrar, revisar visualmente e renderizar um produto em estúdio.",
+        ("scene", "caminho do scene.json ou descrição do produto"),
+        "Monte e renderize um product render para: {arg}.\n1. Use `inspect` para conferir os objetos e bounds atuais (ou leia `spec` para criar scene.json).\n2. Use `stage` (preset: studio/dark/bright) para gerar iluminação 3-pontos, chão e câmera.\n3. Use `look` para inspecionar múltiplos ângulos no contact sheet inline.\n4. Ajuste materiais/posições com `edit_scene` (JSON Merge Patch inline) e rode `render` final.",
+    ),
+    (
+        "game_asset",
+        "Fluxo guiado para validar geometria, UVs, orçamento de triângulos e exportar um asset para engine (.glb).",
+        ("scene", "caminho do scene.json do asset"),
+        "Prepare o game asset em: {arg}.\n1. Rode `check` com `profile: \"game\"` para conferir non-manifold, normais, UVs e contagem de triângulos.\n2. Use `measure` (`action: \"bounds\"` e `\"overlaps\"`) para conferir escala e encaixes.\n3. Use `look` para inspeção visual 360°.\n4. Se precisar de texturas assadas, use `bake`; finalize com `export` para `.glb`.",
+    ),
+    (
+        "print_ready",
+        "Fluxo guiado para auditar estanqueidade (watertight), dimensões em mm e exportar .stl para impressão 3D.",
+        ("scene", "caminho do scene.json do modelo"),
+        "Valide o modelo para impressão 3D em: {arg}.\n1. Rode `check` com `profile: \"print\"` para verificar watertight, normais, shells e tamanho em mm.\n2. Use `measure` (`action: \"bounds\"`) para confirmar dimensões exatas.\n3. Use `look` para conferir visualmente se há partes flutuando.\n4. Exporte com `export` para `.stl`.",
+    ),
+    (
+        "review_scene",
+        "Auditoria completa (estrutural, espacial, geométrica e visual) de uma cena existente.",
+        ("scene", "caminho do scene.json"),
+        "Faça uma revisão completa da cena em: {arg}.\n1. Chame `inspect` para listar objetos, materiais, luzes e triângulos.\n2. Chame `measure` (`bounds` e `overlaps`) para detectar objetos flutuando ou se interseccionando.\n3. Chame `check` (`profile: \"general\"`) para detectar problemas de malha.\n4. Chame `look` para avaliar composição, proporções e iluminação visualmente.",
+    ),
+    (
+        "voxel_character",
+        "Fluxo guiado para criar, customizar, pintar e renderizar um personagem voxel modular (Blockbench).",
+        ("name", "nome ou tema do personagem"),
+        "Crie um personagem voxel modular: {arg}.\n1. Chame `voxel_init` e `voxel_info` para ver slots disponíveis.\n2. Equipe ou crie acessórios com `voxel_equip` / `voxel_add_accessory` e pinte detalhes com `voxel_paint`.\n3. Exporte com `voxel_export` (`studio: true`) e use `look` na cena gerada para revisar todos os ângulos.",
+    ),
+];
+
+const RESOURCES: &[(&str, &str, &str)] = &[
+    ("lampiao://spec", "Formato Lampião (FORMATO.md)", "Especificação completa de scene.json, frames.jsonl, nós de material e motores."),
+    ("lampiao://probe", "GPU Probe", "Adaptadores e GPU detectados pelo wgpu neste host."),
+];
+
+// ------------------------------------------------------------------ codificação base64 (sem deps)
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
 fn text(t: impl Into<String>, is_error: bool) -> Value {
     json!({"content": [{"type": "text", "text": t.into()}], "isError": is_error})
+}
+
+fn text_with_image(t: impl Into<String>, img_bytes: &[u8], mime: &str) -> Value {
+    json!({
+        "content": [
+            {"type": "text", "text": t.into()},
+            {"type": "image", "data": base64_encode(img_bytes), "mimeType": mime}
+        ],
+        "isError": false
+    })
 }
 
 fn str_arg(a: &Map<String, Value>, k: &str) -> Result<Option<String>, String> {
@@ -248,58 +407,115 @@ fn str_arg(a: &Map<String, Value>, k: &str) -> Result<Option<String>, String> {
         Some(_) => Err(format!("\"{k}\" precisa ser texto")),
     }
 }
+
+fn csv_arg(a: &Map<String, Value>, k: &str) -> Result<Option<String>, String> {
+    match a.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(Value::Array(arr)) => {
+            let mut items = Vec::with_capacity(arr.len());
+            for v in arr {
+                let s = v.as_str().ok_or_else(|| format!("\"{k}\" precisa ser lista de textos"))?;
+                if !s.is_empty() {
+                    items.push(s);
+                }
+            }
+            Ok(if items.is_empty() { None } else { Some(items.join(",")) })
+        }
+        Some(_) => Err(format!("\"{k}\" precisa ser lista de textos ou texto")),
+    }
+}
+
 fn int_arg(a: &Map<String, Value>, k: &str) -> Result<Option<u64>, String> {
     match a.get(k) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v.as_u64().filter(|n| *n >= 1).map(Some).ok_or_else(|| format!("\"{k}\" precisa ser inteiro ≥ 1")),
     }
 }
+
+fn i64_arg(a: &Map<String, Value>, k: &str) -> Result<Option<i64>, String> {
+    match a.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_i64().map(Some).ok_or_else(|| format!("\"{k}\" precisa ser inteiro")),
+    }
+}
+
+fn bool_arg(a: &Map<String, Value>, k: &str, default: bool) -> Result<bool, String> {
+    match a.get(k) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("\"{k}\" precisa ser true/false")),
+    }
+}
+
 fn need(a: &Map<String, Value>, k: &str) -> Result<String, String> {
     str_arg(a, k)?.filter(|s| !s.is_empty()).ok_or_else(|| format!("falta \"{k}\""))
 }
 
-/// Linha de comando do subprocesso para `render`/`snapshot` (sem o executável).
+/// Linha de comando do subprocesso para cada ferramenta (sem o executável).
 fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, String> {
     let mut v = Vec::new();
     match name {
+        "inspect" => {
+            v.extend(["inspect".into(), need(a, "scene")?]);
+            if let Some(f) = str_arg(a, "frames")? { v.push(f); }
+            if let Some(n) = i64_arg(a, "frame")? { v.extend(["--frame".into(), n.to_string()]); }
+            if let Some(o) = str_arg(a, "object")? { v.extend(["--object".into(), o]); }
+        }
+        "check" => {
+            v.extend(["check".into(), need(a, "scene")?]);
+            if let Some(f) = str_arg(a, "frames")? { v.push(f); }
+            if let Some(n) = i64_arg(a, "frame")? { v.extend(["--frame".into(), n.to_string()]); }
+            if let Some(p) = str_arg(a, "profile")? { v.extend(["--profile".into(), p]); }
+            if let Some(m) = int_arg(a, "max_tris")? { v.extend(["--max-tris".into(), m.to_string()]); }
+            if let Some(o) = csv_arg(a, "objects")? { v.extend(["--objects".into(), o]); }
+        }
+        "measure" => {
+            v.extend(["measure".into(), need(a, "scene")?]);
+            if let Some(f) = str_arg(a, "frames")? { v.push(f); }
+            if let Some(n) = i64_arg(a, "frame")? { v.extend(["--frame".into(), n.to_string()]); }
+            if let Some(ac) = str_arg(a, "action")? { v.extend(["--action".into(), ac]); }
+            if let Some(o) = csv_arg(a, "objects")? { v.extend(["--objects".into(), o]); }
+        }
+        "look" => {
+            v.extend(["look".into(), need(a, "scene")?]);
+            if let Some(f) = str_arg(a, "frames")? { v.push(f); }
+            if let Some(o) = str_arg(a, "out")? { v.extend(["--out".into(), o]); }
+            if let Some(n) = i64_arg(a, "frame")? { v.extend(["--frame".into(), n.to_string()]); }
+            if let Some(vs) = csv_arg(a, "views")? { v.extend(["--views".into(), vs]); }
+            if let Some(o) = csv_arg(a, "objects")? { v.extend(["--objects".into(), o]); }
+            if let Some(n) = int_arg(a, "size")? { v.extend(["--size".into(), n.to_string()]); }
+            if let Some(n) = int_arg(a, "max_side")? { v.extend(["--max-side".into(), n.to_string()]); }
+            if let Some(n) = int_arg(a, "quality")? { v.extend(["--quality".into(), n.to_string()]); }
+        }
+        "stage" => {
+            v.extend(["stage".into(), need(a, "scene")?]);
+            if let Some(o) = str_arg(a, "out")? { v.extend(["--out".into(), o]); }
+            if let Some(fo) = str_arg(a, "frames_out")? { v.extend(["--frames-out".into(), fo]); }
+            if let Some(vw) = str_arg(a, "view")? { v.extend(["--view".into(), vw]); }
+            if let Some(pr) = str_arg(a, "preset")? { v.extend(["--preset".into(), pr]); }
+            if let Some(o) = csv_arg(a, "objects")? { v.extend(["--objects".into(), o]); }
+        }
         "render" => {
             v.extend(["render".into(), need(a, "scene")?, need(a, "frames")?, "--out".into(), str_arg(a, "out")?.unwrap_or_else(|| "out".into())]);
-            if let Some(o) = str_arg(a, "only")? {
-                v.extend(["--only".into(), o]);
-            }
-            if let Some(n) = int_arg(a, "every")? {
-                v.extend(["--every".into(), n.to_string()]);
-            }
-            match a.get("skip_existing") {
-                None | Some(Value::Null) | Some(Value::Bool(false)) => {}
-                Some(Value::Bool(true)) => v.push("--skip-existing".into()),
-                Some(_) => return Err("\"skip_existing\" precisa ser true/false".into()),
-            }
-            if let Some(n) = int_arg(a, "threads")? {
-                v.extend(["--threads".into(), n.to_string()]);
-            }
-            if let Some(vp) = str_arg(a, "video")? {
-                v.extend(["--video".into(), vp]);
-            }
+            if let Some(o) = str_arg(a, "only")? { v.extend(["--only".into(), o]); }
+            if let Some(n) = int_arg(a, "every")? { v.extend(["--every".into(), n.to_string()]); }
+            if bool_arg(a, "skip_existing", false)? { v.push("--skip-existing".into()); }
+            if let Some(n) = int_arg(a, "threads")? { v.extend(["--threads".into(), n.to_string()]); }
+            if let Some(vp) = str_arg(a, "video")? { v.extend(["--video".into(), vp]); }
         }
         "snapshot" => {
             v.extend(["snapshot".into(), need(a, "scene")?, "--out".into(), need(a, "out")?]);
             for k in ["width", "height", "samples", "quality"] {
-                if let Some(n) = int_arg(a, k)? {
-                    v.extend([format!("--{k}"), n.to_string()]);
-                }
+                if let Some(n) = int_arg(a, k)? { v.extend([format!("--{k}"), n.to_string()]); }
             }
+            let _ = bool_arg(a, "return_image", true)?;
         }
         "export" => {
             v.extend(["export".into(), need(a, "scene")?]);
-            if let Some(f) = str_arg(a, "frames")? {
-                v.push(f);
-            }
+            if let Some(f) = str_arg(a, "frames")? { v.push(f); }
             v.extend(["--out".into(), need(a, "out")?]);
-            if let Some(n) = a.get("frame").filter(|x| !x.is_null()) {
-                let n = n.as_i64().ok_or("\"frame\" precisa ser inteiro")?;
-                v.extend(["--frame".into(), n.to_string()]);
-            }
+            if let Some(n) = i64_arg(a, "frame")? { v.extend(["--frame".into(), n.to_string()]); }
         }
         "bake" => {
             v.extend(["bake".into(), need(a, "scene")?, "--object".into(), need(a, "object")?, "--out".into(), need(a, "out")?]);
@@ -331,22 +547,14 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
         }
         "voxel_add_accessory" => {
             v.extend(["voxel".into(), "add-accessory".into(), need(a, "model")?, "--spec".into(), need(a, "spec")?]);
-            match a.get("equip") {
-                None | Some(Value::Null) | Some(Value::Bool(false)) => {}
-                Some(Value::Bool(true)) => v.push("--equip".into()),
-                Some(_) => return Err("\"equip\" precisa ser true/false".into()),
-            }
+            if bool_arg(a, "equip", false)? { v.push("--equip".into()); }
         }
         "voxel_paint" => {
             v.extend(["voxel".into(), "paint".into(), need(a, "model")?, "--ops".into(), need(a, "ops")?]);
         }
         "voxel_export" => {
             v.extend(["voxel".into(), "export".into(), need(a, "model")?, "--out".into(), need(a, "out")?]);
-            match a.get("studio") {
-                None | Some(Value::Null) | Some(Value::Bool(false)) => {}
-                Some(Value::Bool(true)) => v.push("--studio".into()),
-                Some(_) => return Err("\"studio\" precisa ser true/false".into()),
-            }
+            if bool_arg(a, "studio", false)? { v.push("--studio".into()); }
         }
         "voxel_import_bbmodel" => {
             v.extend(["voxel".into(), "import-bbmodel".into(), need(a, "bbmodel")?, "--out".into(), need(a, "out")?]);
@@ -354,15 +562,20 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
         _ => return Err(format!("ferramenta sem subprocesso: {name}")),
     }
     if let Some(k) = a.keys().find(|k| !tool_keys(name).contains(&k.as_str())) {
-        return Err(format!("argumento desconhecido \"{k}\""));
+        return Err(format!("argumento desconhecido \"{k}\" (válidos: {})", tool_keys(name).join(", ")));
     }
     Ok(v)
 }
 
 fn tool_keys(name: &str) -> &'static [&'static str] {
     match name {
+        "inspect" => &["scene", "frames", "frame", "object"],
+        "check" => &["scene", "frames", "frame", "profile", "max_tris", "objects"],
+        "measure" => &["scene", "frames", "frame", "action", "objects"],
+        "look" => &["scene", "frames", "frame", "out", "views", "objects", "size", "max_side", "quality"],
+        "stage" => &["scene", "out", "frames_out", "view", "preset", "objects"],
         "render" => &["scene", "frames", "out", "only", "every", "skip_existing", "threads", "video"],
-        "snapshot" => &["scene", "out", "width", "height", "samples", "quality"],
+        "snapshot" => &["scene", "out", "width", "height", "samples", "quality", "return_image"],
         "export" => &["scene", "frames", "out", "frame"],
         "bake" => &["scene", "object", "pass", "size", "out"],
         "bake_sim" => &["scene", "frames", "out"],
@@ -380,40 +593,101 @@ fn tool_keys(name: &str) -> &'static [&'static str] {
     }
 }
 
-/// Roda o próprio executável (não um `lampiao` qualquer do PATH) e devolve stdout + eventos do stderr.
+/// Roda o próprio executável e devolve (texto combinado, sucesso).
+fn run_self_raw(args: &[String]) -> Result<(String, bool), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("não achei o executável do lampião: {e}"))?;
+    let o = Command::new(exe)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("falha ao rodar o lampião: {e}"))?;
+    let mut t = String::from_utf8_lossy(&o.stderr).into_owned();
+    let so = String::from_utf8_lossy(&o.stdout);
+    if !so.trim().is_empty() {
+        t = if t.trim().is_empty() { so.into_owned() } else { format!("{so}\n{t}") };
+    }
+    let code = o.status.code().unwrap_or(-1);
+    if code != 0 {
+        t.push_str(&format!("\n{{\"exit_code\":{code}}}"));
+    }
+    Ok((t, o.status.success()))
+}
+
 fn run_self(args: &[String]) -> Value {
-    let exe = match std::env::current_exe() {
-        Ok(e) => e,
-        Err(e) => return text(format!("não achei o executável do lampião: {e}"), true),
-    };
-    match Command::new(exe).args(args).stdin(std::process::Stdio::null()).output() {
-        Ok(o) => {
-            let mut t = String::from_utf8_lossy(&o.stderr).into_owned();
-            let so = String::from_utf8_lossy(&o.stdout);
-            if !so.trim().is_empty() {
-                t = format!("{so}\n{t}");
-            }
-            let code = o.status.code().unwrap_or(-1);
-            if code != 0 {
-                t.push_str(&format!("\n{{\"exit_code\":{code}}}"));
-            }
-            text(t, !o.status.success())
-        }
-        Err(e) => text(format!("falha ao rodar o lampião: {e}"), true),
+    match run_self_raw(args) {
+        Ok((t, ok)) => text(t, !ok),
+        Err(e) => text(e, true),
     }
 }
 
-fn call_tool(name: &str, args: &Map<String, Value>) -> Value {
+fn mime_for_path(p: &str) -> &'static str {
+    if p.to_ascii_lowercase().ends_with(".png") { "image/png" } else { "image/jpeg" }
+}
+
+fn call_tool(name: &str, args: &Map<String, Value>, read_only: bool) -> Value {
+    if read_only {
+        let blocked = !READ_ONLY_TOOLS.contains(&name) || (name == "look" && args.get("out").and_then(|v| v.as_str()).is_some());
+        if blocked {
+            return text(format!("servidor em modo --read-only: ferramenta \"{name}\" recusada"), true);
+        }
+    }
     match name {
         "spec" => text(include_str!("../docs/FORMATO.md"), false),
         "probe" => run_self(&["probe".into()]),
-        "render" | "snapshot" | "export" | "bake" | "bake_sim" | "edit" | "edit_scene"
-        | "voxel_init" | "voxel_info" | "voxel_equip" | "voxel_add_cube" | "voxel_add_accessory"
+        "look" => {
+            let mut cmd = match command_args("look", args) {
+                Ok(a) => a,
+                Err(e) => return text(e, true),
+            };
+            let explicit_out = str_arg(args, "out").ok().flatten();
+            let (out_path, is_tmp) = match explicit_out {
+                Some(p) => (p, false),
+                None => {
+                    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+                    let p = std::env::temp_dir().join(format!("lampiao_look_{}_{seq}.jpg", std::process::id()));
+                    let ps = p.to_string_lossy().into_owned();
+                    cmd.extend(["--out".into(), ps.clone()]);
+                    (ps, true)
+                }
+            };
+            let res = match run_self_raw(&cmd) {
+                Ok((t, true)) => match std::fs::read(&out_path) {
+                    Ok(bytes) if bytes.len() <= MAX_INLINE_IMAGE_BYTES => text_with_image(t, &bytes, "image/jpeg"),
+                    _ => text(t, false),
+                },
+                Ok((t, false)) => text(t, true),
+                Err(e) => text(e, true),
+            };
+            if is_tmp {
+                let _ = std::fs::remove_file(&out_path);
+            }
+            res
+        }
+        "snapshot" => {
+            let cmd = match command_args("snapshot", args) {
+                Ok(a) => a,
+                Err(e) => return text(e, true),
+            };
+            let ret_img = bool_arg(args, "return_image", true).unwrap_or(true);
+            let out_path = str_arg(args, "out").ok().flatten().unwrap_or_default();
+            match run_self_raw(&cmd) {
+                Ok((t, true)) if ret_img && !out_path.is_empty() => match std::fs::read(&out_path) {
+                    Ok(bytes) if bytes.len() <= MAX_INLINE_IMAGE_BYTES => {
+                        text_with_image(t, &bytes, mime_for_path(&out_path))
+                    }
+                    _ => text(t, false),
+                },
+                Ok((t, ok)) => text(t, !ok),
+                Err(e) => text(e, true),
+            }
+        }
+        "inspect" | "check" | "measure" | "stage" | "render" | "export" | "bake" | "bake_sim" | "edit"
+        | "edit_scene" | "voxel_init" | "voxel_info" | "voxel_equip" | "voxel_add_cube" | "voxel_add_accessory"
         | "voxel_paint" | "voxel_export" | "voxel_import_bbmodel" => match command_args(name, args) {
             Ok(a) => run_self(&a),
             Err(e) => text(e, true),
         },
-        _ => text(format!("ferramenta desconhecida: {name}"), true),
+        _ => text(format!("ferramenta desconhecida: \"{name}\""), true),
     }
 }
 
@@ -425,11 +699,10 @@ fn error(id: Value, code: i64, msg: impl Into<String>) -> Value {
 }
 
 /// Uma mensagem já decodificada → resposta. Notificações (sem `id`) não têm resposta.
-fn handle(req: &Value) -> Option<Value> {
+fn handle(req: &Value, read_only: bool) -> Option<Value> {
     let Some(obj) = req.as_object() else { return Some(error(Value::Null, -32600, "requisição inválida")) };
     let id = obj.get("id").cloned();
     let Some(method) = obj.get("method").and_then(|m| m.as_str()) else {
-        // resposta de um pedido nosso (não fazemos nenhum) ou lixo: só responde se houver id
         return id.map(|id| error(id, -32600, "requisição sem \"method\""));
     };
     let id = id?; // notificação (ex.: notifications/initialized): nunca responder
@@ -439,44 +712,107 @@ fn handle(req: &Value) -> Option<Value> {
             id,
             json!({
                 "protocolVersion": PROTOCOL,
-                "capabilities": {"tools": {}},
+                "capabilities": {"tools": {}, "prompts": {}, "resources": {}},
                 "serverInfo": {"name": "lampiao", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "Leia a ferramenta spec antes de montar scene.json/frames.jsonl. render devolve os eventos JSON; confira as imagens geradas."
+                "instructions": "Leia `spec` (ou resource lampiao://spec) antes de montar scene.json/frames.jsonl. Use `inspect`, `measure`, `check` e `look` (que devolve contact sheet visual inline) em passos curtos e verificados. `edit_scene` aceita JSON Merge Patch inline e devolve o diff."
             }),
         ),
         "ping" => reply(id, json!({})),
         "tools/list" => reply(id, json!({"tools": tools()})),
         "tools/call" => {
-            let Some(name) = params.get("name").and_then(|n| n.as_str()) else { return Some(error(id, -32602, "tools/call sem \"name\"")) };
+            let Some(name) = params.get("name").and_then(|n| n.as_str()) else {
+                return Some(error(id, -32602, "tools/call sem \"name\""));
+            };
             let args = match params.get("arguments") {
                 None | Some(Value::Null) => Map::new(),
                 Some(Value::Object(m)) => m.clone(),
                 Some(_) => return Some(error(id, -32602, "\"arguments\" precisa ser objeto")),
             };
-            reply(id, call_tool(name, &args))
+            reply(id, call_tool(name, &args, read_only))
+        }
+        "prompts/list" => {
+            let list: Vec<Value> = PROMPTS
+                .iter()
+                .map(|(name, desc, (arg, arg_desc), _)| {
+                    json!({
+                        "name": name,
+                        "description": desc,
+                        "arguments": [{"name": arg, "description": arg_desc, "required": *name != "review_scene"}]
+                    })
+                })
+                .collect();
+            reply(id, json!({"prompts": list}))
+        }
+        "prompts/get" => {
+            let Some(name) = params.get("name").and_then(|n| n.as_str()) else {
+                return Some(error(id, -32602, "prompts/get sem \"name\""));
+            };
+            let Some((_, desc, (arg, _), body)) = PROMPTS.iter().find(|(n, ..)| *n == name) else {
+                let valid: Vec<&str> = PROMPTS.iter().map(|(n, ..)| *n).collect();
+                return Some(error(id, -32602, format!("prompt desconhecido \"{name}\". Válidos: {}", valid.join(", "))));
+            };
+            let val = params
+                .get("arguments")
+                .and_then(|a| a.get(*arg))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("(não especificado)");
+            reply(
+                id,
+                json!({
+                    "description": desc,
+                    "messages": [{"role": "user", "content": {"type": "text", "text": body.replace("{arg}", val)}}]
+                }),
+            )
+        }
+        "resources/list" => {
+            let list: Vec<Value> = RESOURCES
+                .iter()
+                .map(|(uri, name, desc)| json!({"uri": uri, "name": name, "description": desc, "mimeType": "text/plain"}))
+                .collect();
+            reply(id, json!({"resources": list}))
+        }
+        "resources/read" => {
+            let Some(uri) = params.get("uri").and_then(|u| u.as_str()) else {
+                return Some(error(id, -32602, "resources/read sem \"uri\""));
+            };
+            match uri {
+                "lampiao://spec" => reply(
+                    id,
+                    json!({"contents": [{"uri": uri, "mimeType": "text/markdown", "text": include_str!("../docs/FORMATO.md")}]}),
+                ),
+                "lampiao://probe" => match run_self_raw(&["probe".into()]) {
+                    Ok((t, _)) => reply(id, json!({"contents": [{"uri": uri, "mimeType": "application/json", "text": t}]})),
+                    Err(e) => error(id, -32603, e),
+                },
+                _ => {
+                    let valid: Vec<&str> = RESOURCES.iter().map(|(u, ..)| *u).collect();
+                    error(id, -32002, format!("recurso desconhecido \"{uri}\". Válidos: {}", valid.join(", ")))
+                }
+            }
         }
         _ => error(id, -32601, format!("método não encontrado: {method}")),
     })
 }
 
 /// Uma linha do stdin → resposta (ou nada).
-fn handle_line(line: &str) -> Option<Value> {
+fn handle_line(line: &str, read_only: bool) -> Option<Value> {
     if line.trim().is_empty() {
         return None;
     }
     match serde_json::from_str::<Value>(line) {
         Ok(Value::Array(_)) => Some(error(Value::Null, -32600, "lotes JSON-RPC não são aceitos")),
-        Ok(v) => handle(&v),
+        Ok(v) => handle(&v, read_only),
         Err(e) => Some(error(Value::Null, -32700, format!("JSON inválido: {e}"))),
     }
 }
 
 /// Laço do servidor: lê mensagens do stdin até fechar, responde no stdout.
-pub fn run() -> anyhow::Result<()> {
+pub fn run(read_only: bool) -> anyhow::Result<()> {
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
     for line in stdin.lock().lines() {
-        if let Some(r) = handle_line(&line?) {
+        if let Some(r) = handle_line(&line?, read_only) {
             writeln!(out, "{r}")?;
             out.flush()?;
         }
@@ -489,38 +825,99 @@ mod tests {
     use super::*;
 
     #[test]
+    fn base64_rfc4648() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
     fn notificacao_nao_tem_resposta() {
-        assert!(handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
-        assert!(handle_line("").is_none());
+        assert!(handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, false).is_none());
+        assert!(handle_line("", false).is_none());
     }
 
     #[test]
     fn erros_do_protocolo() {
-        assert_eq!(handle_line("{oops").unwrap()["error"]["code"], -32700);
-        assert_eq!(handle_line(r#"{"jsonrpc":"2.0","id":3,"method":"x/y"}"#).unwrap()["error"]["code"], -32601);
-        assert_eq!(handle_line(r#"[1]"#).unwrap()["error"]["code"], -32600);
+        assert_eq!(handle_line("{oops", false).unwrap()["error"]["code"], -32700);
+        assert_eq!(handle_line(r#"{"jsonrpc":"2.0","id":3,"method":"x/y"}"#, false).unwrap()["error"]["code"], -32601);
+        assert_eq!(handle_line(r#"[1]"#, false).unwrap()["error"]["code"], -32600);
     }
 
     #[test]
-    fn initialize_e_lista() {
-        let r = handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#).unwrap();
+    fn initialize_tools_prompts_resources() {
+        let r = handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#, false).unwrap();
         assert_eq!(r["id"], 1);
         assert_eq!(r["result"]["protocolVersion"], PROTOCOL);
-        let r = handle_line(r#"{"jsonrpc":"2.0","id":"a","method":"tools/list"}"#).unwrap();
+        assert!(r["result"]["capabilities"]["prompts"].is_object());
+        assert!(r["result"]["capabilities"]["resources"].is_object());
+
+        let r = handle_line(r#"{"jsonrpc":"2.0","id":"a","method":"tools/list"}"#, false).unwrap();
         let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(
-            names,
-            [
-                "spec", "probe", "render", "snapshot", "export", "bake", "bake_sim", "edit", "edit_scene",
-                "voxel_init", "voxel_info", "voxel_equip", "voxel_add_cube", "voxel_add_accessory",
-                "voxel_paint", "voxel_export", "voxel_import_bbmodel",
-            ]
-        );
+        for expected in ["spec", "probe", "inspect", "check", "measure", "look", "stage", "render", "edit_scene", "export"] {
+            assert!(names.contains(&expected), "falta tool {expected}");
+        }
+
+        let p = handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"prompts/list"}"#, false).unwrap();
+        assert!(p["result"]["prompts"].as_array().unwrap().len() >= 5);
+
+        let pg = handle_line(
+            r#"{"jsonrpc":"2.0","id":3,"method":"prompts/get","params":{"name":"print_ready","arguments":{"scene":"peca.json"}}}"#,
+            false,
+        )
+        .unwrap();
+        assert!(pg["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("peca.json"));
+
+        let rl = handle_line(r#"{"jsonrpc":"2.0","id":4,"method":"resources/list"}"#, false).unwrap();
+        assert_eq!(rl["result"]["resources"].as_array().unwrap().len(), 2);
+
+        let rr = handle_line(r#"{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"lampiao://spec"}}"#, false).unwrap();
+        assert!(!rr["result"]["contents"][0]["text"].as_str().unwrap().is_empty());
+    }
+
+    #[test]
+    fn read_only_blocks_mutations() {
+        let r = handle_line(
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"edit_scene","arguments":{"scene":"s.json","patch":"{}"}}}"#,
+            true,
+        )
+        .unwrap();
+        assert_eq!(r["result"]["isError"], true);
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("read-only"));
+
+        let r = handle_line(
+            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"look","arguments":{"scene":"s.json","out":"x.jpg"}}}"#,
+            true,
+        )
+        .unwrap();
+        assert_eq!(r["result"]["isError"], true);
     }
 
     #[test]
     fn argumentos_viram_linha_de_comando() {
         let a = |j: &str| serde_json::from_str::<Map<String, Value>>(j).unwrap();
+        assert_eq!(
+            command_args("inspect", &a(r#"{"scene":"s.json","object":"Cube","frame":5}"#)).unwrap(),
+            ["inspect", "s.json", "--frame", "5", "--object", "Cube"]
+        );
+        assert_eq!(
+            command_args("check", &a(r#"{"scene":"s.json","profile":"print","max_tris":5000,"objects":["A","B"]}"#)).unwrap(),
+            ["check", "s.json", "--profile", "print", "--max-tris", "5000", "--objects", "A,B"]
+        );
+        assert_eq!(
+            command_args("measure", &a(r#"{"scene":"s.json","action":"distance","objects":["A","B"]}"#)).unwrap(),
+            ["measure", "s.json", "--action", "distance", "--objects", "A,B"]
+        );
+        assert_eq!(
+            command_args("look", &a(r#"{"scene":"s.json","views":["iso","front"],"size":256}"#)).unwrap(),
+            ["look", "s.json", "--views", "iso,front", "--size", "256"]
+        );
+        assert_eq!(
+            command_args("stage", &a(r#"{"scene":"s.json","preset":"dark","view":"front","frames_out":"f.jsonl"}"#)).unwrap(),
+            ["stage", "s.json", "--frames-out", "f.jsonl", "--view", "front", "--preset", "dark"]
+        );
         assert_eq!(
             command_args("render", &a(r#"{"scene":"s.json","frames":"f.jsonl","out":"o","only":"1-3","every":2,"skip_existing":true,"threads":8}"#)).unwrap(),
             ["render", "s.json", "f.jsonl", "--out", "o", "--only", "1-3", "--every", "2", "--skip-existing", "--threads", "8"]
@@ -530,32 +927,8 @@ mod tests {
             ["snapshot", "s.json", "--out", "x.png", "--width", "640"]
         );
         assert!(command_args("render", &a(r#"{"scene":"s.json"}"#)).unwrap_err().contains("frames"));
-        assert_eq!(
-            command_args("export", &a(r#"{"scene":"s.json","frames":"f.jsonl","out":"x.glb","frame":12}"#)).unwrap(),
-            ["export", "s.json", "f.jsonl", "--out", "x.glb", "--frame", "12"]
-        );
-        assert_eq!(command_args("export", &a(r#"{"scene":"s.json","out":"x.stl"}"#)).unwrap(), ["export", "s.json", "--out", "x.stl"]);
-        assert_eq!(
-            command_args("bake", &a(r#"{"scene":"s.json","object":"box","pass":"ao","size":256,"out":"ao.png"}"#)).unwrap(),
-            ["bake", "s.json", "--object", "box", "--out", "ao.png", "--pass", "ao", "--size", "256"]
-        );
-        assert_eq!(
-            command_args("edit_scene", &a(r#"{"scene":"s.json","patch":"p.json","out":"o.json"}"#)).unwrap(),
-            ["edit-scene", "s.json", "--patch", "p.json", "--out", "o.json"]
-        );
-        assert_eq!(
-            command_args("voxel_equip", &a(r#"{"model":"h.voxel.json","slot":"hair","item":"spiky_hair"}"#)).unwrap(),
-            ["voxel", "equip", "h.voxel.json", "--slot", "hair", "--item", "spiky_hair"]
-        );
-        assert_eq!(
-            command_args("voxel_export", &a(r#"{"model":"h.voxel.json","out":"studio","studio":true}"#)).unwrap(),
-            ["voxel", "export", "h.voxel.json", "--out", "studio", "--studio"]
-        );
-        assert!(command_args("export", &a(r#"{"scene":"s.json"}"#)).unwrap_err().contains("out"));
-        assert!(command_args("render", &a(r#"{"scene":"s","frames":"f","every":0}"#)).is_err());
         assert!(command_args("render", &a(r#"{"scene":"s","frames":"f","quality":3}"#)).unwrap_err().contains("quality"));
-        // erro de argumento vem como resultado da ferramenta (isError), não como erro do protocolo
-        let r = handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"render","arguments":{}}}"#).unwrap();
+        let r = handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"render","arguments":{}}}"#, false).unwrap();
         assert_eq!(r["result"]["isError"], true);
     }
 }

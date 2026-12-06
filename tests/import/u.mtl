@@ -1,0 +1,93 @@
+newmtl n0
+Kd 0.5 0.5 0.5
+
+illum 0
+newmtl n1
+Kd 0.5 0.5 0.5
+
+illum 1
+newmtl n2
+Kd 0.5 0.5 0.5
+
+illum 2
+newmtl n3
+Kd 0.5 0.5 0.5
+
+illum 3
+newmtl n4
+Kd 0.5 0.5 0.5
+
+illum 4
+newmtl n5
+Kd 0.5 0.5 0.5
+
+illum 5
+newmtl n6
+Kd 0.5 0.5 0.5
+
+illum 6
+newmtl n7
+Kd 0.5 0.5 0.5
+
+illum 7
+newmtl n8
+Kd 0.5 0.5 0.5
+
+illum 8
+newmtl n9
+Kd 0.5 0.5 0.5
+
+illum 9
+newmtl n10
+Kd 0.5 0.5 0.5
+
+illum 10
+newmtl nn
+Kd 0.5 0.5 0.5
+
+newmtl ks
+Kd 0.5 0.5 0.5
+Ks 0.2 0.2 0.2
+illum 2
+newmtl ns0
+Kd 0.5 0.5 0.5
+Ns 0
+illum 2
+newmtl i1
+Kd 0.5 0.5 0.5
+Ns 490
+illum 1
+newmtl i4
+Kd 0.5 0.5 0.5
+Ns 490
+illum 4
+newmtl i9
+Kd 0.5 0.5 0.5
+Ns 490
+d 0.3
+illum 9
+newmtl ix
+Kd 0.5 0.5 0.5
+Ns 2000
+newmtl a
+Kd 0.5 0.5 0.5
+Ns 250
+d 0.5
+Ke 1 0.5 0
+illum 2
+newmtl b
+Kd 0.5 0.5 0.5
+Ns 900
+Tr 0.25
+illum 3
+newmtl c
+Kd 0.5 0.5 0.5
+Pr 0.4
+Pm 0.6
+Ns 10
+illum 2
+newmtl trd
+Kd 0.5 0.5 0.5
+d 0.4
+Tr 0.3
+illum 2

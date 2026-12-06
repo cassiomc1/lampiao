@@ -340,6 +340,37 @@ pub enum Prim {
     },
     /// malha bruta (ponte do Blender): u32 nv, u32 ni, nv×(pos3, nrm3, uv2) f32, ni×u32 — little-endian
     Raw { path: String },
+    /// OBJ (+MTL): Y para cima no arquivo, como o importador do Blender
+    Obj {
+        path: String,
+        #[serde(default = "d_up_y")]
+        up: crate::import::Up,
+    },
+    Ply {
+        path: String,
+        #[serde(default)]
+        up: crate::import::Up,
+    },
+    Stl {
+        path: String,
+        #[serde(default)]
+        up: crate::import::Up,
+    },
+}
+
+fn d_up_y() -> crate::import::Up { crate::import::Up::Y }
+
+impl Prim {
+    /// Arquivo importado (caminho, formato, eixo para cima).
+    pub fn file(&self) -> Option<(&str, crate::import::Fmt, crate::import::Up)> {
+        use crate::import::Fmt;
+        match self {
+            Prim::Obj { path, up } => Some((path, Fmt::Obj, *up)),
+            Prim::Ply { path, up } => Some((path, Fmt::Ply, *up)),
+            Prim::Stl { path, up } => Some((path, Fmt::Stl, *up)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Deserialize, Clone, Debug)]

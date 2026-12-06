@@ -39,7 +39,7 @@ pub const FEATURES: &[Feat] = &[
     Feat { key: "dof", what: "depth of field (`fstop`)", raster: Approx("post blur by depth"), path: Yes },
     Feat { key: "vis_cam_shadow", what: "`vis.cam`, `vis.shadow`", raster: Yes, path: Yes },
     Feat { key: "vis_diffuse_glossy", what: "`vis.diffuse`, `vis.glossy`", raster: Yes, path: No },
-    Feat { key: "geometry", what: "primitives, GLB (skin, shape keys), raw, text, grass, rain, instances", raster: Yes, path: Yes },
+    Feat { key: "geometry", what: "primitives, GLB (skin, shape keys), OBJ/PLY/STL, raw, text, grass, rain, instances", raster: Yes, path: Yes },
     Feat { key: "aov", what: "AOV passes (`post.aov`)", raster: Yes, path: Yes },
     Feat { key: "post", what: "bloom, exposure, AgX looks, transparent film", raster: Yes, path: Yes },
 ];

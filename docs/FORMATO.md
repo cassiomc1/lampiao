@@ -114,7 +114,7 @@ from height texture (UV or box), procedural plaster, and GLB normal maps. Same l
 | depth of field (`fstop`) | approx. (post blur by depth) | yes |
 | `vis.cam`, `vis.shadow` | yes | yes |
 | `vis.diffuse`, `vis.glossy` | yes | **no** (warn) |
-| primitives, GLB (skin, shape keys), raw, text, grass, rain, instances | yes | yes |
+| primitives, GLB (skin, shape keys), OBJ/PLY/STL, raw, text, grass, rain, instances | yes | yes |
 | AOV passes (`post.aov`) | yes | yes |
 | bloom, exposure, AgX looks, transparent film | yes | yes |
 <!-- parity:end -->
@@ -279,7 +279,7 @@ The object's index in the list is the id used in `frames.jsonl`.
 | `kind` | fields |
 |---|---|
 | `empty` | — (group / pivot) |
-| `mesh` | `mesh`: `{"prim":"box","size":[x,y,z]}` · `{"prim":"plane","size":[x,y]}` · `{"prim":"cyl","r":..,"r2":..,"h":..,"v":12}` · `{"prim":"sphere","r":..,"segs":24}` · `{"prim":"raw","path":"meshes/x.bin"}` (raw mesh: u32 nv, u32 ni, nv×(pos3,nrm3,uv2) f32, ni×u32, little-endian; UV origin top); `mat`; `modifiers` (below) |
+| `mesh` | `mesh`: `{"prim":"box","size":[x,y,z]}` · `{"prim":"plane","size":[x,y]}` · `{"prim":"cyl","r":..,"r2":..,"h":..,"v":12}` · `{"prim":"sphere","r":..,"segs":24}` · `{"prim":"raw","path":"meshes/x.bin"}` (raw mesh: u32 nv, u32 ni, nv×(pos3,nrm3,uv2) f32, ni×u32, little-endian; UV origin top); `{"prim":"obj","path":"chair.obj"}` · `{"prim":"ply","path":..}` · `{"prim":"stl","path":..}` (files, below); `mat`; `modifiers` (below) |
 | `glb` | `path`; `anim` (name or index of file animation: skeleton/skin and node animation), `anim_speed` (1), `anim_offset` (s), `anim_loop` (true); `flame`: `[bright0, bright1, height0, height1]` makes the light-and-high part of the texture become emission (painted flame) with strength `emit_k` |
 | `light` | `type` POINT/SPOT/SUN/AREA, `energy` (W), `color`, `size`, `spot` (total angle, rad), `blend`, `shadow` — calibrated against reference (1/(d²+r²) falloff, area = lambertian emitter P/π) |
 | `fog` | volumetric fog box: `size`, `dens` [min, max], `col`, `aniso`, `noise` |
@@ -339,6 +339,30 @@ differ in the last bits across GPUs. A missing material or one without `out.heig
 ```json
 {"name": "pebble", "kind": "mesh", "mesh": {"prim": "box", "size": [1, 1, 0.6]}, "mat": "stone",
  "modifiers": [{"type": "crease", "weight": 0.5}, {"type": "subdivision", "levels": 2}, {"type": "smooth_by_angle"}]}
+```
+
+Imported files (`prim` `obj`, `ply`, `stl`; optional `up`: `"y"` or `"z"`, default `"y"` for OBJ and `"z"` for
+PLY/STL, as Blender's importers). The mesh keeps the file's faces (quads, n-gons), so modifiers see them as Blender
+does. OBJ: Y-up is turned into Z-up in the mesh (Blender does it in the object rotation); vertices follow the file's
+indexing; with any `vn` in the file the file normals are used (sharp where they differ; a corner without `vn` takes
+the face normal), otherwise `s` groups choose smooth/flat;
+`usemtl` sets the face material. Without the object's `mat` the MTL materials are used (`Kd` base, 0.8 if absent;
+roughness `Pr`, else 1 − √(Ns/1000), and without `Ns` 0 for `illum 2` and 1 otherwise; metallic `Pm`, else 1 for
+`illum` 3–8; alpha `d`; emission `Ke`; `map_Kd` as base color, `map_Bump`/`bump`/`norm` as a normal map, like Blender,
+at strength 1 (`-bm` is ignored); texture paths are relative to the MTL, `\` works as a separator, PNG and JPEG only);
+`mtllib` takes the whole line as one name (spaces allowed), else each word. Faces with no `usemtl` take the scene's
+default material; a `usemtl` name missing from the MTL gets Blender's default (0.8 gray, roughness 1). With `mat` set, it covers the whole
+mesh. PLY (ascii, binary little/big endian): vertices as in the file (not welded), `nx ny nz` give smooth shading
+with those normals, otherwise flat; UV from `s t`, `u v` or `texture_u texture_v`. STL (ascii or binary): vertices
+welded by exact position, flat faces, no UV. Vertex counts, face sizes, positions, UVs, normals and MTL values match
+Blender 5.3's importers (unit tests in `src/import.rs`). A missing or broken mesh file is a load error (with the line
+for OBJ); a missing MTL or texture, unsupported maps (`map_Ks`, `map_Ns`, `map_d`, …) and PLY vertex colors are
+`warn` events. Not in yet: vertex colors, texture options (`-s`, `-o`), separate objects per OBJ `o`, physics
+colliders from the file mesh (use `rigid.size`/`radius`).
+
+```json
+{"name": "chair", "kind": "mesh", "mesh": {"prim": "obj", "path": "models/chair.obj"},
+ "modifiers": [{"type": "subdivision", "levels": 1}]}
 ```
 
 Ray visibility, common to any object:

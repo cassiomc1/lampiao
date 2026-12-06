@@ -32,6 +32,8 @@ pub struct ExpMat {
     pub transm: f32,
     pub blend: bool,
     pub mask: bool,
+    /// amostragem pixel-art (`GL_NEAREST` = 9728) no glTF
+    pub nearest: bool,
     /// imagens (índices em `ExpScene::imgs`): cor (sRGB), normal, metal/rugosidade (G/B), emissão (sRGB)
     pub img: [Option<usize>; 4],
 }
@@ -193,20 +195,33 @@ fn glb(sc: &ExpScene) -> Result<(Vec<u8>, Stats)> {
     // imagens e texturas (só as usadas)
     let mut images = Vec::new();
     let mut textures = Vec::new();
-    let mut tex_of: HashMap<usize, usize> = HashMap::new();
+    let mut tex_of: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut img_of: HashMap<usize, usize> = HashMap::new();
+    let mut any_nearest = false;
     let mut ext_used: Vec<&str> = Vec::new();
     let mut materials = Vec::new();
     for (k, m) in sc.mats.iter().enumerate() {
+        let samp_ix = if m.nearest { 1usize } else { 0usize };
         let mut tex = |i: Option<usize>, bin: &mut Vec<u8>, images: &mut Vec<Value>, textures: &mut Vec<Value>| -> Result<Option<usize>> {
             let Some(i) = i.filter(|_| used_mats[k]) else { return Ok(None) };
-            if let Some(&t) = tex_of.get(&i) {
+            if samp_ix == 1 {
+                any_nearest = true;
+            }
+            if let Some(&t) = tex_of.get(&(i, samp_ix)) {
                 return Ok(Some(t));
             }
-            let (b, mime) = img_bytes(&sc.imgs[i])?;
-            let v = view(bin, &b, None);
-            images.push(json!({"bufferView": v, "mimeType": mime}));
-            textures.push(json!({"source": images.len() - 1, "sampler": 0}));
-            tex_of.insert(i, textures.len() - 1);
+            let src_ix = if let Some(&ix) = img_of.get(&i) {
+                ix
+            } else {
+                let (b, mime) = img_bytes(&sc.imgs[i])?;
+                let v = view(bin, &b, None);
+                images.push(json!({"bufferView": v, "mimeType": mime}));
+                let ix = images.len() - 1;
+                img_of.insert(i, ix);
+                ix
+            };
+            textures.push(json!({"source": src_ix, "sampler": samp_ix}));
+            tex_of.insert((i, samp_ix), textures.len() - 1);
             Ok(Some(textures.len() - 1))
         };
         let mut pbr = json!({"baseColorFactor": m.base, "roughnessFactor": m.rough, "metallicFactor": m.metal});
@@ -271,7 +286,11 @@ fn glb(sc: &ExpScene) -> Result<(Vec<u8>, Stats)> {
     if !images.is_empty() {
         doc["images"] = json!(images);
         doc["textures"] = json!(textures);
-        doc["samplers"] = json!([{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}]);
+        let mut samplers = vec![json!({"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497})];
+        if any_nearest {
+            samplers.push(json!({"magFilter": 9728, "minFilter": 9728, "wrapS": 10497, "wrapT": 10497}));
+        }
+        doc["samplers"] = json!(samplers);
     }
     if !ext_used.is_empty() {
         doc["extensionsUsed"] = json!(ext_used);
@@ -448,8 +467,8 @@ mod tests {
     fn cena() -> ExpScene {
         let caixa = Rc::new(crate::geom::make_box([1.0, 2.0, 3.0]));
         let mats = vec![
-            ExpMat { name: "verde vivo".into(), base: [0.2, 0.7, 0.3, 1.0], rough: 0.25, metal: 0.0, emit: [0.0; 3], transm: 0.0, blend: false, mask: false, img: [None; 4] },
-            ExpMat { name: "lâmpada".into(), base: [1.0, 1.0, 1.0, 0.5], rough: 0.6, metal: 0.4, emit: [4.0, 2.0, 0.0], transm: 0.0, blend: true, mask: false, img: [Some(0), None, None, None] },
+            ExpMat { name: "verde vivo".into(), base: [0.2, 0.7, 0.3, 1.0], rough: 0.25, metal: 0.0, emit: [0.0; 3], transm: 0.0, blend: false, mask: false, nearest: false, img: [None; 4] },
+            ExpMat { name: "lâmpada".into(), base: [1.0, 1.0, 1.0, 0.5], rough: 0.6, metal: 0.4, emit: [4.0, 2.0, 0.0], transm: 0.0, blend: true, mask: false, nearest: false, img: [Some(0), None, None, None] },
         ];
         let img = ImgSrc::Rgba { w: 2, h: 2, rgba: Rc::new(vec![255; 16]) };
         ExpScene {

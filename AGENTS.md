@@ -17,7 +17,8 @@ minimalist dark-theme 3D GUI is available via `--features gui` with `lampiao ui 
 5. Check results by images (contact sheet with ffmpeg `tile`), not just by exit code.
 
 As an MCP server: `lampiao mcp` (stdio) exposes `spec`, `probe`, `render` (including `--video`), `snapshot`, `export`,
-`bake`, `bake_sim`, `edit`, and `edit_scene` with the same options; use absolute paths.
+`bake`, `bake_sim`, `edit`, `edit_scene`, and modular voxel/Blockbench tools (`voxel_init`, `voxel_info`, `voxel_equip`,
+`voxel_add_cube`, `voxel_add_accessory`, `voxel_paint`, `voxel_export`, `voxel_import_bbmodel`); use absolute paths.
 
 Animation: besides per-frame values in frames.jsonl, `scene.json` can carry `"anim"` keyframe curves (bezier, easings,
 extrapolation) on objects, bones, shape keys, materials (including node-graph inputs:

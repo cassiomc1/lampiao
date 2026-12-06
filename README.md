@@ -15,6 +15,9 @@ cargo build --release
 ./target/release/lampiao render scene.json frames.jsonl --out frames --video out.avi
 ./target/release/lampiao edit edit.json --out edit_out
 ./target/release/lampiao edit-scene scene.json --patch patch.json --out scene_v2.json
+./target/release/lampiao voxel init hero.voxel.json --name hero
+./target/release/lampiao voxel equip hero.voxel.json --slot hair --item spiky_hair
+./target/release/lampiao voxel export hero.voxel.json --out studio_out --studio
 ./target/release/lampiao export scene.json frames.jsonl --frame 24 --out scene.glb
 ./target/release/lampiao bake scene.json --object Cube --pass normal --size 1024 --out normal.png
 ./target/release/lampiao bake-sim scene.json frames.jsonl --out sim_cache
@@ -83,12 +86,13 @@ An optional pure-Rust 3D studio (`winit` + `egui` + `egui-wgpu` on `wgpu 23`) wi
 | **Animation & Rigging** | `anim` Bezier F-Curves (Blender handles, easings, extrapolation, `cycles`/`noise`), 16 `constraints` with topological sort & cycle detection, `drivers` (safe math expressions on objects/bones/morphs/materials), 2-bone & FABRIK **IK**, **Actions/NLA** strips, skeleton **retarget** (Mixamo/VRM/Rigify), and per-frame GLB bone poses & shape keys |
 | **Physics & Simulations** | Rigid bodies (`active`/`passive`/`kinematic` via `rapier3d`) + `joints` (`fixed`/`revolute`/`spherical`/`prismatic`), GPU-instanced deterministic `particles` + `.lptc` cache (`bake-sim`), XPBD `cloth` & `soft_body`, 3D Eulerian `smoke`/fire, and SPH + Surface Nets `liquid` |
 | **Compositor, Video & Audio** | Float RGBA `compositor` (`exposure`, `color_balance`, `hue_sat`, `blur`, `glare`, `vignette`, `lens_distortion`, `sharpen`, `mix_color`), pure-Rust `.avi` (MJPEG) & `.y4m` video (`--video`), non-linear sequencer (`lampiao edit`) with fades/wipes/burned-in `.srt` subtitles, and 48 kHz stereo WAV `audio` mixdown |
+| **Voxel / Blockbench Studio** | Modular Minecraft-style character builder (`lampiao voxel` + 8 MCP tools): cuboids with Box-UV & Per-Face UV, pixel-art atlas painter, swappable accessory slots (`hair`, `outfit`, `backpack`, `accessory`), `nearest`-neighbor GPU/glTF sampling, `.bbmodel` (Blockbench 4.x) import/export, modular `.glb`, and `--studio` turnaround scenes |
 | **UV Baking & CLI Patching** | `lampiao bake` (UV-space `albedo`/`normal`/`ao`/`rough`/`emit` with 4 px dilation) and `lampiao edit-scene` (RFC 7396 JSON Merge Patch with schema validation) |
 | **Optional Dark-Theme GUI** | `lampiao ui [scene.json]` (`--features gui`): pure-Rust `winit` + `egui` + `egui-wgpu` minimalist dark studio with orbital viewport, gizmos, `G`/`R`/`S` modal transforms, `Tab` mesh edit mode, Outliner, 5-tab Inspector, visual Shader/Geometry Node editor, Timeline, Sequencer, and hot-reload |
 
 ## MCP Server
 
-`lampiao mcp` speaks MCP (JSON-RPC 2.0 over stdio) exposing `spec`, `probe`, `render` (including `--video`), `snapshot`, `export`, `bake`, `bake_sim`, `edit`, and `edit_scene`. Prefer absolute paths.
+`lampiao mcp` speaks MCP (JSON-RPC 2.0 over stdio) exposing `spec`, `probe`, `render` (including `--video`), `snapshot`, `export`, `bake`, `bake_sim`, `edit`, `edit_scene`, and modular voxel/Blockbench tools (`voxel_init`, `voxel_info`, `voxel_equip`, `voxel_add_cube`, `voxel_add_accessory`, `voxel_paint`, `voxel_export`, `voxel_import_bbmodel`). Prefer absolute paths.
 
 ```bash
 claude mcp add lampiao -- /path/to/lampiao/target/release/lampiao mcp

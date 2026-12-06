@@ -456,8 +456,79 @@ def translate_modifiers(mods):
                 'angle': round(float(getattr(m, 'angle_limit', math.radians(30))), 5),
                 'clamp_overlap': bool(getattr(m, 'use_clamp_overlap', True)),
             })
+        elif t == 'DECIMATE':
+            out.append({'type': 'decimate', 'ratio': round(float(getattr(m, 'ratio', 0.5)), 5)})
+        elif t == 'REMESH':
+            out.append({'type': 'remesh', 'voxel_size': round(float(getattr(m, 'voxel_size', 0.1)), 5), 'smooth': bool(getattr(m, 'use_smooth_shade', True))})
+        elif t == 'SCREW':
+            out.append({
+                'type': 'screw',
+                'angle': round(float(getattr(m, 'angle', math.tau)), 5),
+                'steps': int(getattr(m, 'steps', 16)),
+                'screw_offset': round(float(getattr(m, 'screw_offset', 0.0)), 5),
+                'axis': str(getattr(m, 'axis', 'Z')).lower(),
+            })
+        elif t == 'SKIN':
+            out.append({'type': 'skin', 'radius': 0.05})
         elif t == 'ARMATURE':
             pass  # tratado pelo exportador de skeleton/GLB
+        else:
+            unsupported.append(t)
+    return out, unsupported
+
+
+def translate_constraints(obj, obj_index_map):
+    """Traduz constraints de objeto do Blender para a lista `constraints` do lampião."""
+    out = []
+    unsupported = []
+    ax_map = {
+        'TRACK_X': '+x', 'TRACK_Y': '+y', 'TRACK_Z': '+z',
+        'TRACK_NEGATIVE_X': '-x', 'TRACK_NEGATIVE_Y': '-y', 'TRACK_NEGATIVE_Z': '-z',
+        'UP_X': '+x', 'UP_Y': '+y', 'UP_Z': '+z',
+        'FORWARD_X': '+x', 'FORWARD_Y': '+y', 'FORWARD_Z': '+z',
+        'FORWARD_NEGATIVE_X': '-x', 'FORWARD_NEGATIVE_Y': '-y', 'FORWARD_NEGATIVE_Z': '-z',
+    }
+    for c in getattr(obj, 'constraints', []):
+        if getattr(c, 'mute', False):
+            continue
+        t = c.type
+        inf = round(float(getattr(c, 'influence', 1.0)), 5)
+        tgt_obj = getattr(c, 'target', None)
+        tgt = obj_index_map.get(tgt_obj.name) if tgt_obj else None
+        if t in ('COPY_LOCATION', 'COPY_ROTATION', 'COPY_SCALE') and tgt is not None:
+            d = {'type': t.lower(), 'target': tgt, 'axes': [bool(c.use_x), bool(c.use_y), bool(c.use_z)], 'influence': inf}
+            if t == 'COPY_LOCATION':
+                d['offset'] = bool(getattr(c, 'use_offset', False))
+            out.append(d)
+        elif t == 'COPY_TRANSFORMS' and tgt is not None:
+            out.append({'type': 'copy_transforms', 'target': tgt, 'influence': inf})
+        elif t == 'TRACK_TO' and tgt is not None:
+            out.append({
+                'type': 'track_to', 'target': tgt,
+                'track_axis': ax_map.get(getattr(c, 'track_axis', 'TRACK_NEGATIVE_Z'), '-z'),
+                'up_axis': ax_map.get(getattr(c, 'up_axis', 'UP_Y'), '+y'),
+                'influence': inf,
+            })
+        elif t == 'DAMPED_TRACK' and tgt is not None:
+            out.append({'type': 'damped_track', 'target': tgt, 'track_axis': ax_map.get(getattr(c, 'track_axis', 'TRACK_NEGATIVE_Z'), '-z'), 'influence': inf})
+        elif t == 'FOLLOW_PATH' and tgt is not None:
+            out.append({
+                'type': 'follow_path', 'target': tgt,
+                'offset': round(float(getattr(c, 'offset_factor', 0.0)), 5),
+                'follow_curve': bool(getattr(c, 'use_curve_follow', False)),
+                'forward_axis': ax_map.get(getattr(c, 'forward_axis', 'FORWARD_X'), '+x'),
+                'up_axis': ax_map.get(getattr(c, 'up_axis', 'UP_Z'), '+z'),
+                'influence': inf,
+            })
+        elif t == 'CHILD_OF' and tgt is not None:
+            out.append({'type': 'child_of', 'target': tgt, 'influence': inf})
+        elif t == 'FLOOR' and tgt is not None:
+            out.append({'type': 'floor', 'target': tgt, 'offset': round(float(getattr(c, 'offset', 0.0)), 5), 'influence': inf})
+        elif t == 'LIMIT_DISTANCE' and tgt is not None:
+            mode = {'LIMITDIST_INSIDE': 'inside', 'LIMITDIST_OUTSIDE': 'outside', 'LIMITDIST_ONSURFACE': 'on_surface'}.get(getattr(c, 'limit_mode', ''), 'inside')
+            out.append({'type': 'limit_distance', 'target': tgt, 'distance': round(float(getattr(c, 'distance', 1.0)), 5), 'mode': mode, 'influence': inf})
+        elif t == 'STRETCH_TO' and tgt is not None:
+            out.append({'type': 'stretch_to', 'target': tgt, 'rest_length': round(float(getattr(c, 'rest_length', 1.0)), 5), 'influence': inf})
         else:
             unsupported.append(t)
     return out, unsupported

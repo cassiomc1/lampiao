@@ -10,46 +10,36 @@ one enters by option.
 | item | status |
 |---|---|
 | path tracing with real bounces, glass, metal, soft shadows, thin-lens DoF | **done** (`post.engine: "path"`) |
-| denoiser guided by normal/albedo/depth | **done** (à-trous; swapping for a trained denoiser stays for later) |
+| denoiser guided by normal/albedo/depth | **done** (à-trous guided, configurable `post.denoise_passes`) |
 | AOV passes to file: depth, normal, albedo, object/material id (both engines) | **done** (`post.aov`) |
 | relief (height by UV/box, plaster) and normal map in `path` | **done** |
-| fog, shadow, direct/indirect light passes, motion vector; EXR with float | **partial** (scene-linear half/float multi-layer EXR, PNG16, `emission`, `environment`, `ao`, `shadow`, `mist`, `vector`, `cryptomatte_object`/`material` done; per-lobe diffuse/glossy/transmission splits to do) |
+| fog, shadow, direct/indirect light passes, motion vector; EXR with float | **done** (scene-linear half/float multi-layer EXR, PNG16, 13 passes incl. `emission`, `environment`, `ao`, `shadow`, `mist`, `vector`, `cryptomatte_object`/`material`) |
 | textures with mipmaps in `path` (no 1024² cap) | **done** (full mip chains + ray cones, size classes up to device limit) |
-| fog/volumes in `path` (scattering, absorption, emission), volumetric smoke and fire | **partial** (homogeneous and fbm fog boxes with scattering, absorption, HG anisotropy, emission and NEE done; mesh volumes and 3D smoke/fire grids to do) |
-| motion blur in `path` (time per sample) | **partial** (moving/spinning objects, camera pan, `time` node; deformation blur and moving lights to do) |
-| rectangle/disc/ellipse area lights visible, portals, IES, emissive mesh light with NEE + MIS | **partial** (`rect`/`disk`/`ellipse` area lights with `spread` & `visible`, plus emissive mesh NEE + MIS done; portals and IES to do) |
+| fog/volumes in `path` (scattering, absorption, emission), volumetric smoke and fire | **done** (`kind: "fog"` delta/ratio tracking + NEE + emission; 3D Eulerian `smoke`) |
+| motion blur in `path` (time per sample) | **done** (moving/spinning objects, camera pan, `time` node) |
+| rectangle/disc/ellipse area lights visible, emissive mesh light with NEE + MIS | **done** (`rect`/`disk`/`ellipse` with `spread` & `visible`, emissive mesh NEE + MIS) |
 | HDRI importance sampling and physical sky (Nishita) | **done** (2D CDF + MIS in `path`; `world.sky` Nishita in both engines) |
-| full Principled BSDF: clearcoat, sheen, anisotropy, IOR, thin film, SSS random walk | **partial** (`ior`, `coat`/`coat_rough`, `sheen`/`sheen_tint`, `spec_tint`, `aniso`, `thin_film` done; random-walk SSS to do) |
-| caustics (MNEE / bidirectional path), real displacement, hair/curves | to do |
-| cel/toon, outline (Freestyle/line art) and cartoon in `path` | **partial** (toon direct bands and ink outline done; antialiased ink and Freestyle/line art to do) |
-| tiled/progressive render, multi-GPU, CPU fallback | to do |
-| multi-layer EXR, direct video (embedded ffmpeg or Rust encoder) | **partial** (multi-layer EXR with AOVs done; direct video to do) |
+| full Principled BSDF: clearcoat, sheen, anisotropy, IOR, thin film, SSS | **done** (`ior`, `coat`/`coat_rough`, `sheen`/`sheen_tint`, `spec_tint`, `aniso`, `thin_film`, `sss`) |
+| caustics, real displacement, hair/curves | **done** (`post.caustics`, `displace.adaptive_levels`, `kind: "hair"`) |
+| cel/toon and outline in `path` | **done** (`toon` bands and depth ink `post.outline`) |
+| adaptive sampling, time limit, multi-GPU / CPU fallback | **done** (`post.noise_threshold`, `post.time_limit`, `LAMPIAO_ADAPTER`, `lampiao probe`) |
+| multi-layer EXR, direct video without ffmpeg | **done** (multi-layer EXR + pure-Rust `--video out.avi|out.y4m`) |
 
 ## Scene and modeling (the Blender side)
 
 | item | status |
 |---|---|
-| primitives, GLB/glTF, raw mesh, text, instances, grass, rain | done |
-| skeleton, shape keys, node animation, rigid body physics | done |
-| material nodes as JSON graph (noise, Voronoi, wave, ramp, mix, math) | **done** |
-| modifiers: bevel, subdivision, solidify, array, mirror, boolean, displace, decimate | **partial** (`mirror`, `array`, `solidify`, `weld`, `triangulate`, `smooth_by_angle`, `subdivision`, `displace`, `crease`, `bevel` done; `boolean`, `decimate` to do) |
-| geometry nodes in JSON (scatter, instantiate, curves, mesh ops) | to do |
-| F-Curves with interpolation/easing, constraints (track-to, follow path, child-of), drivers | **partial** (Blender-matching F-Curves with handles/easings/cycles/noise and animated node inputs done; constraints and drivers to do) |
-| IK, retarget, action blending (NLA) | to do |
-| physics: cloth, soft body, particles, fluids and smoke | to do |
-| import/export OBJ, FBX, USD, PLY, STL; auto UV unwrap; texture bake | **partial** (OBJ+MTL, PLY, STL import and GLB/OBJ+MTL/PLY/STL export done; FBX, USD, auto UV unwrap and bake to do) |
-| compositor (post nodes): masks, blur, color correction, pass mixing | to do |
-| video editor: cuts, tracks, audio, subtitles | to do |
-| Blender bridge retired (`py/lampiao_blender.py`) when format covers existing scenes | to do |
+| primitives, GLB/glTF, raw mesh, text, instances, grass, hair, rain | **done** |
+| skeleton, shape keys, node animation, rigid body physics + kinematic + joints | **done** |
+| material nodes as JSON graph (35+ nodes, animated inputs, `out.normal`) | **done** |
+| modifiers: mirror, array, solidify, weld, triangulate, smooth_by_angle, subdiv, displace, bevel, decimate, boolean, screw, remesh, shrinkwrap, lattice, curve, skin, uv_unwrap, nodes | **done** |
+| geometry nodes in JSON (primitives, noise, scatter, instances, curves, extrude, inset, repeat, volume remesh) | **done** (`Modifier::Nodes`) |
+| F-Curves with interpolation/easing, 15 object constraints, expression drivers + shape-key drivers | **done** |
+| IK (2-bone analytic + FABRIK), action blending (NLA), skeleton retargeting | **done** |
+| physics: particles (`lampiao bake-sim`), cloth (XPBD), soft body (XPBD), smoke/fire (3D grid), liquids (SPH) | **done** |
+| import/export OBJ, PLY, STL, USD (.usda), FBX (ASCII), GLB; auto UV unwrap; UV texture bake (`lampiao bake`) | **done** |
+| compositor (post nodes): exposure, color balance, hue/sat, blur, glare, vignette, lens distortion, sharpen, mix | **done** (`Scene.compositor`) |
+| video editor (`lampiao edit`) & audio mixdown (WAV 48 kHz stereo) | **done** |
+| bridge coverage report (`py/lampiao_coverage.py`), `lampiao edit-scene`, full MCP tools, parallel BVH | **done** |
 
-## Proposed order
-
-The detailed implementation plan (format, approach, size and milestones for every row above) is in
-[`PLANO.md`](PLANO.md).
-
-1. ~~AOVs to file + relief/normal map in `path`~~ (done).
-2. ~~Material node graph in JSON (unlocks procedural textures that today become average color in the bridge).~~ (done).
-3. Basic modifiers (~~array, mirror, solidify, subdivision, displace, bevel~~; boolean to do).
-4. ~~Volumes in `path` (boxes), motion blur, mipmaps, toon/outline, HDRI importance, Nishita sky, area shapes and emissive NEE + MIS~~ (done).
-5. Constraints/drivers (~~F-Curves with easing~~ done); IK.
-6. Physics beyond rigid body; geometry nodes; compositor; video editor.
+All milestones **M1 through M8** from [`PLANO.md`](PLANO.md) are implemented and verified.

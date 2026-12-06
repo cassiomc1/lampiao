@@ -171,21 +171,50 @@ pub fn build_bvh(tris: &[Tri]) -> (Vec<Node>, Vec<u32>) {
     if n == 0 {
         return (Vec::new(), order);
     }
-    let bb: Vec<(Vec3, Vec3, Vec3)> = tris
-        .iter()
-        .map(|t| {
-            let mut lo = t.p[0].min(t.p[1]).min(t.p[2]);
-            let mut hi = t.p[0].max(t.p[1]).max(t.p[2]);
-            // em movimento: a caixa cobre o triângulo durante todo o obturador (o caminho é linear)
-            if let Some(d) = t.d {
-                for j in 0..3 {
-                    lo = lo.min(t.p[j] + d[j]);
-                    hi = hi.max(t.p[j] + d[j]);
-                }
+    let bb: Vec<(Vec3, Vec3, Vec3)> = if n >= 4096 {
+        // cálculo paralelo de bounding boxes (item 7.6) mantendo ordem determinística
+        let nt = std::thread::available_parallelism().map(|x| x.get()).unwrap_or(4).min(8);
+        let chunk = n.div_ceil(nt);
+        let mut parts: Vec<Vec<(Vec3, Vec3, Vec3)>> = vec![Vec::new(); nt];
+        std::thread::scope(|sc| {
+            for (ci, slot) in parts.iter_mut().enumerate() {
+                let s0 = ci * chunk;
+                let s1 = ((ci + 1) * chunk).min(n);
+                if s0 >= s1 { continue; }
+                let slice = &tris[s0..s1];
+                sc.spawn(move || {
+                    *slot = slice.iter().map(|t| {
+                        let mut lo = t.p[0].min(t.p[1]).min(t.p[2]);
+                        let mut hi = t.p[0].max(t.p[1]).max(t.p[2]);
+                        if let Some(d) = t.d {
+                            for j in 0..3 {
+                                lo = lo.min(t.p[j] + d[j]);
+                                hi = hi.max(t.p[j] + d[j]);
+                            }
+                        }
+                        (lo, hi, (lo + hi) * 0.5)
+                    }).collect();
+                });
             }
-            (lo, hi, (lo + hi) * 0.5)
-        })
-        .collect();
+        });
+        parts.into_iter().flatten().collect()
+    } else {
+        tris
+            .iter()
+            .map(|t| {
+                let mut lo = t.p[0].min(t.p[1]).min(t.p[2]);
+                let mut hi = t.p[0].max(t.p[1]).max(t.p[2]);
+                // em movimento: a caixa cobre o triângulo durante todo o obturador (o caminho é linear)
+                if let Some(d) = t.d {
+                    for j in 0..3 {
+                        lo = lo.min(t.p[j] + d[j]);
+                        hi = hi.max(t.p[j] + d[j]);
+                    }
+                }
+                (lo, hi, (lo + hi) * 0.5)
+            })
+            .collect()
+    };
     let mut nodes: Vec<Node> = Vec::with_capacity(2 * n / 2 + 1);
     nodes.push(Node::default());
     // (nó, início, fim)

@@ -179,7 +179,17 @@ pub struct Post {
     /// faixa do passe `mist`: [início, profundidade] em metros (padrão [5, 25])
     #[serde(default = "d_mist")]
     pub mist: [f32; 2],
+    /// path: cáusticas refrativas (3.12), passos do denoiser (3.13, padrão 3), limiar adaptativo e tempo limite em s (3.14)
+    #[serde(default)]
+    pub caustics: bool,
+    #[serde(default = "d_dn_passes")]
+    pub denoise_passes: u32,
+    #[serde(default)]
+    pub noise_threshold: f32,
+    #[serde(default)]
+    pub time_limit: f32,
 }
+fn d_dn_passes() -> u32 { 5 }
 fn d_engine() -> String { "raster".into() }
 fn d_samples() -> u32 { 64 }
 fn d_max_bounces() -> u32 { 8 }
@@ -197,7 +207,7 @@ fn d_shadow_res() -> u32 { 1024 }
 fn d_mist() -> [f32; 2] { [5.0, 25.0] }
 impl Default for Post {
     fn default() -> Self {
-        Post { bloom: d_bloom(), bloom_threshold: d_bloom_th(), look: d_look(), bounce: d_bounce(), gi: 0.0, transparent: false, fog_steps: d_fog_steps(), shadow_res: d_shadow_res(), shadow_layers: d_shadow_layers(), fog_border_dark: false, sky_probes: d_sky_probes(), motion_blur: 0.0, mb_samples: d_mb_samples(), outline: 0.0, outline_px: d_outline_px(), gravity: 1.0, outline_color: [0.0; 3], engine: d_engine(), samples: d_samples(), max_bounces: d_max_bounces(), clamp: d_clamp(), denoise: true, aov: Vec::new(), mist: d_mist() }
+        Post { bloom: d_bloom(), bloom_threshold: d_bloom_th(), look: d_look(), bounce: d_bounce(), gi: 0.0, transparent: false, fog_steps: d_fog_steps(), shadow_res: d_shadow_res(), shadow_layers: d_shadow_layers(), fog_border_dark: false, sky_probes: d_sky_probes(), motion_blur: 0.0, mb_samples: d_mb_samples(), outline: 0.0, outline_px: d_outline_px(), gravity: 1.0, outline_color: [0.0; 3], engine: d_engine(), samples: d_samples(), max_bounces: d_max_bounces(), clamp: d_clamp(), denoise: true, aov: Vec::new(), mist: d_mist(), caustics: false, denoise_passes: d_dn_passes(), noise_threshold: 0.0, time_limit: 0.0 }
     }
 }
 
@@ -317,6 +327,9 @@ pub enum Kind {
         blend: f32,
         #[serde(default = "yes")]
         shadow: bool,
+        /// grupo de light linking (item 3.16)
+        #[serde(default)]
+        group: Option<String>,
     },
     Fog {
         size: [f32; 3],
@@ -417,7 +430,26 @@ pub enum Kind {
     },
     /// sistema de partículas determinístico (item 4.1)
     Particles(crate::particles::ParticleSpec),
+    /// cabelo / pelo em fios multi-segmento (item 3.11)
+    Hair {
+        size: [f32; 2],
+        count: u32,
+        #[serde(default = "d_len")]
+        length: f32,
+        #[serde(default = "d_rad")]
+        radius: f32,
+        #[serde(default = "d_hair_segs")]
+        segments: u32,
+        #[serde(default)]
+        curl: f32,
+        #[serde(default)]
+        droop: f32,
+        mat: Option<String>,
+        #[serde(default)]
+        seed: u32,
+    },
 }
+fn d_hair_segs() -> u32 { 5 }
 fn yes() -> bool { true }
 fn d_curve_res() -> u32 { 24 }
 fn d_tsize() -> f32 { 0.2 }
@@ -512,6 +544,9 @@ pub struct Object {
     /// visibilidade aos raios (Cycles: Object > Visibility), para os dois lados: câmera/sombra e o que o objeto recebe
     #[serde(default)]
     pub vis: Vis,
+    /// grupo de light linking (item 3.16)
+    #[serde(default)]
+    pub light_group: Option<String>,
     /// restrições (constraints) avaliadas após o parentesco em ordem topológica
     #[serde(default)]
     pub constraints: Vec<crate::constraints::Constraint>,
@@ -532,10 +567,16 @@ pub struct Vis {
     pub diffuse: bool,
     #[serde(default = "d_true")]
     pub glossy: bool,
+    /// holdout (recorta o objeto como alfa 0 no render, item 3.16)
+    #[serde(default)]
+    pub holdout: bool,
+    /// shadow catcher (item 3.16)
+    #[serde(default)]
+    pub shadow_catcher: bool,
 }
 impl Default for Vis {
     fn default() -> Self {
-        Vis { cam: true, shadow: true, diffuse: true, glossy: true }
+        Vis { cam: true, shadow: true, diffuse: true, glossy: true, holdout: false, shadow_catcher: false }
     }
 }
 impl Vis {

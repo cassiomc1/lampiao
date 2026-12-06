@@ -599,6 +599,10 @@ impl World {
                     let md = Rc::new(crate::mesh::debug_roundtrip(geom::make_grass(*size, *count, *length, *radius, *seed + i as u32)));
                     parts.push((md, mid(mat), format!("grass{i}")));
                 }
+                Kind::Hair { size, count, length, radius, segments, curl, droop, mat, seed } => {
+                    let md = Rc::new(geom::make_hair(*size, *count, *length, *radius, *segments, *curl, *droop, *seed + i as u32));
+                    parts.push((md, mid(mat), format!("hair{i}")));
+                }
                 Kind::Glb { path, flame, .. } => {
                     let p = resolve(path);
                     let g = match glb_cache.get(&p) {
@@ -1566,7 +1570,7 @@ impl World {
             fstop: self.cam.fstop,
             focus: self.cam.focus,
             samples: sc.post.samples,
-            max_bounces: sc.post.max_bounces,
+            max_bounces: if sc.post.caustics { sc.post.max_bounces.max(12) } else { sc.post.max_bounces },
             clamp: sc.post.clamp,
             seed: f.f as u32,
             env: [self.env[0], self.env[1], self.env[2], if self.env_tex.has_cdf && self.env[0] > 0.0 { 1.0 } else { 0.0 }],
@@ -1574,6 +1578,8 @@ impl World {
             cam_bg: self.cam_bg,
             transparent: sc.post.transparent,
             denoise: sc.post.denoise,
+            denoise_passes: sc.post.denoise_passes,
+            time_limit: sc.post.time_limit,
             time: f.t.unwrap_or(f.f as f32 / sc.fps),
             mb: self.mb_open.as_ref().map(|(_, e, g, d)| (*e, *g, *d)),
             ngp: &self.ngp,
@@ -1794,7 +1800,7 @@ mod tests {
 
     #[test]
     fn visibilidade_vira_bits_para_o_shader() {
-        let v = crate::scene::Vis { cam: true, shadow: false, diffuse: false, glossy: true };
+        let v = crate::scene::Vis { cam: true, shadow: false, diffuse: false, glossy: true, ..Default::default() };
         assert_eq!(v.bits(), 1.0);
         assert_eq!(crate::scene::Vis::default().bits(), 0.0);
         let g = crate::scene::Vis { glossy: false, ..crate::scene::Vis::default() };

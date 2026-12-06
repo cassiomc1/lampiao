@@ -148,6 +148,35 @@ pub struct Compiled {
     /// WGSL de todos os grafos + `node_graph`/`node_height` (sempre presentes, mesmo sem grafo)
     pub wgsl: String,
     pub graphs: HashMap<String, Graph>,
+    /// entradas animadas, na ordem das posições de `ngp` (o buffer de parâmetros dos grafos)
+    pub params: Vec<Param>,
+}
+
+/// Entradas de nó animadas (por curva em `anim` ou por `mat.<m>.nodes` em frames.jsonl): (material, nó, entrada).
+/// Só elas leem o buffer `ngp`; as demais continuam constantes no código gerado.
+pub type Anim = std::collections::BTreeSet<(String, String, String)>;
+
+/// Uma entrada animada: onde está e o valor da cena (antes de qualquer quadro).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Param {
+    pub mat: String,
+    pub node: String,
+    pub input: String,
+    /// 1 = número, 3 = vetor/cor
+    pub dim: usize,
+    pub init: [f32; 4],
+}
+
+/// Nº de componentes de uma entrada de nó (1 número, 3 vetor/cor), para curvas e quadros que a animam.
+pub fn input_dim(m: &Material, node: &str, input: &str) -> anyhow::Result<usize> {
+    let n = m.nodes.as_ref().and_then(|ns| ns.get(node)).ok_or_else(|| anyhow!("nó \"{node}\" não existe no material"))?;
+    let ty = n.get("type").and_then(|t| t.as_str()).ok_or_else(|| anyhow!("nó \"{node}\" sem \"type\""))?;
+    let spec = SPECS.iter().find(|s| s.ty == ty).ok_or_else(|| anyhow!("nó \"{node}\": tipo \"{ty}\" desconhecido"))?;
+    let k = alias(ty, input);
+    let (_, t, _) = spec.ins.iter().find(|i| i.0 == k).ok_or_else(|| {
+        anyhow!("nó \"{node}\" ({ty}): \"{input}\" não é uma entrada animável (entradas {:?})", spec.ins.iter().map(|i| i.0).collect::<Vec<_>>())
+    })?;
+    Ok(if *t == T::F { 1 } else { 3 })
 }
 
 /// Código vazio: nenhum material com grafo (probe, testes).
@@ -170,23 +199,28 @@ fn gen_dispatch(ids: &[(u32, bool)]) -> String {
     s
 }
 
-/// Compila os grafos dos materiais (na ordem dada; ids 1, 2, …).
-pub fn compile(mats: &[(&String, &Material)]) -> anyhow::Result<Compiled> {
+/// Compila os grafos dos materiais (na ordem dada; ids 1, 2, …). `anim`: entradas que mudam com o tempo.
+pub fn compile(mats: &[(&String, &Material)], anim: &Anim) -> anyhow::Result<Compiled> {
     let mut wgsl = String::new();
     let mut graphs = HashMap::new();
     let mut ids = Vec::new();
+    let mut params = Vec::new();
+    for (mat, node, input) in anim {
+        let m = mats.iter().find(|(n, _)| *n == mat).ok_or_else(|| anyhow!("entrada animada {mat}.nodes.{node}.{input}: material \"{mat}\" não existe"))?;
+        input_dim(m.1, node, input).with_context(|| format!("material \"{mat}\": entrada animada nodes.{node}.{input}"))?;
+    }
     for (name, m) in mats {
         if m.nodes.is_none() && m.out.is_none() {
             continue;
         }
         let id = ids.len() as u32 + 1;
-        let (code, sets) = compile_one(id, m).with_context(|| format!("material \"{name}\""))?;
+        let (code, sets) = compile_one(id, name, m, anim, &mut params).with_context(|| format!("material \"{name}\""))?;
         wgsl.push_str(&code);
         ids.push((id, sets & F_HEIGHT != 0));
         graphs.insert((*name).clone(), Graph { id, sets });
     }
     wgsl.push_str(&gen_dispatch(&ids));
-    Ok(Compiled { wgsl, graphs })
+    Ok(Compiled { wgsl, graphs, params })
 }
 
 struct Node<'a> {
@@ -200,6 +234,8 @@ struct Ctx<'a> {
     nodes: Vec<Node<'a>>,
     ix: HashMap<&'a str, usize>,
     mat: &'a Material,
+    /// (nó, entrada) animada → posição em `ngp`
+    slots: HashMap<(usize, &'static str), usize>,
 }
 
 fn lit(x: f64) -> anyhow::Result<String> {
@@ -331,6 +367,10 @@ impl<'a> Ctx<'a> {
         for (iname, t, def) in sp.ins {
             let given = n.obj.iter().find(|(key, _)| alias(sp.ty, key) == *iname).map(|x| x.1);
             linked.push(given.is_some());
+            if let Some(i) = self.slots.get(&(k, *iname)) {
+                a.push(if *t == T::F { format!("ngp[{i}u].x") } else { format!("ngp[{i}u].xyz") });
+                continue;
+            }
             a.push(match given {
                 Some(v) => self.value(v, *t).with_context(|| format!("nó \"{}\", entrada \"{iname}\"", n.name))?,
                 None => match def {
@@ -454,7 +494,7 @@ fn ramp_fn(name: &str, stops: Option<&Value>, interp: u32) -> anyhow::Result<Str
     Ok(s)
 }
 
-fn compile_one(id: u32, m: &Material) -> anyhow::Result<(String, u32)> {
+fn compile_one(id: u32, mname: &str, m: &Material, anim: &Anim, params: &mut Vec<Param>) -> anyhow::Result<(String, u32)> {
     let empty = BTreeMap::new();
     let nodes_in = m.nodes.as_ref().unwrap_or(&empty);
     let outs = m.out.as_ref().ok_or_else(|| anyhow!("\"nodes\" sem \"out\": diga quais saídas o grafo liga (base, rough, emit, height…)"))?;
@@ -478,7 +518,29 @@ fn compile_one(id: u32, m: &Material) -> anyhow::Result<(String, u32)> {
         ix.insert(name.as_str(), nodes.len());
         nodes.push(Node { name, spec, obj });
     }
-    let cx = Ctx { id, nodes, ix, mat: m };
+    // entradas animadas: uma posição em `ngp` cada, com o valor da cena como inicial
+    let mut slots = HashMap::new();
+    for (mat, node, input) in anim.iter().filter(|a| a.0 == mname) {
+        let _ = mat;
+        let k = *ix.get(node.as_str()).ok_or_else(|| anyhow!("entrada animada: nó \"{node}\" não existe"))?;
+        let n: &Node = &nodes[k];
+        let key = alias(n.spec.ty, input);
+        let (iname, t, def) = n.spec.ins.iter().find(|i| i.0 == key).ok_or_else(|| anyhow!("nó \"{node}\": \"{input}\" não é uma entrada animável"))?;
+        let given = n.obj.iter().find(|(kk, _)| alias(n.spec.ty, kk) == *iname).map(|x| x.1);
+        let num = |v: &Value| v.as_f64().filter(|x| x.is_finite()).map(|x| x as f32).ok_or_else(|| anyhow!("nó \"{node}\", entrada \"{input}\": número inválido"));
+        let init = match (given, def) {
+            (Some(Value::Number(_)), _) => { let x = num(given.unwrap())?; [x, x, x, 0.0] }
+            (Some(Value::Array(a)), _) if a.len() >= 3 && *t != T::F => [num(&a[0])?, num(&a[1])?, num(&a[2])?, 0.0],
+            (Some(Value::String(_)), _) => bail!("nó \"{node}\", entrada \"{input}\": ligada a outro nó, não pode ser animada"),
+            (Some(v), _) => bail!("nó \"{node}\", entrada \"{input}\": valor inválido {v}"),
+            (None, Def::F(x)) => [*x, *x, *x, 0.0],
+            (None, Def::V(x)) => [x[0], x[1], x[2], 0.0],
+            (None, Def::Ctx(_)) => bail!("nó \"{node}\", entrada \"{input}\": sem valor na cena (o padrão vem da superfície); dê um valor para poder animá-la"),
+        };
+        slots.insert((k, *iname), params.len());
+        params.push(Param { mat: mname.to_string(), node: node.clone(), input: iname.to_string(), dim: if *t == T::F { 1 } else { 3 }, init });
+    }
+    let cx = Ctx { id, nodes, ix, mat: m, slots };
     // valida todos os nós (inclusive os que nenhuma saída usa) e os links
     for k in 0..cx.nodes.len() {
         cx.deps(k)?;
@@ -535,11 +597,34 @@ mod tests {
         serde_json::from_str(j).unwrap()
     }
     fn validate(code: &str) {
-        let src = format!("const PI: f32 = 3.14159265;\nfn n_img(slot: u32, uv: vec2f, lk: u32, c: NCtx) -> vec4f {{ return vec4f(uv, 0.0, 1.0); }}\n{LIB}\n{code}");
+        let src = format!("const PI: f32 = 3.14159265;\n@group(0) @binding(0) var<storage, read> ngp: array<vec4f>;\nfn n_img(slot: u32, uv: vec2f, lk: u32, c: NCtx) -> vec4f {{ return vec4f(uv, 0.0, 1.0); }}\n{LIB}\n{code}");
         let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}\n{src}", e.emit_to_string(&src)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
             .validate(&m)
             .unwrap_or_else(|e| panic!("{e:?}\n{src}"));
+    }
+
+    #[test]
+    fn entradas_animadas_leem_ngp() {
+        let m = mat(r#"{"nodes": {"n": {"type": "noise", "scale": 3}, "c": {"type": "rgb", "color": [1, 0.5, 0]},
+            "v": {"type": "value"}, "mx": {"type": "mix", "fac": "n", "a": "c", "b": [0, 0, 1]}},
+            "out": {"base": "mx", "rough": "v"}}"#);
+        let name = "m".to_string();
+        let anim: Anim = [("m", "n", "scale"), ("m", "c", "color"), ("m", "v", "value")].iter().map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())).collect();
+        let c = compile(&[(&name, &m)], &anim).unwrap();
+        validate(&c.wgsl);
+        // ordem do conjunto: (c, color), (n, scale), (v, value)
+        assert_eq!(c.params.iter().map(|p| (p.node.as_str(), p.dim, p.init)).collect::<Vec<_>>(), vec![("c", 3, [1.0, 0.5, 0.0, 0.0]), ("n", 1, [3.0, 3.0, 3.0, 0.0]), ("v", 1, [0.5, 0.5, 0.5, 0.0])]);
+        assert!(c.wgsl.contains("ngp[0u].xyz") && c.wgsl.contains("ngp[1u].x") && c.wgsl.contains("ngp[2u].x"));
+        // sem animação, nenhuma leitura de ngp (o código fica igual ao de antes)
+        assert!(!compile(&[(&name, &m)], &Anim::new()).unwrap().wgsl.contains("ngp"));
+        let err = |n: &str, i: &str| format!("{:#}", compile(&[(&name, &m)], &[("m".to_string(), n.to_string(), i.to_string())].into_iter().collect()).err().expect("devia falhar"));
+        assert!(err("mx", "fac").contains("ligada"));
+        assert!(err("zz", "fac").contains("não existe"));
+        assert!(err("n", "vector").contains("sem valor"));
+        assert!(err("n", "metric").contains("não é uma entrada"));
+        assert_eq!(input_dim(&m, "c", "color").unwrap(), 3);
+        assert_eq!(input_dim(&m, "n", "detail").unwrap(), 1);
     }
 
     #[test]
@@ -569,7 +654,7 @@ mod tests {
             "f": {"type": "fresnel"}, "lw": {"type": "layer_weight"}
         }, "out": {"base": "cb", "rough": "cl", "metal": "f", "emit": "im", "alpha": "lw.facing", "height": "b.fac", "transm": "g.fac"}}"#);
         let names = [String::from("x")];
-        let c = compile(&[(&names[0], &m)]).unwrap();
+        let c = compile(&[(&names[0], &m)], &Anim::new()).unwrap();
         assert_eq!(c.graphs["x"], Graph { id: 1, sets: 127 });
         assert!(c.wgsl.contains("fn nh_1"));
         validate(&c.wgsl);
@@ -578,7 +663,7 @@ mod tests {
     #[test]
     fn erros_claros() {
         let names = [String::from("x")];
-        let err = |j: &str| format!("{:#}", compile(&[(&names[0], &mat(j))]).err().expect("devia falhar"));
+        let err = |j: &str| format!("{:#}", compile(&[(&names[0], &mat(j))], &Anim::new()).err().expect("devia falhar"));
         assert!(err(r#"{"nodes": {"a": {"type": "math", "a": "b"}, "b": {"type": "math", "a": "a"}}, "out": {"rough": "a"}}"#).contains("ciclo"));
         assert!(err(r#"{"nodes": {"a": {"type": "nois"}}, "out": {"rough": "a"}}"#).contains("desconhecido"));
         assert!(err(r#"{"nodes": {"a": {"type": "noise", "scal": 3}}, "out": {"rough": "a"}}"#).contains("\"scal\""));
@@ -594,7 +679,7 @@ mod tests {
     fn conversoes_e_padroes() {
         let names = [String::from("x")];
         let m = mat(r#"{"nodes": {"p": {"type": "coord"}, "n": {"type": "noise"}}, "out": {"rough": "p.position", "base": "n.fac", "metal": "n.color", "emit": 2}}"#);
-        let c = compile(&[(&names[0], &m)]).unwrap();
+        let c = compile(&[(&names[0], &m)], &Anim::new()).unwrap();
         assert!(c.wgsl.contains("o.rough = nl_avg(c.wpos)"), "{}", c.wgsl);
         assert!(c.wgsl.contains("o.base = vec3f(n0.a.w)"), "{}", c.wgsl);
         assert!(c.wgsl.contains("o.metal = nl_lum(n0.a.xyz)"), "{}", c.wgsl);

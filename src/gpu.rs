@@ -205,6 +205,7 @@ pub struct Gpu {
     lights_buf: wgpu::Buffer,
     smats_buf: wgpu::Buffer,
     pub mats_buf: Option<wgpu::Buffer>,
+    ngp_buf: Option<wgpu::Buffer>,
     lvp_buf: wgpu::Buffer,
     post_buf: wgpu::Buffer,
     shadow_tex: wgpu::Texture,
@@ -339,6 +340,7 @@ impl Gpu {
                 tex_entry(6, wgpu::ShaderStages::FRAGMENT, true),
                 samp_entry(7, wgpu::SamplerBindingType::Filtering),
                 buf_entry(8, fv, B::Storage { read_only: true }, false),
+                buf_entry(9, fv, B::Storage { read_only: true }, false),
             ],
         });
         let bgl_mat = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -655,6 +657,7 @@ impl Gpu {
             lights_buf,
             smats_buf,
             mats_buf: None,
+            ngp_buf: None,
             lvp_buf,
             post_buf,
             shadow_tex,
@@ -691,8 +694,21 @@ impl Gpu {
         }
     }
 
+    /// Valores do quadro das entradas animadas dos grafos de nós.
+    pub fn write_ngp(&self, ngp: &[[f32; 4]]) {
+        if let (Some(b), false) = (&self.ngp_buf, ngp.is_empty()) {
+            self.q.write_buffer(b, 0, bytemuck::cast_slice(ngp));
+        }
+    }
+
     /// Envia a geometria (todas as malhas num buffer só) e cria o grupo de ligação do quadro.
-    pub fn upload(&mut self, verts: &[Vertex], idx: &[u32], mats: &[MatU], env: &crate::tex::Env) {
+    /// `ngp`: entradas animadas dos grafos de nós (reescritas a cada quadro por `write_ngp`).
+    pub fn upload(&mut self, verts: &[Vertex], idx: &[u32], mats: &[MatU], ngp: &[[f32; 4]], env: &crate::tex::Env) {
+        let ngp_buf = self.dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("ngp"),
+            contents: bytemuck::cast_slice(if ngp.is_empty() { &[[0f32; 4]][..] } else { ngp }),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        });
         self.vb = Some(self.dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("vb"), contents: bytemuck::cast_slice(verts), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST }));
         self.ib = Some(self.dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("ib"), contents: bytemuck::cast_slice(idx), usage: wgpu::BufferUsages::INDEX }));
         let mb = self.dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -713,8 +729,10 @@ impl Gpu {
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&env.irradiance.view) },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&self.s_env) },
                 wgpu::BindGroupEntry { binding: 8, resource: mb.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 9, resource: ngp_buf.as_entire_binding() },
             ],
         }));
+        self.ngp_buf = Some(ngp_buf);
         self.shadow_bind = Some(self.dev.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("shadow"),
             layout: &self.bgl_shadow,

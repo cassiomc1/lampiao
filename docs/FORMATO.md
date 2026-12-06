@@ -65,7 +65,9 @@ Exit code 0 = ok.
   `[f - motion_blur, f]`, camera and object interpolation; the `time` node follows the sample's instant. Not blurred in
   `path`: lights (taken at the frame), skinned/shape-key deformation (as in raster: only the object moves) and the
   `post.aov` passes (frame instant).
-- `outline`: ink outline on silhouettes (relative depth threshold, ~0.05–0.1; 0 disables).
+- `outline`: ink outline on silhouettes (relative depth threshold, ~0.05–0.1; 0 disables). In `path` it is drawn from
+  the depth of one ray through each pixel's centre (same rule as raster, after the denoiser); edges are not
+  antialiased there.
 - `gravity`: gravity in multiples of 9.81 (0.5 half, 0.38 Mars, 0.165 Moon).
 - `fog_border_dark`: surfaces exactly on a fog box face receive no direct light (fog border artifact; on by default to
   match already-made videos).
@@ -111,7 +113,7 @@ from height texture (UV or box), procedural plaster, and GLB normal maps. Same l
 | textures, box mapping, normal map, height bump, plaster, wet floor | yes | yes |
 | glass (`transm`) | approx. (alpha blend with Fresnel, no refraction) | yes |
 | subsurface (`sss`) | approx. (wrap lighting + back light) | approx. (diffuse transmission, not random walk) |
-| cel/toon (`toon`) | yes | **no** (warn) |
+| cel/toon (`toon`) | yes | yes |
 | emission only (`unlit`) | yes | yes |
 | point, spot, sun, area lights with soft shadows | approx. (shadow maps + PCSS) | yes |
 | bounced (indirect) light | approx. (`post.gi`: one screen-space bounce) | yes |
@@ -119,7 +121,7 @@ from height texture (UV or box), procedural plaster, and GLB normal maps. Same l
 | HDRI, dawn mix, camera-only background | yes | yes |
 | volumetric fog box (`kind: fog`) | yes | **no** (warn) |
 | motion blur (`post.motion_blur`) | yes | yes |
-| ink outline (`post.outline`) | yes | **no** (warn) |
+| ink outline (`post.outline`) | yes | yes |
 | depth of field (`fstop`) | approx. (post blur by depth) | yes |
 | `vis.cam`, `vis.shadow` | yes | yes |
 | `vis.diffuse`, `vis.glossy` | yes | **no** (warn) |
@@ -167,7 +169,7 @@ Useful for checking framing and occlusion by number: "how many pixels does objec
 | `wet` | 0 | wet ground: smooth dark puddles (0..1) |
 | `plaster` | — | procedural plaster with patches in this color |
 | `alpha_test` | false | alpha cutout from texture (2D cards, letters); **shadow is also cut out** (leaky shadow) |
-| `toon` | 0 | cel/toon: number of light bands (2–4); 0 = normal shading |
+| `toon` | 0 | cel/toon: number of light bands (2–4); 0 = normal shading. In `path` the bands apply to direct light (light × shadow, like raster); bounced light stays smooth, so bands look softer where indirect light is strong |
 | `unlit` | false | emission only: no light or reflection |
 | `sss`, `sss_radius` | 0, 0.01 | subsurface: `sss` = weight 0..1 (light entering skin/wax and coming out mottled), `sss_radius` = diffusion radius in meters (skin ~0.01, wax ~0.02) |
 | `nodes` | — | material node graph: name → `{"type":…, inputs:…}` (see table below) |

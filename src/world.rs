@@ -69,6 +69,7 @@ pub struct World {
     world: Vec<Mat4>,
     order: Vec<usize>,
     curves: Vec<Option<crate::pathcurve::PathCurve>>,
+    drivers: Vec<crate::drivers::Driver>,
     rend: Vec<Rend>,
     batches: Vec<Batch>,
     meshes: Vec<MeshRange>,
@@ -287,6 +288,17 @@ impl World {
         if let Some(s) = &sim {
             for &i in &s.active {
                 moves[i] = true;
+            }
+        }
+        let drivers = crate::drivers::compile(&sc)?;
+        for d in &drivers {
+            use crate::drivers::Prop;
+            match &d.target {
+                Prop::ObjLoc(i, _) | Prop::ObjRot(i, _) | Prop::ObjScale(i, _) | Prop::ObjPathOffset(i) => moves[*i] = true,
+                Prop::ObjEnergy(i) | Prop::ObjEmitK(i) => other[*i] = true,
+                Prop::ObjMorph(i, _) | Prop::ObjBoneRot(i, _, _) | Prop::ObjBoneLoc(i, _, _) => posed[*i] = true,
+                Prop::ObjHide(i) => vis_key[*i].push_str("|drv"),
+                _ => {}
             }
         }
         // curvas 3D (kind: "curve")
@@ -747,6 +759,7 @@ impl World {
             world,
             order,
             curves,
+            drivers,
             rend,
             batches,
             meshes,
@@ -838,6 +851,62 @@ impl World {
         }
         if f.mat.values().any(|d| !d.nodes.is_empty()) {
             self.gpu.write_ngp(&self.ngp);
+        }
+    }
+
+    fn eval_drivers(&mut self, frame: i64, t: f32) {
+        use crate::drivers::Prop;
+        for di in 0..self.drivers.len() {
+            let mut env: HashMap<&str, f64> = HashMap::new();
+            env.insert("t", t as f64);
+            env.insert("time", t as f64);
+            env.insert("f", frame as f64);
+            env.insert("frame", frame as f64);
+            for (k, prop) in &self.drivers[di].vars {
+                let val: f32 = match prop {
+                    Prop::Time => t,
+                    Prop::Frame => frame as f32,
+                    Prop::ObjLoc(i, a) => self.st[*i].loc[*a],
+                    Prop::ObjRot(i, a) => self.st[*i].rot[*a],
+                    Prop::ObjScale(i, a) => self.st[*i].scale[*a],
+                    Prop::ObjEnergy(i) => self.st[*i].energy,
+                    Prop::ObjEmitK(i) => self.st[*i].emit_k,
+                    Prop::ObjPathOffset(i) => self.st[*i].path_offset.unwrap_or(0.0),
+                    Prop::ObjHide(i) => if self.st[*i].hide { 1.0 } else { 0.0 },
+                    Prop::ObjMorph(i, m) => self.st[*i].pose.morph.get(m).copied().unwrap_or(0.0),
+                    Prop::ObjBoneRot(i, b, a) => self.st[*i].pose.bones.get(b).map(|x| x.0[*a]).unwrap_or(0.0),
+                    Prop::ObjBoneLoc(i, b, a) => self.st[*i].pose.bones.get(b).map(|x| x.1[*a]).unwrap_or(0.0),
+                    Prop::MatRough(m) => self.mat_ix.get(m).map(|&i| self.mats[i].p0[0]).unwrap_or(0.5),
+                    Prop::MatAlpha(m) => self.mat_ix.get(m).map(|&i| self.mats[i].base[3]).unwrap_or(1.0),
+                    Prop::MatEmitK(m) => self.mat_ix.get(m).map(|&i| self.mats[i].emit[3]).unwrap_or(0.0),
+                    Prop::MatBase(m, a) => self.mat_ix.get(m).map(|&i| self.mats[i].base[*a]).unwrap_or(0.8),
+                };
+                env.insert(k.as_str(), val as f64);
+            }
+            let out = crate::drivers::eval(&self.drivers[di].ast, &env) as f32;
+            match &self.drivers[di].target {
+                Prop::ObjLoc(i, a) => self.st[*i].loc[*a] = out,
+                Prop::ObjRot(i, a) => self.st[*i].rot[*a] = out,
+                Prop::ObjScale(i, a) => self.st[*i].scale[*a] = out,
+                Prop::ObjEnergy(i) => self.st[*i].energy = out,
+                Prop::ObjEmitK(i) => self.st[*i].emit_k = out,
+                Prop::ObjPathOffset(i) => self.st[*i].path_offset = Some(out),
+                Prop::ObjHide(i) => self.st[*i].hide = out >= 0.5,
+                Prop::ObjMorph(i, m) => { self.st[*i].pose.morph.insert(m.clone(), out); }
+                Prop::ObjBoneRot(i, b, a) => {
+                    let e = self.st[*i].pose.bones.entry(b.clone()).or_insert((Vec3::ZERO, Vec3::ZERO, None));
+                    e.0[*a] = out;
+                }
+                Prop::ObjBoneLoc(i, b, a) => {
+                    let e = self.st[*i].pose.bones.entry(b.clone()).or_insert((Vec3::ZERO, Vec3::ZERO, None));
+                    e.1[*a] = out;
+                }
+                Prop::MatRough(m) => if let Some(&i) = self.mat_ix.get(m) { self.mats[i].p0[0] = out; },
+                Prop::MatAlpha(m) => if let Some(&i) = self.mat_ix.get(m) { self.mats[i].base[3] = out; },
+                Prop::MatEmitK(m) => if let Some(&i) = self.mat_ix.get(m) { self.mats[i].emit[3] = out; },
+                Prop::MatBase(m, a) => if let Some(&i) = self.mat_ix.get(m) { self.mats[i].base[*a] = out; },
+                Prop::Time | Prop::Frame => {}
+            }
         }
     }
 
@@ -969,6 +1038,10 @@ impl World {
                 self.st[i].loc = l;
                 self.st[i].rot = r;
             }
+        }
+        if !self.drivers.is_empty() {
+            let tq = f.t.unwrap_or(f.f as f32 / self.sc.fps);
+            self.eval_drivers(f.f, tq);
         }
         let mb = self.sc.post.motion_blur.clamp(0.0, 1.0);
         if mb > 0.0 {

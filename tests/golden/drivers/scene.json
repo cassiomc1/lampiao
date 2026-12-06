@@ -1,0 +1,27 @@
+{
+  "width": 320,
+  "height": 200,
+  "ss": 1,
+  "fps": 24,
+  "format": "png",
+  "world": { "color": [0.05, 0.06, 0.09] },
+  "materials": {
+    "chao": { "base": [0.3, 0.32, 0.35], "rough": 0.7 },
+    "ctrl": { "base": [0.2, 0.6, 0.9], "rough": 0.3 },
+    "orb": { "base": [0.9, 0.4, 0.15], "rough": 0.25, "emit": [1.0, 0.55, 0.15], "emit_k": 0.0 }
+  },
+  "objects": [
+    { "name": "chao", "kind": "mesh", "mesh": { "prim": "plane", "size": [10.0, 10.0] }, "mat": "chao" },
+    { "name": "ctrl", "kind": "mesh", "mesh": { "prim": "box", "size": [0.35, 0.35, 0.35] }, "mat": "ctrl", "loc": [-1.2, 0.0, 0.175] },
+    { "name": "orb", "kind": "mesh", "mesh": { "prim": "sphere", "r": 0.35, "segs": 24 }, "mat": "orb", "loc": [0.5, 0.0, 0.35] },
+    { "name": "sol", "kind": "light", "type": "SUN", "energy": 3.0, "color": [1.0, 0.96, 0.9], "rot": [0.7, 0.2, -0.5] }
+  ],
+  "anim": [
+    { "path": "objects.ctrl.loc", "interp": "linear", "keys": [[1, [-1.2, 0.0, 0.175]], [2, [1.2, 0.0, 0.175]]] }
+  ],
+  "drivers": [
+    { "path": "objects.orb.loc.z", "expr": "0.35 + max(0.0, x + 1.2) * 0.45", "vars": { "x": "objects.ctrl.loc.x" } },
+    { "path": "objects.orb.scale.x", "expr": "1.0 + clamp(z - 0.35, 0.0, 1.0) * 0.5", "vars": { "z": "objects.orb.loc.z" } },
+    { "path": "materials.orb.emit_k", "expr": "clamp((z - 0.35) * 3.0, 0.0, 3.0)", "vars": { "z": "objects.orb.loc.z" } }
+  ]
+}

@@ -11,6 +11,15 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 2.3 Drivers & 2.8 Shape-key drivers** (branch `m4-drivers`):
+  - ✅ 2.3 & 🟡 2.8 Added `src/drivers.rs` and `Scene.drivers`: safe recursive-descent expression compiler & evaluator
+    (arithmetic, comparisons, ternary, constants `pi`/`tau`/`e`/`t`/`frame`, 25+ math functions, zero I/O) reading
+    and writing object transforms, `energy`, `emit_k`, `path_offset`, `hide`, bone loc/rot, shape-key morph weights
+    (`objects.<name>.morph.<key>`), and material parameters (`rough`, `alpha`, `emit_k`, `base.{r,g,b}`) per frame.
+    Checked with unit tests and new golden `drivers` (chained object Z + scale + material emission driven by a moving
+    control box); 110 unit tests and all 28 goldens pass (also with `LAMPIAO_MESH_ROUNDTRIP=1`).
+  - Not yet for 2.8: mesh hooks.
+
 - **2026-12-06 — 2.2 Constraints & 2.4 Curve objects** (branch `m4-curvas-constraints`):
   - 🟡 2.4 Added `src/pathcurve.rs` and `kind: "curve"` (cubic Bezier / auto-handle polyline with arc-length table,
     uniform `sample_factor(u)`, tangent, tilt, radius and `closest_point(p)`).
@@ -412,12 +421,12 @@ stack.
 |---|---|---|---|
 | 2.1 ✅ | **F-Curves** on any animatable value: bezier with handles (auto/auto-clamped/vector/aligned/free), easing presets (sine…bounce, back, elastic), extrapolation, cycles modifier, noise modifier | Built on 0.3. Evaluator matches Blender curves by reference tests (sampled values exported from Blender once, stored as fixtures). | M |
 | 2.2 🟡 | **Constraints**: copy loc/rot/scale/transforms, limit loc/rot/scale/distance, track-to, damped track, locked track, look-at camera, follow path (with curve objects), child-of (with influence, set inverse), floor, clamp-to, stretch-to | Evaluated in a dependency graph per frame after parenting; topological order with cycle errors. | L |
-| 2.3 | **Drivers** | `{"driver": "expr", "vars": {"a": "obj.loc.z", …}}` with a small safe expression evaluator (arith, min/max/clamp/sin/…, no I/O) compiled at load. | M |
+| 2.3 ✅ | **Drivers** | `{"driver": "expr", "vars": {"a": "obj.loc.z", …}}` with a small safe expression evaluator (arith, min/max/clamp/sin/…, no I/O) compiled at load. | M |
 | 2.4 🟡 | **Curve objects** (bezier/NURBS paths) | Needed by follow path and phase 5 curves; evaluation, length parametrisation, tilt. | M |
 | 2.5 | **IK**: two-bone analytic, FABRIK chains, pole targets, chain length, stretch | On the skeleton already in `anim.rs`; pose blending with FK. | L |
 | 2.6 | **Actions / NLA**: several named actions per GLB, strips with blend in/out, influence, additive layers | Strip list per object in `scene.json`, evaluated in order. | M |
 | 2.7 | **Retarget** between skeletons | Bone name map + rest-pose difference compensation; humanoid presets (Mixamo, glTF VRM names). | L |
-| 2.8 | **Shape-key drivers / corrective shapes**, hooks | After 2.3. | S |
+| 2.8 🟡 | **Shape-key drivers / corrective shapes**, hooks | After 2.3. | S |
 
 **Done when:** a walk cycle from one GLB retargeted onto another, with a foot IK on uneven ground and a camera
 following a path with track-to, renders from JSON only.

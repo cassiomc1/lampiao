@@ -1,0 +1,29 @@
+{
+  "width": 320,
+  "height": 200,
+  "ss": 1,
+  "fps": 24,
+  "format": "png",
+  "world": { "color": [0.06, 0.08, 0.11] },
+  "materials": {
+    "chao": { "base": [0.35, 0.36, 0.38], "rough": 0.7 },
+    "pivo": { "base": [0.25, 0.28, 0.32], "rough": 0.4 },
+    "pend": { "base": [0.9, 0.25, 0.2], "rough": 0.25 },
+    "kin": { "base": [0.2, 0.6, 0.9], "rough": 0.3 },
+    "bola": { "base": [0.9, 0.75, 0.15], "rough": 0.25 }
+  },
+  "objects": [
+    { "name": "chao", "kind": "mesh", "mesh": { "prim": "plane", "size": [10.0, 10.0] }, "mat": "chao", "rigid": { "type": "passive" } },
+    { "name": "pivo", "kind": "mesh", "mesh": { "prim": "box", "size": [0.2, 0.2, 0.2] }, "mat": "pivo", "loc": [-0.8, 0.4, 2.0], "rigid": { "type": "passive" } },
+    { "name": "pend", "kind": "mesh", "mesh": { "prim": "box", "size": [0.9, 0.18, 0.18] }, "mat": "pend", "loc": [-0.25, 0.4, 2.0], "rigid": { "type": "active" } },
+    { "name": "empurrador", "kind": "mesh", "mesh": { "prim": "box", "size": [0.4, 0.5, 0.4] }, "mat": "kin", "loc": [-1.2, -0.5, 0.2], "rigid": { "type": "kinematic" } },
+    { "name": "bola", "kind": "mesh", "mesh": { "prim": "sphere", "r": 0.22, "segs": 20 }, "mat": "bola", "loc": [-0.2, -0.5, 0.22], "rigid": { "type": "active", "friction": 0.1 } },
+    { "name": "sol", "kind": "light", "type": "SUN", "energy": 3.5, "color": [1.0, 0.96, 0.9], "rot": [0.7, 0.2, -0.5] }
+  ],
+  "joints": [
+    { "type": "revolute", "a": 1, "b": 2, "anchor_a": [0.0, 0.0, 0.0], "anchor_b": [-0.55, 0.0, 0.0], "axis": [0.0, 1.0, 0.0] }
+  ],
+  "anim": [
+    { "path": "objects.empurrador.loc", "interp": "linear", "keys": [[0, [-1.2, -0.5, 0.2]], [14, [0.4, -0.5, 0.2]]] }
+  ]
+}

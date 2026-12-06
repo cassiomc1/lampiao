@@ -183,72 +183,73 @@ fn show_tab_transform(ui: &mut Ui, doc: &mut SceneDoc, sel: Option<usize>) {
         return;
     };
     let mut loc = doc.object_loc(idx);
-    let mut rot = doc.object_rot(idx);
+    let mut rot_deg = doc.object_rot(idx) * (180.0 / std::f32::consts::PI);
     let mut scale = doc.object_scale(idx);
     let mut name = doc.objects()[idx].get("name").and_then(|v| v.as_str()).unwrap_or("Obj").to_string();
     let kind = doc.objects()[idx].get("kind").and_then(|v| v.as_str()).unwrap_or("mesh").to_string();
 
-    ui.horizontal(|ui| {
-        ui.label("Nome:");
-        if ui.text_edit_singleline(&mut name).changed() {
+    egui::Grid::new("obj_hdr_grid").num_columns(2).spacing([8.0, 5.0]).show(ui, |ui| {
+        ui.colored_label(theme::TEXT_MUTED, "Nome");
+        if ui.add(egui::TextEdit::singleline(&mut name).desired_width(160.0)).changed() {
             doc.objects_mut()[idx]["name"] = json!(name);
             doc.mark_changed();
         }
+        ui.end_row();
+        ui.colored_label(theme::TEXT_MUTED, "Tipo");
+        ui.label(format!("{kind}  (#{idx})"));
+        ui.end_row();
     });
-    ui.colored_label(theme::TEXT_MUTED, format!("Tipo: {kind} (#{idx})"));
-    ui.separator();
+    ui.add_space(4.0);
 
-    let mut tr_changed = false;
-    tr_changed |= vec3_row(ui, "Loc", &mut loc, 0.05);
-    tr_changed |= vec3_row(ui, "Rot", &mut rot, 0.02);
-    tr_changed |= vec3_row(ui, "Esc", &mut scale, 0.02);
-    if tr_changed {
-        doc.set_object_transform(idx, loc, rot, scale);
-    }
-
-    // Luz: energia, cor, tamanho, grupo
-    if kind == "light" {
-        ui.separator();
-        ui.label("Propriedades da Luz");
-        let o = &mut doc.objects_mut()[idx];
-        let mut energy = o.get("energy").and_then(|v| v.as_f64()).unwrap_or(100.0) as f32;
-        let mut size = o.get("size").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
-        let mut shadow = o.get("shadow").and_then(|v| v.as_bool()).unwrap_or(true);
-        let mut visible = o.get("visible").and_then(|v| v.as_bool()).unwrap_or(false);
-        let mut grp = o.get("group").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let mut ch = false;
-        ui.horizontal(|ui| {
-            ui.label("Energia:");
-            ch |= ui.add(egui::DragValue::new(&mut energy).speed(2.0).range(0.0..=100000.0)).changed();
-        });
-        ui.horizontal(|ui| {
-            ui.label("Tamanho:");
-            ch |= ui.add(egui::DragValue::new(&mut size).speed(0.05).range(0.001..=50.0)).changed();
-        });
-        ch |= ui.checkbox(&mut shadow, "Projetar sombra").changed();
-        ch |= ui.checkbox(&mut visible, "Área visível na câmera").changed();
-        ui.horizontal(|ui| {
-            ui.label("Grupo:");
-            ch |= ui.text_edit_singleline(&mut grp).changed();
-        });
-        if ch {
-            o["energy"] = json!(energy);
-            o["size"] = json!(size);
-            o["shadow"] = json!(shadow);
-            o["visible"] = json!(visible);
-            if grp.trim().is_empty() {
-                if let Some(m) = o.as_object_mut() { m.remove("group"); }
-            } else {
-                o["group"] = json!(grp.trim());
-            }
-            doc.mark_changed();
+    egui::CollapsingHeader::new("Transformação").default_open(true).show(ui, |ui| {
+        let mut tr_changed = false;
+        tr_changed |= vec3_row_unit(ui, "Pos", &mut loc, 0.05, "m");
+        tr_changed |= vec3_row_unit(ui, "Rot", &mut rot_deg, 1.0, "°");
+        tr_changed |= vec3_row_unit(ui, "Esc", &mut scale, 0.02, "");
+        if tr_changed {
+            let rot_rad = rot_deg * (std::f32::consts::PI / 180.0);
+            doc.set_object_transform(idx, loc, rot_rad, scale);
         }
+    });
+
+    if kind == "light" {
+        egui::CollapsingHeader::new("Luz").default_open(true).show(ui, |ui| {
+            let o = &mut doc.objects_mut()[idx];
+            let mut energy = o.get("energy").and_then(|v| v.as_f64()).unwrap_or(100.0) as f32;
+            let mut size = o.get("size").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
+            let mut shadow = o.get("shadow").and_then(|v| v.as_bool()).unwrap_or(true);
+            let mut visible = o.get("visible").and_then(|v| v.as_bool()).unwrap_or(false);
+            let mut grp = o.get("group").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let mut ch = false;
+            egui::Grid::new("light_grid").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                ui.colored_label(theme::TEXT_MUTED, "Energia");
+                ch |= ui.add(egui::DragValue::new(&mut energy).speed(2.0).range(0.0..=100000.0).suffix(" W")).changed();
+                ui.end_row();
+                ui.colored_label(theme::TEXT_MUTED, "Tamanho");
+                ch |= ui.add(egui::DragValue::new(&mut size).speed(0.05).range(0.001..=50.0).suffix(" m")).changed();
+                ui.end_row();
+                ui.colored_label(theme::TEXT_MUTED, "Grupo");
+                ch |= ui.add(egui::TextEdit::singleline(&mut grp).desired_width(120.0)).changed();
+                ui.end_row();
+            });
+            ch |= ui.checkbox(&mut shadow, "Projetar sombra").changed();
+            ch |= ui.checkbox(&mut visible, "Área visível na câmera").changed();
+            if ch {
+                o["energy"] = json!(energy);
+                o["size"] = json!(size);
+                o["shadow"] = json!(shadow);
+                o["visible"] = json!(visible);
+                if grp.trim().is_empty() {
+                    if let Some(m) = o.as_object_mut() { m.remove("group"); }
+                } else {
+                    o["group"] = json!(grp.trim());
+                }
+                doc.mark_changed();
+            }
+        });
     }
 
-    // Visibilidade aos raios (Cycles / Path Tracer) + Light Linking
-    ui.separator();
-    ui.label("Visibilidade & Light Linking");
-    {
+    egui::CollapsingHeader::new("Visibilidade & Light Linking").default_open(false).show(ui, |ui| {
         let o = &mut doc.objects_mut()[idx];
         if !o.get("vis").map(|v| v.is_object()).unwrap_or(false) {
             o["vis"] = json!({"cam": true, "shadow": true, "diffuse": true, "glossy": true, "holdout": false, "shadow_catcher": false});
@@ -261,21 +262,20 @@ fn show_tab_transform(ui: &mut Ui, doc: &mut SceneDoc, sel: Option<usize>) {
         let mut sc = o["vis"].get("shadow_catcher").and_then(|v| v.as_bool()).unwrap_or(false);
         let mut lg = o.get("light_group").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let mut ch = false;
-        ui.horizontal(|ui| {
+        egui::Grid::new("vis_grid").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
             ch |= ui.checkbox(&mut cam, "Câmera").changed();
             ch |= ui.checkbox(&mut sh, "Sombra").changed();
-        });
-        ui.horizontal(|ui| {
+            ui.end_row();
             ch |= ui.checkbox(&mut dif, "Difusa").changed();
             ch |= ui.checkbox(&mut glo, "Brilho").changed();
-        });
-        ui.horizontal(|ui| {
+            ui.end_row();
             ch |= ui.checkbox(&mut hold, "Holdout").changed();
             ch |= ui.checkbox(&mut sc, "Shadow Catcher").changed();
+            ui.end_row();
         });
         ui.horizontal(|ui| {
-            ui.label("Light Group:");
-            ch |= ui.text_edit_singleline(&mut lg).changed();
+            ui.colored_label(theme::TEXT_MUTED, "Light Group");
+            ch |= ui.add(egui::TextEdit::singleline(&mut lg).desired_width(115.0)).changed();
         });
         if ch {
             o["vis"] = json!({"cam": cam, "shadow": sh, "diffuse": dif, "glossy": glo, "holdout": hold, "shadow_catcher": sc});
@@ -286,34 +286,34 @@ fn show_tab_transform(ui: &mut Ui, doc: &mut SceneDoc, sel: Option<usize>) {
             }
             doc.mark_changed();
         }
-    }
+    });
 
-    // Física (corpo rígido)
-    ui.separator();
-    let has_rigid = doc.objects()[idx].get("rigid").map(|v| v.is_object()).unwrap_or(false);
-    let mut rigid_on = has_rigid;
-    if ui.checkbox(&mut rigid_on, "Corpo Rígido (Física)").changed() {
-        doc.push_undo();
-        if rigid_on {
-            doc.objects_mut()[idx]["rigid"] = json!({"type": "active", "bounce": 0.3, "friction": 0.5});
-        } else if let Some(m) = doc.objects_mut()[idx].as_object_mut() {
-            m.remove("rigid");
+    egui::CollapsingHeader::new("Física (Corpo Rígido)").default_open(false).show(ui, |ui| {
+        let has_rigid = doc.objects()[idx].get("rigid").map(|v| v.is_object()).unwrap_or(false);
+        let mut rigid_on = has_rigid;
+        if ui.checkbox(&mut rigid_on, "Ativar corpo rígido").changed() {
+            doc.push_undo();
+            if rigid_on {
+                doc.objects_mut()[idx]["rigid"] = json!({"type": "active", "bounce": 0.3, "friction": 0.5});
+            } else if let Some(m) = doc.objects_mut()[idx].as_object_mut() {
+                m.remove("rigid");
+            }
+            doc.mark_changed();
         }
-        doc.mark_changed();
-    }
-    if rigid_on {
-        let mut rtype = doc.objects()[idx]["rigid"].get("type").and_then(|v| v.as_str()).unwrap_or("active").to_string();
-        egui::ComboBox::from_id_salt("rigid_type")
-            .selected_text(&rtype)
-            .show_ui(ui, |ui| {
-                for t in ["active", "passive", "kinematic"] {
-                    if ui.selectable_value(&mut rtype, t.into(), t).changed() {
-                        doc.objects_mut()[idx]["rigid"]["type"] = json!(t);
-                        doc.mark_changed();
+        if rigid_on {
+            let mut rtype = doc.objects()[idx]["rigid"].get("type").and_then(|v| v.as_str()).unwrap_or("active").to_string();
+            egui::ComboBox::from_id_salt("rigid_type")
+                .selected_text(&rtype)
+                .show_ui(ui, |ui| {
+                    for t in ["active", "passive", "kinematic"] {
+                        if ui.selectable_value(&mut rtype, t.into(), t).changed() {
+                            doc.objects_mut()[idx]["rigid"]["type"] = json!(t);
+                            doc.mark_changed();
+                        }
                     }
-                }
-            });
-    }
+                });
+        }
+    });
 }
 
 fn show_tab_modifiers(ui: &mut Ui, state: &mut PanelsState, doc: &mut SceneDoc, sel: Option<usize>) {
@@ -755,16 +755,16 @@ pub fn show_quick_menus(
     }
 }
 
-fn vec3_row(ui: &mut Ui, label: &str, v: &mut glam::Vec3, speed: f32) -> bool {
+fn vec3_row_unit(ui: &mut Ui, label: &str, v: &mut glam::Vec3, speed: f32, unit: &str) -> bool {
     let mut ch = false;
     ui.horizontal(|ui| {
-        ui.label(label);
+        ui.colored_label(theme::TEXT_MUTED, format!("{label:<3}"));
         ui.colored_label(theme::AXIS_X, "X");
-        ch |= ui.add(egui::DragValue::new(&mut v.x).speed(speed)).changed();
+        ch |= ui.add(egui::DragValue::new(&mut v.x).speed(speed).suffix(unit)).changed();
         ui.colored_label(theme::AXIS_Y, "Y");
-        ch |= ui.add(egui::DragValue::new(&mut v.y).speed(speed)).changed();
+        ch |= ui.add(egui::DragValue::new(&mut v.y).speed(speed).suffix(unit)).changed();
         ui.colored_label(theme::AXIS_Z, "Z");
-        ch |= ui.add(egui::DragValue::new(&mut v.z).speed(speed)).changed();
+        ch |= ui.add(egui::DragValue::new(&mut v.z).speed(speed).suffix(unit)).changed();
     });
     ch
 }

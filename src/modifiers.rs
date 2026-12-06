@@ -20,6 +20,21 @@ fn d_min_vertices() -> u32 { 4 }
 fn d_angle() -> f32 { 30f32.to_radians() }
 fn d_levels() -> u32 { 1 }
 fn d_one() -> f32 { 1.0 }
+fn d_mid() -> f32 { 0.5 }
+
+/// Direção do `displace` (`direction` do Blender).
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DispDir {
+    #[default]
+    Normal,
+    X,
+    Y,
+    Z,
+}
+
+/// Altura por vértice da saída `height` de um material (nome, entradas) → alturas. Fornecida por quem tem a GPU.
+pub type HeightFn<'a> = &'a dyn Fn(&str, &[crate::heighteval::HIn]) -> anyhow::Result<Vec<f32>>;
 fn d_quality() -> u32 { 3 }
 
 /// Borda na subdivisão (`boundary_smooth` do Blender).
@@ -93,6 +108,17 @@ pub enum Modifier {
         #[serde(default = "d_angle")]
         angle: f32,
     },
+    /// desloca cada vértice por (`height` do grafo do `material` − `midlevel`) × `strength`, na `direction`; o grafo
+    /// vê coordenadas do objeto (generated, object/position, uv, normal do vértice), tempo 0
+    Displace {
+        material: String,
+        #[serde(default = "d_one")]
+        strength: f32,
+        #[serde(default = "d_mid")]
+        midlevel: f32,
+        #[serde(default)]
+        direction: DispDir,
+    },
     /// vinco (0..1, como o `crease` das arestas do Blender) nas arestas cujo ângulo entre faces passa de `angle`
     /// (radianos; padrão 30°); extensão do lampião para marcar vincos antes da `subdivision`
     Crease {
@@ -127,7 +153,13 @@ pub enum Modifier {
 pub const PRE_WELD: f32 = 1e-5;
 
 /// Aplica a pilha em ordem (depois de soldar a malha a `PRE_WELD`).
+#[allow(dead_code)]
 pub fn apply(m: &mut Mesh, mods: &[Modifier]) -> anyhow::Result<()> {
+    apply_with(m, mods, None)
+}
+
+/// Como `apply`, com o avaliador de altura do `displace`.
+pub fn apply_with(m: &mut Mesh, mods: &[Modifier], height: Option<HeightFn>) -> anyhow::Result<()> {
     if !mods.is_empty() {
         merge_by_distance(m, PRE_WELD, None);
     }
@@ -160,6 +192,10 @@ pub fn apply(m: &mut Mesh, mods: &[Modifier]) -> anyhow::Result<()> {
                 smooth_by_angle(m, *angle);
                 Ok(())
             }
+            Modifier::Displace { material, strength, midlevel, direction } => match height {
+                Some(h) => displace(m, |inp| h(material, inp), *strength, *midlevel, *direction),
+                None => Err(anyhow::anyhow!("displace sem avaliador de altura")),
+            },
             Modifier::Crease { weight, angle } => {
                 crease_by_angle(m, *weight, *angle);
                 Ok(())
@@ -450,6 +486,33 @@ pub fn smooth_by_angle(m: &mut Mesh, angle: f32) {
     m.recompute_normals(None);
 }
 
+/// Uma amostra por vértice soldado (UV do primeiro canto do vértice, normal pesada pelo ângulo): costura de UV e
+/// faces chapadas não abrem a malha.
+pub fn displace(m: &mut Mesh, h: impl Fn(&[crate::heighteval::HIn]) -> anyhow::Result<Vec<f32>>, strength: f32, midlevel: f32, dir: DispDir) -> anyhow::Result<()> {
+    let (vn, _) = vertex_normals(m);
+    let mut uv = vec![None; m.pos.len()];
+    for (c, &v) in m.corner_vert.iter().enumerate() {
+        uv[v as usize].get_or_insert(m.corner_uv[c]);
+    }
+    let inp: Vec<crate::heighteval::HIn> = (0..m.pos.len())
+        .map(|v| crate::heighteval::HIn { gen: m.gen[v], pos: m.pos[v], uv: uv[v].unwrap_or(Vec2::ZERO), n: vn[v] })
+        .collect();
+    let hs = h(&inp)?;
+    anyhow::ensure!(hs.len() == m.pos.len(), "displace: {} alturas para {} vértices", hs.len(), m.pos.len());
+    for (v, &hv) in hs.iter().enumerate() {
+        let d = match dir {
+            DispDir::Normal => vn[v],
+            DispDir::X => Vec3::X,
+            DispDir::Y => Vec3::Y,
+            DispDir::Z => Vec3::Z,
+        };
+        anyhow::ensure!(hv.is_finite(), "displace: altura inválida ({hv}) no vértice {v}");
+        m.pos[v] += d * ((hv - midlevel) * strength);
+    }
+    m.recompute_normals(None);
+    Ok(())
+}
+
 pub fn crease_by_angle(m: &mut Mesh, weight: f32, angle: f32) {
     let topo = m.topo();
     let fnrm: Vec<Vec3> = (0..m.faces.len()).map(|f| m.face_normal(f)).collect();
@@ -592,6 +655,35 @@ mod tests {
             assert_eq!((m.pos.len(), m.faces.len()), (nv, nf), "{nome}");
             assert!(l.distance(Vec3::from(lo)) < 1e-3 && h.distance(Vec3::from(hi)) < 1e-3, "{nome}: {l} {h}");
         }
+    }
+
+    /// `displace` com altura constante 1 (o que o Blender usa sem textura) contra o Blender 5: caixa da malha.
+    #[test]
+    fn displace_bate_com_o_blender() {
+        let um = |_: &str, inp: &[crate::heighteval::HIn]| -> anyhow::Result<Vec<f32>> { Ok(vec![1.0; inp.len()]) };
+        let d = |dir, strength, midlevel| Modifier::Displace { material: "m".into(), strength, midlevel, direction: dir };
+        let casos: Vec<(geom::MeshData, Modifier, usize, [f32; 3], [f32; 3])> = vec![
+            (geom::make_box([1.0; 3]), d(DispDir::Normal, 1.0, 0.5), 8, [-0.78868; 3], [0.78868; 3]),
+            (geom::make_cyl(0.5, 0.5, 1.0, 12), d(DispDir::Normal, 1.0, 0.5), 26, [-0.87858, -0.87858, -1.0], [0.87858, 0.87858, 1.0]),
+            (geom::make_box([1.0; 3]), d(DispDir::Z, 2.0, 0.25), 8, [-0.5, -0.5, 1.0], [0.5, 0.5, 2.0]),
+        ];
+        for (md, dm, nv, lo, hi) in casos {
+            let mut m = Mesh::from_meshdata(&md);
+            apply_with(&mut m, &[dm.clone()], Some(&um)).unwrap();
+            let (l, h) = bounds(&m);
+            assert_eq!(m.pos.len(), nv);
+            assert!(l.distance(Vec3::from(lo)) < 1e-4 && h.distance(Vec3::from(hi)) < 1e-4, "{dm:?}: {l} {h}");
+            let t = m.topo();
+            assert_eq!(t.boundary_edges(), 0, "sem rachar nas costuras de UV");
+        }
+        // sem avaliador, material errado e altura inválida dão erro
+        let mut m = Mesh::from_meshdata(&geom::make_box([1.0; 3]));
+        assert!(apply(&mut m, &[d(DispDir::Normal, 1.0, 0.5)]).is_err());
+        let nan = |_: &str, inp: &[crate::heighteval::HIn]| -> anyhow::Result<Vec<f32>> { Ok(vec![f32::NAN; inp.len()]) };
+        assert!(apply_with(&mut m, &[d(DispDir::Normal, 1.0, 0.5)], Some(&nan)).is_err());
+        assert!(serde_json::from_str::<Vec<Modifier>>(r#"[{"type":"displace"}]"#).is_err(), "material é obrigatório");
+        let v: Vec<Modifier> = serde_json::from_str(r#"[{"type":"displace","material":"m"}]"#).unwrap();
+        assert_eq!(v[0], d(DispDir::Normal, 1.0, 0.5));
     }
 
     #[test]

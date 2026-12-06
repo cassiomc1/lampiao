@@ -86,6 +86,11 @@ from height texture (UV or box), procedural plaster, and GLB normal maps. Same l
 - `denoise`: à-trous filter guided by normal, albedo, and first-surface depth (on by default). Blurs sharp
   reflections and what you see through glass; for those shots, turn it off and raise `samples`.
 - Scene features the `path` engine still ignores produce `{"ev":"warn","what":[...]}` on load.
+- Textures keep their size up to 8192² (one array per size class: 1024, 2048, 4096, 8192; smaller images are
+  stretched to 1024², larger ones reduced to 8192²; non-square images are resampled to a square). Mip levels
+  are picked by ray cones, except on cutout materials and node-graph `image` nodes (level 0). Past 3 GiB of
+  texture memory (with mips) the largest images drop one class at a time, with a `{"ev":"warn"}`. Building the
+  mips happens on the CPU at the first path frame (~1 s for an 8192² image on an M2).
 - Deterministic: the seed is the frame number (`--only`/`--every` produce the same image).
 - BVH is rebuilt only when frame geometry changes (event `{"ev":"bvh",...}` on stderr).
 - What each engine does is in the parity table below (generated from `src/parity.rs`); `cam.fstop` ≤ 0 = no depth
@@ -99,7 +104,7 @@ from height texture (UV or box), procedural plaster, and GLB normal maps. Same l
 | PBR materials (base, rough, metal, emission, alpha) | yes | yes |
 | material node graphs (`nodes` + `out`) | yes | yes |
 | node-graph `alpha` cutting shadows | **no** (warn) | yes |
-| textures, box mapping, normal map, height bump, plaster, wet floor | yes | approx. (1024² per texture; mipmaps chosen by ray cones, except cutout materials and node-graph images) |
+| textures, box mapping, normal map, height bump, plaster, wet floor | yes | yes |
 | glass (`transm`) | approx. (alpha blend with Fresnel, no refraction) | yes |
 | subsurface (`sss`) | approx. (wrap lighting + back light) | approx. (diffuse transmission, not random walk) |
 | cel/toon (`toon`) | yes | **no** (warn) |

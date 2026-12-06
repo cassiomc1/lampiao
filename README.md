@@ -164,7 +164,7 @@ changes per frame is not tracked.
 
 ## Tests
 
-`cargo test --release` — 95 tests (+2 GPU tests and a curve load timing with `-- --ignored`): WGSL validation of all shaders, material struct size in every shader, material node
+`cargo test --release` — 96 tests (+2 GPU tests and a curve load timing with `-- --ignored`): WGSL validation of all shaders, material struct size in every shader, material node
 compiler, keyframe curves (against 210 F-Curves sampled from Blender), polygon mesh core (round trip, topology, normals), modifiers and subdivision (against Blender numbers), OBJ/MTL/PLY/STL import (against Blender), GLB/OBJ/PLY/STL export (glTF validation, re-import), EXR and PNG16 writers, engine parity table, MCP protocol, frame uniform field order, instances, ray visibility, PNG with
 alpha, BVH, path tracer shader, pass encoding and screen-space derivatives before any output in fragment shaders.
 

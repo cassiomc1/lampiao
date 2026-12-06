@@ -11,6 +11,20 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 3.2 Motion blur in path** (branch `motion-blur-path`):
+  - 🟡 3.2 `post.motion_blur` now works in `path`, continuous instead of the raster's sub-frames: each camera sample
+    draws an instant τ in the shutter `[f - motion_blur, f]` (the raster's), used by every ray of that path. Moving
+    triangles keep their shutter-open offset (open − close, from the owner's open matrix = lerp of previous and
+    current world, times the inverse of the current one) in a new buffer; the BVH boxes cover both ends; traversal and
+    shading move the vertices linearly to τ and turn the stored normals with the face. The camera's eye and target
+    are lerped to τ (same basis rule as the raster's look-at) and the `time` node gets the sample's instant. Cuts
+    (visibility change, camera jump) stay sharp, like raster. Checked against raster with 32 sub-frames: moving cube,
+    spinning box and camera pan land in the same place with the same extent, without the sub-frame layering.
+    New golden `path_borrao` (moving and spinning boxes, camera pan, a cut); other goldens unchanged (also with
+    `LAMPIAO_MESH_ROUNDTRIP=1`). Parity table: motion blur now `yes` in path.
+  - Not yet: lights moving during the shutter, deformation blur for skinned meshes and shape keys (raster lacks it
+    too), AOV passes at the sample's instant.
+
 - **2026-12-06 — 3.1 Mipmaps in path** (branches `mipmaps-path`, `texturas-grandes`):
   - ✅ 3.1 The path tracer's texture array now has a full mip chain (11 levels for 1024²), built on the CPU with a
     2×2 box filter (sRGB layers decoded, averaged and re-encoded; alpha averaged linearly), sampled trilinearly.
@@ -297,7 +311,7 @@ following a path with track-to, renders from JSON only.
 | # | item | approach | size |
 |---|---|---|---|
 | 3.1 ✅ | **Mipmaps in path** | Ray cones for texture LOD; texture array with mip levels (needs bindless-style layout: keep one array per size class). Also lifts the 1024² cap. | M |
-| 3.2 | **Motion blur in path** | Time per sample; per-instance transform at shutter open/close (TLAS refit per time or two-level BVH with motion bounds); skinned meshes: vertex positions at two times, interpolated. | L |
+| 3.2 🟡 | **Motion blur in path** | Time per sample; per-instance transform at shutter open/close (TLAS refit per time or two-level BVH with motion bounds); skinned meshes: vertex positions at two times, interpolated. | L |
 | 3.3 | **Volumes in path**: homogeneous (absorption, scattering, emission, HG anisotropy) in boxes/meshes, then heterogeneous from 3D textures/grids (phase 4 smoke) | Delta/ratio tracking, null scattering; NEE through volumes. Replaces the raster fog box semantics with the same parameters. | L |
 | 3.4 | **Light shapes and importance**: rectangle/disc/ellipse area lights (visible to camera, spread), emissive meshes as lights (light tree over emissive triangles), MIS for all lights, IES profiles, portals | Light tree (Conty/Kulla style) built on the CPU next to the BVH. | L |
 | 3.5 | **World**: HDRI importance sampling (2D CDF), physical sky (Nishita/Hosek-Wilkie, sun disc), world node graph (reuse material nodes with a `direction` input) | | M |

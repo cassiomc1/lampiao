@@ -81,12 +81,20 @@ pub struct PtU {
     pub cam_bg: [f32; 4],
     pub prm: [f32; 4],
     pub prm2: [f32; 4],
+    /// borrão de movimento: olho e alvo na abertura e no fechamento do obturador (w de mb0 = 1 liga; w de mb1 =
+    /// duração do obturador em s)
+    pub mb0: [f32; 4],
+    pub mb1: [f32; 4],
+    pub mb2: [f32; 4],
+    pub mb3: [f32; 4],
 }
 
 /// Um triângulo no mundo, antes da BVH.
 pub struct Tri {
     pub p: [Vec3; 3],
     pub att: Att,
+    /// borrão de movimento: posição na abertura do obturador menos `p` (que é a do fechamento)
+    pub d: Option<[Vec3; 3]>,
 }
 
 /// Um pedaço de geometria para o path tracer: faixa de índices + instâncias (as mesmas do raster).
@@ -99,6 +107,8 @@ pub struct Piece {
     pub shadow: bool,
     /// objeto dono (u32::MAX = lote estático fundido: o dono vem de `tri_obj`)
     pub obj: u32,
+    /// borrão de movimento: matriz que leva a posição do fechamento à da abertura do obturador
+    pub mot: Option<Mat4>,
 }
 
 /// Junta os triângulos de todos os pedaços, no mundo. `tri_obj[t]` = objeto do triângulo t do buffer de índices
@@ -121,12 +131,14 @@ pub fn gather(verts: &[Vertex], idx: &[u32], tri_obj: &[u32], inst: &[Instance],
                 let obj = if owner == u32::MAX { -1.0 } else { owner as f32 };
                 let vs = [0, 1, 2].map(|j| &verts[(t[j] as i64 + pc.base_vertex as i64) as usize]);
                 let p = vs.map(|v| m.transform_point3(Vec3::from(v.pos)));
+                let d = pc.mot.map(|mm| p.map(|q| mm.transform_point3(q) - q));
                 let n = vs.map(|v| (nm * Vec3::from(v.nrm)).normalize_or_zero());
                 let o = vs.map(|v| Vec3::from(v.opos));
                 let on = (o[1] - o[0]).cross(o[2] - o[0]).normalize_or_zero();
                 let gz = (vs[0].gen[2] + vs[1].gen[2] + vs[2].gen[2]) / 3.0;
                 out.push(Tri {
                     p,
+                    d,
                     att: Att {
                         n0: [n[0].x, n[0].y, n[0].z, vs[0].uv[0]],
                         n1: [n[1].x, n[1].y, n[1].z, vs[1].uv[0]],
@@ -158,8 +170,15 @@ pub fn build_bvh(tris: &[Tri]) -> (Vec<Node>, Vec<u32>) {
     let bb: Vec<(Vec3, Vec3, Vec3)> = tris
         .iter()
         .map(|t| {
-            let lo = t.p[0].min(t.p[1]).min(t.p[2]);
-            let hi = t.p[0].max(t.p[1]).max(t.p[2]);
+            let mut lo = t.p[0].min(t.p[1]).min(t.p[2]);
+            let mut hi = t.p[0].max(t.p[1]).max(t.p[2]);
+            // em movimento: a caixa cobre o triângulo durante todo o obturador (o caminho é linear)
+            if let Some(d) = t.d {
+                for j in 0..3 {
+                    lo = lo.min(t.p[j] + d[j]);
+                    hi = hi.max(t.p[j] + d[j]);
+                }
+            }
             (lo, hi, (lo + hi) * 0.5)
         })
         .collect();
@@ -382,6 +401,7 @@ pub struct Pt {
     pass_cap: u32,
     nodes: Option<wgpu::Buffer>,
     tpos: Option<wgpu::Buffer>,
+    tdel: Option<wgpu::Buffer>,
     tatt: Option<wgpu::Buffer>,
     n_nodes: u32,
     n_tris: u32,
@@ -421,6 +441,8 @@ pub struct PtFrame<'a> {
     pub denoise: bool,
     /// tempo do quadro (s), para o nó `time`
     pub time: f32,
+    /// borrão de movimento: olho e alvo na abertura do obturador e sua duração (s)
+    pub mb: Option<(Vec3, Vec3, f32)>,
     pub lights: &'a [LightU],
     pub mats: &'a [MatU],
     pub env_view: &'a wgpu::TextureView,
@@ -469,6 +491,7 @@ impl Pt {
                 wgpu::BindGroupLayoutEntry { binding: 11, visibility: cs, ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: wgpu::TextureFormat::Rgba16Float, view_dimension: wgpu::TextureViewDimension::D2 }, count: None },
                 st(12, false),
                 st(13, false),
+                st(21, true),
             ],
         });
         let dn_bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("pt_dn"), entries: &[st(0, true), st(1, false)] });
@@ -592,7 +615,7 @@ impl Pt {
             mipmap_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Ok(Pt { pipe_trace, pipe_resolve, pipe_dn, pipe_aov, dummy_out, dn_bgl, bufs: None, bgl, u_buf, pass_buf, pass_bind, pass_cap, nodes: None, tpos: None, tatt: None, n_nodes: 0, n_tris: 0, geo_sig: 0, lights, mats: None, tex_views, layers, accum: None, sampler, pass_bgl })
+        Ok(Pt { pipe_trace, pipe_resolve, pipe_dn, pipe_aov, dummy_out, dn_bgl, bufs: None, bgl, u_buf, pass_buf, pass_bind, pass_cap, nodes: None, tpos: None, tdel: None, tatt: None, n_nodes: 0, n_tris: 0, geo_sig: 0, lights, mats: None, tex_views, layers, accum: None, sampler, pass_bgl })
     }
 
     /// Envia a geometria (se mudou desde o último quadro, pela assinatura `sig`).
@@ -605,11 +628,19 @@ impl Pt {
         let (nodes, order) = build_bvh(&tris);
         let mut pos: Vec<[f32; 4]> = Vec::with_capacity(order.len() * 3);
         let mut att: Vec<Att> = Vec::with_capacity(order.len());
+        let moving = tris.iter().any(|t| t.d.is_some());
+        let mut del: Vec<[f32; 4]> = Vec::with_capacity(if moving { order.len() * 3 } else { 0 });
         for &i in &order {
             let t = &tris[i as usize];
-            // w do 1º vértice = bandeiras (câmera/sombra): a travessia não precisa ler os atributos
+            // w do 1º vértice = bandeiras (câmera/sombra): a travessia não precisa ler os atributos; w do 2º = 1
+            // se o triângulo se move durante o obturador
             for (j, p) in t.p.iter().enumerate() {
-                pos.push([p.x, p.y, p.z, if j == 0 { t.att.o0[3] } else { 0.0 }]);
+                pos.push([p.x, p.y, p.z, match j { 0 => t.att.o0[3], 1 if t.d.is_some() => 1.0, _ => 0.0 }]);
+            }
+            if moving {
+                for q in t.d.unwrap_or([Vec3::ZERO; 3]) {
+                    del.push([q.x, q.y, q.z, 0.0]);
+                }
             }
             att.push(t.att);
         }
@@ -618,6 +649,7 @@ impl Pt {
         let mk = |label: &str, bytes: &[u8]| gpu.dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytes, usage: wgpu::BufferUsages::STORAGE });
         self.nodes = Some(mk("pt_nodes", if nodes.is_empty() { bytemuck::cast_slice(&dn) } else { bytemuck::cast_slice(&nodes) }));
         self.tpos = Some(mk("pt_pos", if pos.is_empty() { bytemuck::cast_slice(&dummy4) } else { bytemuck::cast_slice(&pos) }));
+        self.tdel = Some(mk("pt_del", if del.is_empty() { bytemuck::cast_slice(&dummy4) } else { bytemuck::cast_slice(&del) }));
         self.tatt = Some(mk("pt_att", if att.is_empty() { bytemuck::cast_slice(&da) } else { bytemuck::cast_slice(&att) }));
         self.n_nodes = nodes.len() as u32;
         self.n_tris = order.len() as u32;
@@ -679,7 +711,16 @@ impl Pt {
             cam_bg: f.cam_bg,
             prm: [f.max_bounces as f32, if f.transparent { 1.0 } else { 0.0 }, f.seed as f32, f.clamp],
             prm2: [self.n_nodes as f32, self.n_tris as f32, f.time, 0.0],
+            mb0: [0.0; 4],
+            mb1: [0.0; 4],
+            mb2: [f.eye.x, f.eye.y, f.eye.z, 0.0],
+            mb3: [f.tgt.x, f.tgt.y, f.tgt.z, 0.0],
         };
+        let mut u = u;
+        if let Some((e0, g0, dur)) = f.mb {
+            u.mb0 = [e0.x, e0.y, e0.z, 1.0];
+            u.mb1 = [g0.x, g0.y, g0.z, dur];
+        }
         q.write_buffer(&self.u_buf, 0, bytemuck::bytes_of(&u));
         let passes = spp.div_ceil(SPP_PER_PASS);
         if passes + DN_STEPS > self.pass_cap {
@@ -711,6 +752,7 @@ impl Pt {
                 wgpu::BindGroupEntry { binding: 0, resource: self.u_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: self.nodes.as_ref().unwrap().as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: self.tpos.as_ref().unwrap().as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 21, resource: self.tdel.as_ref().unwrap().as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: self.tatt.as_ref().unwrap().as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 4, resource: self.mats.as_ref().unwrap().as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 5, resource: self.lights.as_entire_binding() },
@@ -874,7 +916,7 @@ mod tests {
     use wgpu::naga;
 
     fn tri_at(x: f32) -> Tri {
-        Tri { p: [Vec3::new(x, 0.0, 0.0), Vec3::new(x + 0.5, 0.0, 0.0), Vec3::new(x, 0.5, 0.0)], att: Att::default() }
+        Tri { p: [Vec3::new(x, 0.0, 0.0), Vec3::new(x + 0.5, 0.0, 0.0), Vec3::new(x, 0.5, 0.0)], att: Att::default(), d: None }
     }
 
     #[test]

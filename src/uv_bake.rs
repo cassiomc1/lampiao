@@ -176,7 +176,7 @@ fn srgb_u8(v: f32) -> u8 {
     (s * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
-/// Assa um passe (`albedo`, `normal`, `ao`, `rough`, `emit`) da malha de um objeto para uma textura UV PNG.
+/// Assa um passe (`albedo`, `normal`, `ao`, `rough`, `emit`, `orm`) da malha de um objeto para uma textura UV PNG.
 pub fn bake_mesh(
     md: &crate::geom::MeshData,
     occluders: &[(Vec3, Vec3, Vec3)],
@@ -184,7 +184,7 @@ pub fn bake_mesh(
     pass: &str,
     size: u32,
 ) -> anyhow::Result<Vec<u8>> {
-    ensure!(matches!(pass, "albedo" | "normal" | "ao" | "rough" | "emit"), "bake: passe \"{pass}\" inválido (use albedo, normal, ao, rough ou emit)");
+    ensure!(matches!(pass, "albedo" | "normal" | "ao" | "rough" | "emit" | "orm"), "bake: passe \"{pass}\" inválido (use albedo, normal, ao, rough, emit ou orm)");
     let n = size.clamp(16, 4096) as usize;
     let mut img = vec![0u8; n * n * 4];
     let mut mask = vec![false; n * n];
@@ -230,7 +230,7 @@ pub fn bake_mesh(
                         srgb_u8(mat.emit[1] * mat.emit_k),
                         srgb_u8(mat.emit[2] * mat.emit_k),
                     ],
-                    "ao" => {
+                    "ao" | "orm" => {
                         let aux = if nrm.z.abs() < 0.9 { Vec3::Z } else { Vec3::Y };
                         let t = aux.cross(nrm).normalize();
                         let b = nrm.cross(t);
@@ -251,7 +251,13 @@ pub fn bake_mesh(
                         }
                         let ao = 1.0 - hits as f32 / ns as f32;
                         let v = (ao.clamp(0.0, 1.0) * 255.0).round() as u8;
-                        [v, v, v]
+                        if pass == "orm" {
+                            let r = (mat.rough.clamp(0.0, 1.0) * 255.0).round() as u8;
+                            let m = (mat.metal.clamp(0.0, 1.0) * 255.0).round() as u8;
+                            [v, r, m]
+                        } else {
+                            [v, v, v]
+                        }
                     }
                     _ => [0, 0, 0],
                 };

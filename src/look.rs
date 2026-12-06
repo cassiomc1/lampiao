@@ -142,12 +142,16 @@ pub struct LookOpts<'a> {
     pub scene_path: &'a str,
     pub frames_path: Option<&'a str>,
     pub frame: Option<i64>,
+    /// Se preenchido, renderiza múltiplos quadros da animação em um contact sheet temporal (estilo BoneDry).
+    pub frames: Vec<i64>,
     pub out_path: &'a str,
     pub views: Vec<String>,
     pub objects: Vec<String>,
     pub tile_size: u32,
     pub max_side: u32,
     pub quality: u8,
+    /// Oráculo matemático `--strict`: verifica invariantes de exposição/contraste/bordas.
+    pub strict: bool,
 }
 
 pub fn run_look(opts: LookOpts<'_>) -> Result<Value> {
@@ -241,32 +245,78 @@ pub fn run_look(opts: LookOpts<'_>) -> Result<Value> {
         render_frames.push(vf);
     }
 
-    let mut w = world::World::load(sc, &render_frames, &base_dir)?;
-    for f in &base_frames[..=n] {
-        w.frame(f, false);
-    }
+    let mut tiles = Vec::new();
+    if !opts.frames.is_empty() {
+        // Modo contact sheet temporal: renderiza cada quadro solicitado na vista escolhida (padrão: primeira vista)
+        let view_name = views.first().cloned().unwrap_or_else(|| "iso".into());
+        let mut temp_frames = base_frames.clone();
+        for tf in &mut temp_frames {
+            tf.width = Some(sc.width);
+            tf.height = Some(sc.height);
+            if view_name != "camera" {
+                let dir = angle_dir(&view_name).unwrap();
+                let (pos, target) = frame_camera(bounds, dir, 50.0, 1.3);
+                let max_dim = bounds.size().length().max(1.0);
+                tf.cam = Some(scene::Cam {
+                    pos,
+                    target,
+                    lens: 50.0,
+                    clip: [(max_dim * 0.001).clamp(0.005, 0.2), (max_dim * 50.0).max(400.0)],
+                    fstop: None,
+                    focus: None,
+                });
+            }
+        }
+        let mut wt = world::World::load(sc, &temp_frames, &base_dir)?;
+        let want_set: std::collections::HashSet<i64> = opts.frames.iter().copied().collect();
+        for tf in &temp_frames {
+            let draw = want_set.contains(&tf.f);
+            if let Some((fw, fh, pix)) = wt.frame(tf, draw) {
+                let rgb = match pix {
+                    gpu::Pix::U8(raw) => rgba_to_rgb(fw, fh, &raw),
+                    gpu::Pix::U16(raw) => {
+                        let u8s: Vec<u8> = raw.iter().map(|&v| (v >> 8) as u8).collect();
+                        rgba_to_rgb(fw, fh, &u8s)
+                    }
+                    gpu::Pix::F32(raw) => {
+                        let u8s: Vec<u8> = raw.iter().map(|&v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
+                        rgba_to_rgb(fw, fh, &u8s)
+                    }
+                };
+                tiles.push((format!("F{:04}", tf.f), rgb));
+            }
+        }
+    } else {
+        let mut w = world::World::load(sc, &render_frames, &base_dir)?;
+        for f in &base_frames[..=n] {
+            w.frame(f, false);
+        }
 
-    let mut tiles = Vec::with_capacity(view_frames.len());
-    for (label, vf) in &view_frames {
-        let Some((fw, fh, pix)) = w.frame(vf, true) else {
-            bail!("look: falha ao renderizar vista \"{label}\"");
-        };
-        let rgb = match pix {
-            gpu::Pix::U8(raw) => rgba_to_rgb(fw, fh, &raw),
-            gpu::Pix::U16(raw) => {
-                let u8s: Vec<u8> = raw.iter().map(|&v| (v >> 8) as u8).collect();
-                rgba_to_rgb(fw, fh, &u8s)
-            }
-            gpu::Pix::F32(raw) => {
-                let u8s: Vec<u8> = raw.iter().map(|&v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
-                rgba_to_rgb(fw, fh, &u8s)
-            }
-        };
-        tiles.push((label.clone(), rgb));
+        for (label, vf) in &view_frames {
+            let Some((fw, fh, pix)) = w.frame(vf, true) else {
+                bail!("look: falha ao renderizar vista \"{label}\"");
+            };
+            let rgb = match pix {
+                gpu::Pix::U8(raw) => rgba_to_rgb(fw, fh, &raw),
+                gpu::Pix::U16(raw) => {
+                    let u8s: Vec<u8> = raw.iter().map(|&v| (v >> 8) as u8).collect();
+                    rgba_to_rgb(fw, fh, &u8s)
+                }
+                gpu::Pix::F32(raw) => {
+                    let u8s: Vec<u8> = raw.iter().map(|&v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
+                    rgba_to_rgb(fw, fh, &u8s)
+                }
+            };
+            tiles.push((label.clone(), rgb));
+        }
     }
 
     let sheet = compose_contact_sheet(&tiles, opts.max_side)?;
     let (sw, sh) = sheet.dimensions();
+    let oracle_rep = crate::oracle::eval_u8(sw, sh, sheet.as_raw(), 3);
+    if opts.strict && !oracle_rep.ok() {
+        bail!("look --strict falhou no oráculo matemático: {:?}", oracle_rep.violations);
+    }
     let mut jpg_bytes = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg_bytes, opts.quality.clamp(40, 100))
         .encode_image(&sheet)
@@ -283,10 +333,12 @@ pub fn run_look(opts: LookOpts<'_>) -> Result<Value> {
         "ev": "look",
         "out": opts.out_path,
         "views": views,
+        "frames": opts.frames,
         "width": sw,
         "height": sh,
         "bytes": jpg_bytes.len(),
         "frame": ctx.frame_num,
+        "oracle": oracle_rep.to_json(),
         "ms": t0.elapsed().as_millis() as u64,
     }))
 }

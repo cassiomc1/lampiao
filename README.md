@@ -18,8 +18,15 @@ cargo build --release
 ./target/release/lampiao voxel init hero.voxel.json --name hero
 ./target/release/lampiao voxel equip hero.voxel.json --slot hair --item spiky_hair
 ./target/release/lampiao voxel export hero.voxel.json --out studio_out --studio
-./target/release/lampiao export scene.json frames.jsonl --frame 24 --out scene.glb
-./target/release/lampiao bake scene.json --object Cube --pass normal --size 1024 --out normal.png
+./target/release/lampiao export scene.json frames.jsonl --frame 24 --out scene.glb --quantize
+./target/release/lampiao export scene.json frames.jsonl --frame 24 --out scene.3mf
+./target/release/lampiao export scene.json frames.jsonl --frame 24 --out scene.usdz
+./target/release/lampiao condition scene.json --hulls 8 --lods 0.5,0.25 --out conditioned.glb --quantize
+./target/release/lampiao draw scene.json --out blueprint.svg
+./target/release/lampiao trace logo.png --out curve.json
+./target/release/lampiao check-level scene.json --reach spawn_a:spawn_b
+./target/release/lampiao presets
+./target/release/lampiao bake scene.json --object Cube --pass orm --size 1024 --out orm.png
 ./target/release/lampiao bake-sim scene.json frames.jsonl --out sim_cache
 ./target/release/lampiao snapshot snapshot.json --out frame.png
 ./target/release/lampiao spec
@@ -77,10 +84,11 @@ An optional pure-Rust 3D studio (`winit` + `egui` + `egui-wgpu` on `wgpu 23`) wi
 
 | domain | what's included |
 |---|---|
-| **Geometry & I/O** | Primitives (`box`, `plane`, `cyl`, `sphere`, `raw`), **GLB/glTF** (textures, normal/MR maps, skinning, shape keys), **OBJ+MTL**, **PLY**, **STL**, **USDA** (ASCII), **FBX** (ASCII), 3D TTF text, Bezier curves (`kind: "curve"`), grass, rain, tapered hair ribbons (`kind: "hair"`), GPU instances (`kind: "instance"`), and export to `.glb`, `.obj` (+`.mtl`), `.ply`, `.stl` |
-| **Modifiers (24)** | `subdivision` (Catmull-Clark with creases & limit surface), `bevel` (superellipse, multi-segment, clamp overlap), `mirror`, `array`, `solidify`, `weld`, `triangulate`, `smooth_by_angle`, `displace` (GPU node-graph height + `adaptive_levels`), `crease`, `decimate` (QEM), `boolean` (f64 BSP CSG), `remesh` (Surface Nets SDF), `screw`, `shrinkwrap`, `lattice` (FFD), `curve`, `skin`, `uv_unwrap`, `nodes` (Geometry Nodes), `cloth`, `soft_body`, `smoke`, `liquid` |
-| **Geometry Nodes** | Procedural CPU DAG (`Modifier::Nodes`): primitives, 3D fbm `set_position`, `extrude`, `inset`, `delete`, `subdivide`, `boolean`, `volume_remesh`, `distribute_points_on_faces`, `instance_on_points`, `curve_*` + `curve_to_mesh`, `repeat`, named attributes |
-| **Materials & Shader Nodes** | Full Principled BSDF (GGX, IOR, clearcoat, sheen, anisotropy, thin film, transmission, SSS, emission, toon, unlit) + JSON node graph (`nodes` + `out` with 35+ nodes including `noise`, `voronoi`, `wave`, `magic`, `brick`, `checker`, `ao`, `normal_map`, `fresnel`, `light_path`, `object_info`, `geometry`, `ramp`, `math`, `vmath`, `mix`, animatable inputs) in both engines |
+| **Geometry & I/O** | Primitives (`box`, `plane`, `cyl`, `sphere`, procedural SDF fractured `rock`, `raw`), **3DGS Gaussian Splats** (`kind: "splat"`, `.ply` + painterly `brush` mode), **GLB/glTF** (textures, normal/MR maps, LBS & **CoR** skinning, shape keys), **OBJ+MTL**, **PLY**, **STL**, **USDA** (ASCII), **FBX** (ASCII), 3D TTF text, Bezier curves (`kind: "curve"` + pure-Rust PNG→Bezier `lampiao trace`), grass, rain, tapered hair ribbons (`kind: "hair"`), GPU instances (`kind: "instance"`), relational placement (`place.on`/`align`), and export to `.glb` (`--quantize` `KHR_mesh_quantization`), `.3mf`, `.usdz` (64-byte aligned), `.usda`, `.obj` (+`.mtl`), `.ply`, `.stl`, and dimensioned 4-view SVG blueprints (`lampiao draw`) |
+| **Modifiers (24)** | `subdivision` (Catmull-Clark with creases & limit surface), `bevel` (superellipse, multi-segment, clamp overlap, semantic `selector`), `mirror`, `array`, `solidify`, `weld`, `triangulate`, `smooth_by_angle`, `displace` (GPU node-graph height + `adaptive_levels`), `crease` (semantic `selector`), `decimate` (QEM), `boolean` (f64 BSP CSG), `remesh` (Surface Nets SDF), `screw`, `shrinkwrap`, `lattice` (FFD), `curve`, `skin`, `uv_unwrap`, `nodes` (Geometry Nodes incl. `rock`), `cloth`, `soft_body`, `smoke`, `liquid` |
+| **Geometry Nodes** | Procedural CPU DAG (`Modifier::Nodes`): primitives (incl. `rock`), 3D fbm `set_position`, `extrude`, `inset`, `delete`, `subdivide`, `boolean`, `volume_remesh`, `distribute_points_on_faces`, `instance_on_points`, `curve_*` + `curve_to_mesh`, `repeat`, named attributes |
+| **Materials & Shader Nodes** | Full Principled BSDF (GGX, IOR, clearcoat, sheen, anisotropy, thin film, transmission, SSS, emission, toon, unlit), **32 calibrated PBR presets** (`preset:<name>` / `lampiao presets`), inline `shader` shorthand (`"g=noise(pos*6); rough=0.1+g*0.5"`), and JSON node graph (`nodes` + `out` with 35+ nodes) in both engines |
+| **Agent Verification & Conditioning** | Mathematical render oracle (`--strict`), pairwise contact graph (`INTERSECTING`/`CONTACT`/`NEAR_GAP`), Euler genus, exact Blow & Binstock polyhedral inertia, `Make-It-Stand` stability, `lampiao condition` (weld + auto-LODs + CoACD convex hulls), `lampiao check-level` (voxel leak flood-fill, navmesh + A\*, LOS), temporal `look --frames`, `lampiao worker`, and `lampiao mcp --compact` with `tx` O(1) transactional snapshots |
 | **Lights & Sky** | Point, spot, sun and area (`square`/`rect`/`disk`/`ellipse`, `spread`, `visible`) lights, emissive mesh NEE + MIS in `path`, Nishita physical sky (`world.sky`), HDRI with 2D CDF MIS, dawn mix, camera-only background, volumetric fog boxes (ray-march in raster, delta/ratio tracking with NEE in path) |
 | **Path Tracing & AOVs** | `post.engine: "path"`: parallel BVH, real bounces, glass refraction, caustics (`post.caustics`), configurable à-trous denoiser (`denoise_passes`), adaptive sampling (`noise_threshold`), `time_limit`, `vis.holdout`, `vis.shadow_catcher`, `light_group` light linking, `LAMPIAO_ADAPTER` selection, and 15 AOV passes (`depth`, `normal`, `albedo`, `object`, `material`, `diffuse`, `glossy`, `shadow`, `ao`, `emit`, `env`, `mist`, `vector`, `crypto_object`, `crypto_material`) |
 | **Animation & Rigging** | `anim` Bezier F-Curves (Blender handles, easings, extrapolation, `cycles`/`noise`), 16 `constraints` with topological sort & cycle detection, `drivers` (safe math expressions on objects/bones/morphs/materials), 2-bone & FABRIK **IK**, **Actions/NLA** strips, skeleton **retarget** (Mixamo/VRM/Rigify), and per-frame GLB bone poses & shape keys |

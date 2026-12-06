@@ -7,22 +7,29 @@ minimalist dark-theme 3D GUI is available via `--features gui` with `lampiao ui 
 2. Build `scene.json` (full scene) and `frames.jsonl` (one line per frame, only what changes; changes persist).
    For a Blender scene script: `blender -b -P py/lampiao_blender.py -- <script.py> --out <folder> -- <script args>`
    (point the script's own outputs to a scratch folder: it receives provisional 1×1 JPEGs).
-   Materials can have `nodes` + `out` (JSON node graph: coord, time, noise, voronoi, wave, ramp, math, mix, etc.) which
-   replace fixed outputs (`base`, `rough`, `height`, …) in both engines (`raster` and `path`). See `docs/FORMATO.md`.
-3. Run `lampiao render scene.json frames.jsonl --out <folder>` and read stderr line by line:
+   Materials can have `preset` (32 calibrated PBR presets, or direct `"mat": "preset:brushed_steel"` — list with
+   `lampiao presets`), inline `shader` shorthand (`"g=noise(pos*6); rough=0.1+g*0.5"`), or full `nodes` + `out` JSON
+   graphs in both engines (`raster` and `path`). Objects support relational `place` (`{"on": "floor", "align": {"x": "center"}}`)
+   and semantic edge `selector` (`top`, `bottom`, `sides`, `vertical`, `top_rim`, `bottom_rim`, `outer_rim`) in `bevel`/`crease`. See `docs/FORMATO.md`.
+3. Run `lampiao render scene.json frames.jsonl --out <folder> [--strict]` and read stderr line by line:
    `{"ev":"load"}` → `{"ev":"frame"}`… → `{"ev":"done","ms_per_frame":..}`; `{"ev":"error","msg":..}` with non-zero exit code.
+   `--strict` evaluates mathematical render oracle invariants (exposure, contrast, edge energy, NaNs).
    In `load`, `ms` includes node graph compilation + GPU shader compile (notice scenes with many graph materials).
-4. Need the scene as a model file (another tool, Blender, a 3D printer)? `lampiao export scene.json frames.jsonl
-   --frame N --out x.glb|x.obj|x.ply|x.stl` writes it as evaluated at frame N (modifiers, poses); read the `warn`s.
-5. Check results by images (contact sheet with ffmpeg `tile`), not just by exit code.
+4. Need the scene as a model file (another tool, Blender, a 3D printer, QuickLook)? `lampiao export scene.json frames.jsonl
+   --frame N --out x.glb|x.obj|x.ply|x.stl|x.3mf|x.usda|x.usdz [--quantize]` writes it as evaluated at frame N (`--quantize`
+   enables `KHR_mesh_quantization` in `.glb`); use `lampiao condition` for weld/LODs/CoACD convex hulls/inertia/stability,
+   `lampiao draw` for 4-view dimensioned SVG blueprints, `lampiao trace` for PNG→Bezier 2D curves, and `lampiao check-level`
+   for voxel leak/navmesh/A*/LOS checks.
+5. Check results by images (`lampiao look --views iso,front,right,top` or temporal `--frames 1,8,16 --strict`), not just by exit code.
 
-As an MCP server: `lampiao mcp [--read-only]` (stdio) exposes `spec`, `probe`, `inspect`, `check`, `measure`, `look`
-(returns a labeled multi-angle JPEG contact sheet inline as an MCP image), `stage` (3-point lighting + ground + framed
-camera), `render` (including `--video`), `snapshot` (inline image), `export`, `bake`, `bake_sim`, `edit`, `edit_scene`
-(accepts inline JSON Merge Patch and returns a compact scene diff), and modular voxel/Blockbench tools (`voxel_init`,
-`voxel_info`, `voxel_equip`, `voxel_add_cube`, `voxel_add_accessory`, `voxel_paint`, `voxel_export`,
-`voxel_import_bbmodel`), plus MCP prompts (`product_render`, `game_asset`, `print_ready`, `review_scene`,
-`voxel_character`) and resources (`lampiao://spec`, `lampiao://probe`); use absolute paths.
+As an MCP server: `lampiao mcp [--read-only] [--compact]` (stdio) exposes `spec`, `probe`, `presets`, `inspect`, `check`
+(with pairwise contact graph, Euler genus, exact Blow & Binstock inertia, and stability), `measure`, `look` (returns a
+labeled multi-angle or temporal JPEG contact sheet inline + render oracle), `stage`, `render` (`--video`, `--strict`),
+`snapshot`, `export` (`.glb`/`.3mf`/`.usdz`/`.obj`/`.ply`/`.stl` + `--quantize`), `bake` (`albedo|normal|ao|rough|emit|orm`),
+`bake_sim`, `condition`, `draw`, `trace`, `check_level`, `edit`, `edit_scene`, `tx` (O(1) in-memory transactional snapshots:
+`save|rollback|diff|list`), and modular voxel/Blockbench tools; `--compact` exposes a 6-tool schema (< 900 tokens). Use
+`lampiao worker` for persistent JSON-lines execution. Plus MCP prompts (`product_render`, `game_asset`, `print_ready`,
+`review_scene`, `voxel_character`) and resources (`lampiao://spec`, `lampiao://probe`); use absolute paths.
 
 Animation: besides per-frame values in frames.jsonl, `scene.json` can carry `"anim"` keyframe curves (bezier, easings,
 extrapolation) on objects, bones, shape keys, materials (including node-graph inputs:

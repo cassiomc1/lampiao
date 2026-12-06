@@ -148,6 +148,8 @@ pub enum Modifier {
         weight: f32,
         #[serde(default = "d_angle")]
         angle: f32,
+        #[serde(default)]
+        selector: Option<String>,
     },
     /// Catmull-Clark (`simple`: só divide, sem suavizar); `limit` leva os vértices à superfície limite; vincos das
     /// arestas (`crease`) valem com `use_creases`
@@ -182,6 +184,8 @@ pub enum Modifier {
         clamp_overlap: bool,
         #[serde(default)]
         smooth: Option<bool>,
+        #[serde(default)]
+        selector: Option<String>,
     },
     /// reduz triângulos por QEM (Garland-Heckbert) até `ratio` (0.01..1) das faces originais
     Decimate {
@@ -385,8 +389,8 @@ pub fn apply_with(m: &mut Mesh, mods: &[Modifier], height: Option<HeightFn>) -> 
                 }
                 None => Err(anyhow::anyhow!("displace sem avaliador de altura")),
             },
-            Modifier::Crease { weight, angle } => {
-                crease_by_angle(m, *weight, *angle);
+            Modifier::Crease { weight, angle, selector } => {
+                crease_by_angle_sel(m, *weight, *angle, selector.as_deref())?;
                 Ok(())
             }
             Modifier::Subdivision { levels, simple, limit, use_creases, boundary_smooth, uv_smooth, quality } => crate::subdiv::subdivide(
@@ -401,7 +405,7 @@ pub fn apply_with(m: &mut Mesh, mods: &[Modifier], height: Option<HeightFn>) -> 
                     quality: *quality,
                 },
             ),
-            Modifier::Bevel { width, segments, profile, angle, clamp_overlap, smooth } => {
+            Modifier::Bevel { width, segments, profile, angle, clamp_overlap, smooth, selector } => {
                 *m = crate::bevel::bevel(
                     m,
                     &crate::bevel::BevelOpts {
@@ -411,6 +415,7 @@ pub fn apply_with(m: &mut Mesh, mods: &[Modifier], height: Option<HeightFn>) -> 
                         angle: *angle,
                         clamp_overlap: *clamp_overlap,
                         smooth: *smooth,
+                        selector: selector.clone(),
                     },
                 );
                 Ok(())
@@ -487,6 +492,7 @@ fn prim_to_local_mesh(prim: &crate::scene::Prim, loc: [f32; 3], rot: [f32; 3], s
         Prim::Plane { size } => crate::geom::make_plane(*size),
         Prim::Cyl { r, r2, h, v } => crate::geom::make_cyl(*r, r2.unwrap_or(*r), *h, *v),
         Prim::Sphere { r, segs } => crate::geom::make_sphere(*r, *segs),
+        Prim::Rock { radius, seed, detail, fractures } => crate::geom::make_rock(*radius, *seed, *detail, *fractures),
         _ => anyhow::bail!("boolean/shrinkwrap: use primitiva box, plane, cyl ou sphere"),
     };
     let xf = glam::Mat4::from_scale_rotation_translation(
@@ -792,7 +798,16 @@ pub fn displace(m: &mut Mesh, h: impl Fn(&[crate::heighteval::HIn]) -> anyhow::R
     Ok(())
 }
 
+#[allow(dead_code)]
 pub fn crease_by_angle(m: &mut Mesh, weight: f32, angle: f32) {
+    let _ = crease_by_angle_sel(m, weight, angle, None);
+}
+
+pub fn crease_by_angle_sel(m: &mut Mesh, weight: f32, angle: f32, selector: Option<&str>) -> anyhow::Result<()> {
+    let sel_edges = match selector {
+        Some(s) if !s.trim().is_empty() => Some(crate::place::select_edges(m, crate::place::Selector::parse(s)?)),
+        _ => None,
+    };
     let topo = m.topo();
     let fnrm: Vec<Vec3> = (0..m.faces.len()).map(|f| m.face_normal(f)).collect();
     let cl = angle.cos();
@@ -800,11 +815,17 @@ pub fn crease_by_angle(m: &mut Mesh, weight: f32, angle: f32) {
         if cs.len() != 2 {
             continue;
         }
+        if let Some(ref set) = sel_edges {
+            if !set.contains(&topo.edges[e]) {
+                continue;
+            }
+        }
         let (fa, fb) = (topo.corner_face[cs[0] as usize] as usize, topo.corner_face[cs[1] as usize] as usize);
-        if fnrm[fa].dot(fnrm[fb]) < cl {
+        if fnrm[fa].dot(fnrm[fb]) < cl || sel_edges.is_some() {
             m.edges.entry(topo.edges[e]).or_default().crease = weight.clamp(0.0, 1.0);
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

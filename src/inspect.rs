@@ -171,6 +171,9 @@ pub struct MeshAnalysis {
     pub zero_length_edges: usize,
     pub duplicate_verts: usize,
     pub shells: usize,
+    pub unique_verts: usize,
+    pub unique_edges: usize,
+    pub euler_genus: Option<i64>,
     pub closed: bool,
     pub volume: f64,
     pub area: f64,
@@ -307,7 +310,15 @@ pub fn analyze_triangles(pos: &[Vec3], uv: Option<&[[f32; 2]]>, tris: &[[u32; 3]
         }
     }
 
+    a.unique_verts = unique_count as usize;
+    a.unique_edges = edge_uses.len();
     a.closed = a.tris > 0 && a.boundary_edges == 0 && a.nonmanifold_edges == 0;
+    if a.closed {
+        // V - E + F = 2 * (shells - g)  =>  g = shells - (V - E + F) / 2
+        let chi = a.unique_verts as i64 - a.unique_edges as i64 + a.tris as i64;
+        let g = a.shells as i64 - chi / 2;
+        a.euler_genus = Some(g.max(0));
+    }
     a.uv = uv_stats;
     a
 }
@@ -367,7 +378,7 @@ pub fn run_check(
     let mut report_lines = Vec::new();
     let mut items = Vec::new();
 
-    for obj in selected {
+    for obj in &selected {
         let (pos, uvs, tris, has_uv, neg_det) = collect_world_tris(obj);
         let s = analyze_triangles(&pos, if has_uv { Some(&uvs) } else { None }, &tris);
         total_tris += s.tris;
@@ -458,15 +469,22 @@ pub fn run_check(
         }
         report_lines.push(line);
 
+        let inertia = crate::condition::polyhedral_inertia(&pos, &tris, 1.0);
+        let stab = crate::condition::check_stability(&pos, &tris);
         items.push(json!({
             "name": obj.name,
             "verts": s.verts,
             "tris": s.tris,
             "shells": s.shells,
+            "euler_genus": s.euler_genus,
             "state": state,
             "size_m": [s.size[0], s.size[1], s.size[2]],
             "area_m2": s.area,
             "volume_m3": if s.closed { Some(s.volume) } else { None },
+            "center_of_mass": inertia.center_of_mass,
+            "inertia_tensor": inertia.inertia,
+            "stable": stab.stable,
+            "stability_margin_m": stab.margin_m,
             "boundary_edges": s.boundary_edges,
             "nonmanifold_edges": s.nonmanifold_edges,
             "flipped_edges": s.flipped_edges,
@@ -477,10 +495,43 @@ pub fn run_check(
         }));
     }
 
+    // Grafo de contato par-a-par entre objetos selecionados (INTERSECTING / CONTACT / NEAR_GAP / DISJOINT)
+    let mut contacts = Vec::new();
+    let boxes: Vec<(&str, Aabb)> = selected.iter().map(|o| (o.name.as_str(), obj_world_aabb(o))).collect();
+    for i in 0..boxes.len() {
+        for j in (i + 1)..boxes.len() {
+            let (na, ba) = boxes[i];
+            let (nb, bb) = boxes[j];
+            if !ba.is_valid() || !bb.is_valid() {
+                continue;
+            }
+            let gap = aabb_gap(ba, bb);
+            let max_gap = gap.x.max(gap.y).max(gap.z);
+            let status = if max_gap < -1e-3 {
+                "INTERSECTING"
+            } else if max_gap <= 5e-3 {
+                "CONTACT"
+            } else if max_gap <= 0.05 {
+                "NEAR_GAP"
+            } else {
+                "DISJOINT"
+            };
+            if status != "DISJOINT" {
+                contacts.push(json!({
+                    "a": na,
+                    "b": nb,
+                    "status": status,
+                    "gap_m": (max_gap * 10000.0).round() / 10000.0,
+                }));
+            }
+        }
+    }
+
     let ok = total_errors == 0;
     let summary = format!(
-        "perfil={profile} | {} objeto(s) | {total_tris} triângulos | {total_errors} erro(s), {total_warnings} aviso(s)",
-        items.len()
+        "perfil={profile} | {} objeto(s) | {total_tris} triângulos | {} contato(s) | {total_errors} erro(s), {total_warnings} aviso(s)",
+        items.len(),
+        contacts.len()
     );
     Ok(json!({
         "ev": "check",
@@ -493,6 +544,7 @@ pub fn run_check(
         "summary": summary,
         "report": report_lines.join("\n"),
         "warns": ctx.warns,
+        "contacts": contacts,
         "objects": items,
     }))
 }

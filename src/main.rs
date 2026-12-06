@@ -3,11 +3,18 @@
 mod anim;
 mod bevel;
 mod compositor;
+mod condition;
 mod constraints;
 mod curves;
+mod draw;
 mod drivers;
+mod level;
+mod oracle;
 mod pathcurve;
 mod physics;
+mod place;
+mod presets;
+mod splat;
 mod nodes;
 mod parity;
 mod pt;
@@ -64,14 +71,24 @@ type JpegWorker = std::thread::JoinHandle<anyhow::Result<usize>>;
 const USO: &str = "lampiao — render 3D headless (wgpu: Metal/Vulkan) para agentes
 
 uso:
-  lampiao render <scene.json> <frames.jsonl> --out <pasta> [--only A-B] [--every N] [--skip-existing] [--threads N] [--video out.avi|out.y4m]
+  lampiao render <scene.json> <frames.jsonl> --out <pasta> [--only A-B] [--every N] [--skip-existing] [--threads N] [--video out.avi|out.y4m] [--strict]
                       grava fNNNN.jpg, ou .png/.exr conforme \"format\" no scene.json (jpg, png, png16, exr, exr32)
   lampiao edit <edit.json> --out <pasta>
                       monta clipes, transições, legendas SRT, áudio WAV e vídeo sem ffmpeg
   lampiao edit-scene <scene.json> --patch <patch.json|JSON> [--out <out.json>]
                       aplica RFC 7396 JSON Merge Patch (arquivo ou JSON inline), valida e mostra o diff
-  lampiao look <scene.json> [frames.jsonl] --out <sheet.jpg> [--views iso,front,right,top] [--objects a,b] [--size 384] [--max-side 1280] [--frame N]
-                      renderiza múltiplas vistas com rótulos em um contact sheet JPEG (sem ffmpeg)
+  lampiao look <scene.json> [frames.jsonl] --out <sheet.jpg> [--views iso,front,right,top] [--frames 1,8,16] [--objects a,b] [--size 384] [--max-side 1280] [--frame N] [--strict]
+                      renderiza múltiplas vistas ou quadros temporais com rótulos em um contact sheet JPEG (sem ffmpeg)
+  lampiao draw <scene.json> [frames.jsonl] --out <blueprint.svg> [--objects a,b] [--frame N]
+                      gera blueprint técnico SVG cotado em 4 vistas ortográficas (TOP/FRONT/RIGHT/ISO)
+  lampiao trace <img.png> --out <curve.json> [--threshold 0.5] [--simplify 1.2] [--scale 1.0]
+                      traça imagem PNG para curvas 2D (kind: curve) em Rust puro
+  lampiao condition <scene.json> [--out <x.glb|x.3mf|x.usdz|x.obj>] [--weld 0.001] [--lods 0.5,0.25] [--hulls 8] [--quantize]
+                      condiciona malha (weld, inércia exata, estabilidade, LODs QEM e cascos convexos CoACD)
+  lampiao check-level <scene.json> [--voxel 0.25] [--player-height 1.8] [--seed x,y,z] [--reach a:b]
+                      verifica vazamentos (leak flood-fill), navmesh voxel, A* e linha de visão (LOS)
+  lampiao presets     lista os 32 materiais PBR calibrados (preset:<nome>)
+  lampiao worker      worker persistente JSON-lines via stdin/stdout (reusa processo entre chamadas)
   lampiao check <scene.json> [frames.jsonl] [--profile general|game|print] [--max-tris N] [--objects a,b] [--frame N]
                       auditoria geométrica (non-manifold, normais, watertight, UVs, orçamento de triângulos)
   lampiao measure <scene.json> [frames.jsonl] --action bounds|distance|overlaps [--objects a,b] [--frame N]
@@ -84,16 +101,16 @@ uso:
                       modelador modular voxel/pixel-art estilo Blockbench (acessórios trocáveis, .bbmodel, .glb, --studio)
   lampiao snapshot <snapshot.json|-> --out <img.jpg|img.png> [--width N] [--height N] [--samples N] [--quality N]
                       renderiza um RemoteSceneSnapshot do DuMalEngine (substitui o backend blender_cycles)
-  lampiao export <scene.json> [frames.jsonl] --out <x.glb|x.obj|x.ply|x.stl> [--frame N]
+  lampiao export <scene.json> [frames.jsonl] --out <x.glb|x.obj|x.ply|x.stl|x.3mf|x.usda|x.usdz> [--frame N] [--quantize]
                       exporta a cena avaliada no quadro N (padrão: o primeiro) com modificadores aplicados
-  lampiao bake <scene.json> --object <nome|idx> --pass <albedo|normal|ao|rough|emit> [--size N] --out <img.png>
+  lampiao bake <scene.json> --object <nome|idx> --pass <albedo|normal|ao|rough|emit|orm> [--size N] --out <img.png>
                       assa passe em espaço UV do objeto para textura PNG
   lampiao bake-sim <scene.json> <frames.jsonl> --out <pasta>
                       pré-simula partículas para arquivos de cache binário (.lptc)
   lampiao spec        imprime o formato de entrada (para o agente ler)
   lampiao probe       mostra a GPU encontrada (JSON)
-  lampiao mcp [--read-only]
-                      servidor MCP por stdio (tools, prompts, resources e retorno de imagem inline)
+  lampiao mcp [--read-only] [--compact]
+                      servidor MCP por stdio (tools, prompts, resources, snapshots tx e retorno de imagem inline)
   lampiao ui [scene.json]
                       abre a interface gráfica minimalista tema escuro (compilar com --features gui)
 
@@ -123,6 +140,15 @@ fn main() {
         Some("measure") => measure_cli(&a),
         Some("inspect") => inspect_cli(&a),
         Some("stage") => stage_cli(&a),
+        Some("draw") => draw_cli(&a),
+        Some("trace") => draw::run_trace_cli(&a),
+        Some("condition") => condition::run_condition_cli(&a),
+        Some("check-level") => level::run_check_level_cli(&a),
+        Some("presets") => {
+            println!("{}", serde_json::to_string_pretty(&presets::list_presets_json()).unwrap());
+            Ok(())
+        }
+        Some("worker") => worker_cli(),
         Some("voxel") => voxel::cli(&a),
         Some("spec") => {
             println!("{}", include_str!("../docs/FORMATO.md"));
@@ -132,7 +158,7 @@ fn main() {
             let adapters = gpu::list_adapters();
             println!("{}", serde_json::json!({"gpu": g.info, "adapters": adapters}));
         }),
-        Some("mcp") => mcp::run(a.iter().any(|x| x == "--read-only")),
+        Some("mcp") => mcp::run_opts(a.iter().any(|x| x == "--read-only"), a.iter().any(|x| x == "--compact")),
         Some("ui") => {
             #[cfg(feature = "gui")]
             {
@@ -302,23 +328,93 @@ fn look_cli(a: &[String]) -> anyhow::Result<()> {
     let fp = a.get(3).filter(|x| !x.starts_with("--")).map(|s| s.as_str());
     let out = arg(a, "--out").ok_or_else(|| anyhow::anyhow!("look: falta --out <sheet.jpg>"))?;
     let frame = arg(a, "--frame").map(|s| s.parse::<i64>().context("--frame")).transpose()?;
+    let frames: Vec<i64> = parse_csv_arg(a, "--frames")
+        .into_iter()
+        .filter_map(|s| s.parse::<i64>().ok())
+        .collect();
     let views = parse_csv_arg(a, "--views");
     let objects = parse_csv_arg(a, "--objects");
     let tile_size = arg(a, "--size").and_then(|s| s.parse().ok()).unwrap_or(384u32);
     let max_side = arg(a, "--max-side").and_then(|s| s.parse().ok()).unwrap_or(1280u32);
     let quality = arg(a, "--quality").and_then(|s| s.parse().ok()).unwrap_or(85u8);
+    let strict = a.iter().any(|x| x == "--strict");
     let res = look::run_look(look::LookOpts {
         scene_path: sp,
         frames_path: fp,
         frame,
+        frames,
         out_path: &out,
         views,
         objects,
         tile_size,
         max_side,
         quality,
+        strict,
     })?;
     eprintln!("{}", res);
+    Ok(())
+}
+
+fn draw_cli(a: &[String]) -> anyhow::Result<()> {
+    let sp = a.get(2).filter(|x| !x.starts_with("--")).ok_or_else(|| anyhow::anyhow!("draw: falta scene.json"))?;
+    let fp = a.get(3).filter(|x| !x.starts_with("--")).map(|s| s.as_str());
+    let out = arg(a, "--out").ok_or_else(|| anyhow::anyhow!("draw: falta --out <blueprint.svg>"))?;
+    let frame = arg(a, "--frame").map(|s| s.parse::<i64>().context("--frame")).transpose()?;
+    let objects = parse_csv_arg(a, "--objects");
+    let res = draw::run_draw(sp, fp, frame, &out, &objects)?;
+    eprintln!("{}", res);
+    Ok(())
+}
+
+/// Worker persistente JSON-lines via stdin/stdout: recebe `{"args": ["look", ...]}` e executa no mesmo processo.
+fn worker_cli() -> anyhow::Result<()> {
+    use std::io::BufRead;
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout().lock();
+    for line in stdin.lock().lines() {
+        let line = line?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req: serde_json::Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(e) => {
+                writeln!(stdout, "{}", serde_json::json!({"ok": false, "error": format!("JSON inválido: {e}")}))?;
+                stdout.flush()?;
+                continue;
+            }
+        };
+        let mut argv = vec!["lampiao".to_string()];
+        if let Some(arr) = req.get("args").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    argv.push(s.to_string());
+                }
+            }
+        }
+        let res = match argv.get(1).map(|s| s.as_str()) {
+            Some("render") => render(&argv),
+            Some("look") => look_cli(&argv),
+            Some("export") => export(&argv),
+            Some("check") => check_cli(&argv),
+            Some("measure") => measure_cli(&argv),
+            Some("inspect") => inspect_cli(&argv),
+            Some("stage") => stage_cli(&argv),
+            Some("draw") => draw_cli(&argv),
+            Some("trace") => draw::run_trace_cli(&argv),
+            Some("condition") => condition::run_condition_cli(&argv),
+            Some("check-level") => level::run_check_level_cli(&argv),
+            Some("edit-scene") => edit_scene_cli(&argv),
+            Some(other) => Err(anyhow::anyhow!("worker: comando não suportado '{other}'")),
+            None => Err(anyhow::anyhow!("worker: falta args")),
+        };
+        match res {
+            Ok(()) => writeln!(stdout, "{}", serde_json::json!({"ok": true}))?,
+            Err(e) => writeln!(stdout, "{}", serde_json::json!({"ok": false, "error": format!("{e:#}")}))?,
+        }
+        stdout.flush()?;
+    }
     Ok(())
 }
 
@@ -567,7 +663,8 @@ fn export(a: &[String]) -> anyhow::Result<()> {
     for m in warns {
         eprintln!("{}", serde_json::json!({"ev": "warn", "msg": m}));
     }
-    let (files, st) = export::write(&out, &es)?;
+    let quantize = a.iter().any(|x| x == "--quantize");
+    let (files, st) = export::write_opts(&out, &es, quantize)?;
     let mut bytes = 0;
     for (p, b) in &files {
         bytes += b.len();
@@ -629,12 +726,25 @@ fn render(a: &[String]) -> anyhow::Result<()> {
     let (tx, workers) = jpeg_workers(threads, quality);
     let mut vw: Option<video::VideoWriter> = None;
     let t0 = std::time::Instant::now();
+    let strict = a.iter().any(|x| x == "--strict");
     let rendering = (|| -> anyhow::Result<()> {
         let mut queued = 0usize;
         for (k, f) in frames.iter().enumerate() {
             let path = f.out.clone().unwrap_or_else(|| format!("{out}/f{:04}.{ext}", f.f));
             let want = !f.skip && only.map_or(true, |(lo, hi)| f.f >= lo && f.f <= hi) && k % every == 0 && !(skip && std::path::Path::new(&path).exists());
             if let Some((fw, fh, img)) = w.frame(f, want) {
+                if strict {
+                    let rep = match &img {
+                        gpu::Pix::U8(raw) => oracle::eval_u8(fw, fh, raw, 4),
+                        gpu::Pix::U16(raw) => {
+                            let u8s: Vec<u8> = raw.iter().map(|&v| (v >> 8) as u8).collect();
+                            oracle::eval_u8(fw, fh, &u8s, 4)
+                        }
+                        gpu::Pix::F32(raw) => oracle::eval_f32(fw, fh, raw),
+                    };
+                    eprintln!("{}", serde_json::json!({"ev": "oracle", "f": f.f, "report": rep.to_json()}));
+                    anyhow::ensure!(rep.ok(), "render --strict falhou no quadro {}: {:?}", f.f, rep.violations);
+                }
                 if let Some(vp) = &video_out {
                     if let gpu::Pix::U8(raw) = &img {
                         let writer = match &mut vw {

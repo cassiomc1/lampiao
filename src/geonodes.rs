@@ -361,6 +361,12 @@ pub fn eval_graph(input: &Mesh, nodes: &BTreeMap<String, Value>, out_name: &str)
                 f_opt(spec, "radius", 0.5),
                 u_opt(spec, "segments", 16),
             ))),
+            "rock" => Geo::Mesh(Mesh::from_meshdata(&crate::geom::make_rock(
+                f_opt(spec, "radius", 0.6),
+                u_opt(spec, "seed", 0),
+                u_opt(spec, "detail", 2),
+                u_opt(spec, "fractures", 3),
+            ))),
             "transform" => {
                 let m = get_mesh("geometry", cache, attrs, visiting)?;
                 let tr = v3_opt(spec, "translation", [0.0; 3]);

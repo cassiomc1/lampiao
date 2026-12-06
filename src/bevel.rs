@@ -12,6 +12,8 @@ pub struct BevelOpts {
     pub angle: f32,
     pub clamp_overlap: bool,
     pub smooth: Option<bool>,
+    /// seletor semântico opcional ("top", "bottom", "sides", "vertical", "top_rim", "bottom_rim", "outer_rim")
+    pub selector: Option<String>,
 }
 
 /// Ponto na curva superelipse entre `a0` (t = 0) e `a1` (t = 1) com quina original em `p`.
@@ -48,6 +50,11 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
     let f_nrm: Vec<Vec3> = (0..nf).map(|f| face_normal(m, f)).collect();
 
     // 1. Seleção de arestas chanfradas (apenas arestas manifold com 2 faces)
+    let sel_edges = opts
+        .selector
+        .as_deref()
+        .and_then(|s| crate::place::Selector::parse(s).ok())
+        .map(|sel| crate::place::select_edges(m, sel));
     let mut edge_w = vec![0.0f32; ne];
     let mut any_bev = false;
     for e in 0..ne {
@@ -56,6 +63,11 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
             continue;
         }
         let (a, b) = topo.edges[e];
+        if let Some(ref set) = sel_edges {
+            if !set.contains(&ekey(a, b)) {
+                continue;
+            }
+        }
         let ed = m.edges.get(&ekey(a, b)).copied().unwrap_or_default();
         let f0 = topo.corner_face[cs[0] as usize] as usize;
         let f1 = topo.corner_face[cs[1] as usize] as usize;
@@ -473,7 +485,7 @@ mod tests {
     #[test]
     fn bevel_cubo_1_seg_e_fechado_e_manifold() {
         let m = cube_mesh();
-        let b = bevel(&m, &BevelOpts { width: 0.2, segments: 1, profile: 0.5, angle: 0.5, clamp_overlap: true, smooth: None });
+        let b = bevel(&m, &BevelOpts { width: 0.2, segments: 1, profile: 0.5, angle: 0.5, clamp_overlap: true, smooth: None, selector: None });
         // cubo chanfrado 1 seg: 6 faces originais + 12 arestas + 8 cantos = 26 faces, 24 vértices
         assert_eq!(b.faces.len(), 26);
         assert_eq!(b.pos.len(), 24);
@@ -487,7 +499,7 @@ mod tests {
     #[test]
     fn bevel_cubo_3_segs_arredondado_e_fechado() {
         let m = cube_mesh();
-        let b = bevel(&m, &BevelOpts { width: 0.25, segments: 3, profile: 0.5, angle: 0.5, clamp_overlap: true, smooth: None });
+        let b = bevel(&m, &BevelOpts { width: 0.25, segments: 3, profile: 0.5, angle: 0.5, clamp_overlap: true, smooth: None, selector: None });
         let t = b.topo();
         assert_eq!(t.boundary_edges(), 0, "não pode ter arestas abertas");
         assert_eq!(t.nonmanifold_edges(), 0, "não pode ter arestas não-manifold");
@@ -501,7 +513,7 @@ mod tests {
     #[test]
     fn bevel_clamp_overlap_evita_inversao() {
         let m = cube_mesh();
-        let b = bevel(&m, &BevelOpts { width: 5.0, segments: 2, profile: 0.5, angle: 0.5, clamp_overlap: true, smooth: None });
+        let b = bevel(&m, &BevelOpts { width: 5.0, segments: 2, profile: 0.5, angle: 0.5, clamp_overlap: true, smooth: None, selector: None });
         let t = b.topo();
         assert_eq!(t.boundary_edges(), 0);
         assert_eq!(t.nonmanifold_edges(), 0);

@@ -266,6 +266,7 @@ impl MeshEditSession {
                 angle: 0.5236,
                 clamp_overlap: true,
                 smooth: None,
+                selector: None,
             },
         );
         self.sel_verts.clear();

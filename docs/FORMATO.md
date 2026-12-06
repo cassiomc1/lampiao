@@ -38,7 +38,7 @@ Exit code 0 = ok.
   | `jpg` (default) | `fNNNN.jpg` | 8-bit display (after AgX), `quality` 1–100 |
   | `png` | `fNNNN.png` | 8-bit display with alpha |
   | `png16` | `fNNNN.png` | 16-bit display with alpha; real precision is about 11 bits, the half-float AgX LUT (still ~8× finer than 8-bit in the highlights, so no banding in gradients/fog) |
-  | `exr` | `fNNNN.exr` | **scene-linear** float (half), before the view transform, like Blender's EXR: exposure and bloom applied, AgX/`look` not; alpha included. `post.aov` passes go **inside** the same file as channels (`Depth.Z`, `Normal.X/Y/Z`, `Albedo.R/G/B`, `IndexOB.X`, `IndexMA.X`) instead of separate PNGs |
+  | `exr` | `fNNNN.exr` | **scene-linear** float (half), before the view transform, like Blender's EXR: exposure and bloom applied, AgX/`look` not; alpha included. `post.aov` passes go **inside** the same file as channels (`Depth.Z`, `Normal.X/Y/Z`, `Albedo.R/G/B`, `IndexOB.X`, `IndexMA.X`, `Emit.R/G/B`, `Env.R/G/B`, `AO.X`, `Shadow.X`, `Mist.X`, `Vector.X/Y`, `CryptoObject00.R/G`, `CryptoMaterial00.R/G`) instead of separate PNGs |
   | `exr32` | `fNNNN.exr` | same as `exr` in full float 32 |
 
   In EXR, RGB is premultiplied by alpha (EXR convention). Data passes (depth, normal, ids) are always float 32, as in
@@ -51,6 +51,7 @@ Exit code 0 = ok.
   `agx_low_contrast` or `standard` — 3D AgX LUT generated from open OCIO (`tools/gerar_lut_agx.py`).
 - `world.sky`: Nishita-style physical sky (single-scattering Rayleigh + Mie + ozone + anti-aliased solar disc, generated as a 512×256 HDR equirectangular map when `hdr` is not set). Works in both engines; in `path`, both `hdr` and `sky` build a 2D importance-sampling CDF with MIS against the BSDF.
 - `world.cam_color`: background seen only by the camera; HDRI/`sky`/`color` still light the scene.
+- `post.mist`: `[start, depth]` in meters for the `mist` pass (default `[5, 25]`).
 - `bounce`: approximate ambient light (constant, added to what `gi` brings).
 - `gi`: screen-space indirect light (SSGI, one bounce): the already-lit color of what is
   around becomes light on the object, with wall/floor color leaking (0 = off; 0.3–0.6 is natural). Costs a half-res pass

@@ -224,9 +224,8 @@ fn write_exr(path: &str, w: u32, h: u32, rgba: &[f32], aov: &[pt::AovImg], full:
     for a in aov {
         anyhow::ensure!(a.w == w && a.h == h && a.f.len() == n * a.ch.len(), "passe {} com tamanho errado", a.name);
         for (c, name) in a.ch.iter().enumerate() {
-            // passes de dado (profundidade, normal, ids) sempre em float 32, como o Blender: em meia precisão o id
-            // passa de 2048 e a distância perde centímetros; só a cor (albedo) segue a precisão escolhida
-            let exact = full || a.name != "albedo";
+            // passes de dado sempre em float 32, como o Blender; só os passes de cor seguem `full`
+            let exact = full || !matches!(a.name, "albedo" | "emission" | "environment");
             let v: Vec<f32> = (0..n).map(|k| a.f[k * a.ch.len() + c]).collect();
             chans.push(AnyChannel::new(*name, samples(v, exact)));
         }

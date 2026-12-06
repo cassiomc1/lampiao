@@ -11,6 +11,15 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 3.8 Extra render passes (AOV / EXR)** (branch `passes-3-8`):
+  - 🟡 3.8 Expanded `post.aov` from 5 to 13 passes (`depth`, `normal`, `albedo`, `object`, `material`, plus
+    `emission`, `environment`, `ao`, `shadow`, `mist` with `post.mist: [start, depth]`, `vector` motion in pixels,
+    `cryptomatte_object` and `cryptomatte_material` with Murmur3-32 Cryptomatte float hashes). Written as Blender-named
+    EXR channels (`Emit.*`, `Env.*`, `AO.X`, `Shadow.X`, `Mist.X`, `Vector.X/Y`, `CryptoObject00.R/G`,
+    `CryptoMaterial00.R/G`; data passes always f32) or separate PNGs; works in both engines. Unit test updated to cover
+    all 13 passes and Cryptomatte hashing; all 101 unit tests and all 24 goldens byte-identical.
+  - Not yet: per-lobe light transport splits (`diffuse`/`glossy`/`transmission` direct + indirect).
+
 - **2026-12-06 — 3.4 Area light shapes & emissive mesh NEE + MIS** (branch `luzes-3-4`):
   - 🟡 3.4 Added `shape` (`square`/`rect`/`disk`/`ellipse`), `size_y`, `spread` (beam cone angle in rad) and `visible`
     (direct visibility to camera and glossy reflections in `path`) on `AREA` lights, using the light's actual world
@@ -384,7 +393,7 @@ following a path with track-to, renders from JSON only.
 | 3.5 🟡 | **World**: HDRI importance sampling (2D CDF), physical sky (Nishita/Hosek-Wilkie, sun disc), world node graph (reuse material nodes with a `direction` input) | | M |
 | 3.6 | **Principled BSDF complete**: IOR, specular tint, anisotropy (+ rotation, tangent), clearcoat, sheen, thin film, transmission roughness, emission strength, random-walk SSS (radius per channel) | Layered BSDF following the Principled v2 description (public Cycles docs/Apache kernel for reference). Raster gets the cheap approximations. Node graph gains matching outputs. | XL |
 | 3.7 🟡 | **Shader nodes still missing**: normal map, bump, AO, bevel (rounded edges), attribute, object info (random per object), geometry (pointiness), light path, magic texture, IES texture, gabor; Blender-matching noise | Noise matched to Blender by measurement (rule 6). | L |
-| 3.8 | **Passes**: shadow, diffuse/glossy/transmission direct+indirect+color, emission, environment, AO, mist, vector (motion), cryptomatte (object/material/asset) | Written as EXR layers (0.4). | M |
+| 3.8 🟡 | **Passes**: shadow, diffuse/glossy/transmission direct+indirect+color, emission, environment, AO, mist, vector (motion), cryptomatte (object/material/asset) | Written as EXR layers (0.4). | M |
 | 3.9 🟡 | **Toon, outline and cartoon in path** | Toon as a BSDF; outline as a post pass over object id/normal/depth AOVs (same look as raster's `post.outline`), Freestyle-like line art as screen-space edge detection with line styles. | M |
 | 3.10 | **True displacement** | Adaptive subdivision (1.2) + displacement (1.4) at load, per camera distance (dicing rate). | M |
 | 3.11 | **Hair and curves**: ribbon/round curve primitives in the BVH, Principled hair BSDF; hair from particles (4.1) or curves (phase 5) | Ray-curve intersection (Bezier, phantom-ray-hair style). | XL |

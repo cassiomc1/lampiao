@@ -19,6 +19,7 @@ serde_json = "1"
 anyhow = "1"
 half = { version = "2", features = ["bytemuck"] }
 rapier3d = "0.22"
+exr = { version = "1", default-features = false }
 
 [profile.release]
 opt-level = 3

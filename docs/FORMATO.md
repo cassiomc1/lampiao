@@ -12,14 +12,15 @@ lampiao spec           # this text
 
 The program writes `<folder>/fNNNN.jpg` (or the frame's `out`) and JSON events on stderr, one per line:
 `{"ev":"load",...}`, `{"ev":"frame","f":..,"ms_per_frame":..}` (every 25 frames), `{"ev":"done",...}`, `{"ev":"error","msg":..}`.
-If the path ends in `.png`, output is PNG with alpha (for `post.transparent`); otherwise JPEG.
+The file type follows `format` in scene.json (below); with the default `jpg`, a frame `out` ending in `.png` still
+writes PNG with alpha (for `post.transparent`).
 Exit code 0 = ok.
 
 ## scene.json
 
 ```json
 {
-  "width": 1280, "height": 720, "ss": 2, "fps": 20, "quality": 93,
+  "width": 1280, "height": 720, "ss": 2, "fps": 20, "quality": 93, "format": "jpg",
   "world": {"hdr": "/path/sky.hdr", "color": [0.02,0.03,0.05], "dawn_color": [0.55,0.62,0.72], "cam_color": [0.01,0.02,0.05]},
   "post": {"bloom": 0.06, "bloom_threshold": 1.0, "look": "agx_punchy", "bounce": 0.02, "gi": 0.0,
            "transparent": false,
@@ -31,6 +32,19 @@ Exit code 0 = ok.
 }
 ```
 
+- `format`: output file type.
+  | value | file | content |
+  |---|---|---|
+  | `jpg` (default) | `fNNNN.jpg` | 8-bit display (after AgX), `quality` 1–100 |
+  | `png` | `fNNNN.png` | 8-bit display with alpha |
+  | `png16` | `fNNNN.png` | 16-bit display with alpha; real precision is about 11 bits, the half-float AgX LUT (still ~8× finer than 8-bit in the highlights, so no banding in gradients/fog) |
+  | `exr` | `fNNNN.exr` | **scene-linear** float (half), before the view transform, like Blender's EXR: exposure and bloom applied, AgX/`look` not; alpha included. `post.aov` passes go **inside** the same file as channels (`Depth.Z`, `Normal.X/Y/Z`, `Albedo.R/G/B`, `IndexOB.X`, `IndexMA.X`) instead of separate PNGs |
+  | `exr32` | `fNNNN.exr` | same as `exr` in full float 32 |
+
+  In EXR, RGB is premultiplied by alpha (EXR convention). Data passes (depth, normal, ids) are always float 32, as in
+  Blender; depth is in **meters** (sky = 1e10). ZIP compression, one part with `pass.channel` names (the multilayer
+  layout Blender writes). ffmpeg cannot decode a file that mixes half and float channels: to look at an `exr` with
+  passes through ffmpeg, use `exr32` (ffmpeg reads the beauty; it does not read single-channel passes).
 - `engine`: `"raster"` (default, fast, the usual one) or `"path"` (path tracing, like Cycles; see below).
 - `ss`: supersampling (1 or 2). 2 = render at double resolution and downscale (anti-aliasing). Ignored in `path`.
 - `look`: `agx_punchy` (default), `agx`, `agx_medium_high_contrast`, `agx_high_contrast`, `agx_medium_low_contrast`,
@@ -123,6 +137,7 @@ no depth of field:
 | `object` | gray 16-bit | object index in `objects` + 1 (0 = background); same id as `frames.jsonl` |
 | `material` | gray 16-bit | material index + 1; names in `<folder>/aov_ids.json` |
 
+With `"format": "exr"`/`"exr32"` the passes go into the frame's EXR instead (see `format`), as float values.
 With `object` or `material`, `<folder>/aov_ids.json` contains `{"objects": [...], "materials": [...]}` in id order.
 Passes use the path tracer BVH (built only when geometry changes); in raster, the image does not change.
 Useful for checking framing and occlusion by number: "how many pixels does object 7 occupy?", "what is in front?".
@@ -301,7 +316,8 @@ One line per frame. Everything that changes **persists** in following frames.
 
 - `t`: time in seconds (rain, GLB animation, `time` node); default `f / fps`.
 - `env.world`: sky strength; `dawn`: blend with `dawn_color`; `env_rot`: HDRI rotation (rad); `exposure`: stops.
-- `width`/`height`/`out`: only for this frame (covers). `out` ending in `.png` writes PNG with alpha (rest is JPEG).
+- `width`/`height`/`out`: only for this frame (covers). With `format` `jpg`, `out` ending in `.png` writes PNG with alpha;
+  with the other formats `out` must end in the format's extension (`.png` for png16, `.exr` for exr).
 - `cam.fstop` enables depth of field (f/, focus at target); `cam.focus` = focus distance in m
   (default: distance to `target`, focus on target).
 - `anim_t`: GLB animation time (s), instead of `t × anim_speed + anim_offset`.

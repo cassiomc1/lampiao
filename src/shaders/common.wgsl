@@ -22,7 +22,9 @@ struct Light {
     pos: vec4f,   // xyz, w tipo (0 ponto, 1 spot, 2 sol, 3 área)
     dir: vec4f,   // xyz direção (para onde aponta), w raio/tamanho
     col: vec4f,   // rgb intensidade, w 1ª camada de sombra (-1 sem sombra)
-    spot: vec4f,  // cos(meio ângulo), largura do blend, usa na névoa (1/0), resolução da sombra
+    spot: vec4f,  // cos(meio ângulo), largura do blend (ou shape/visible em área), usa na névoa (1/0), resolução da sombra
+    u_axis: vec4f, // eixo X da luz área + size_x (w = 0: modo clássico)
+    v_axis: vec4f, // eixo Y da luz área + size_y
 };
 struct Mat {
     base: vec4f,

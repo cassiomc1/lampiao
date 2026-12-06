@@ -77,7 +77,7 @@ per frame) for the 0 alpha of the background to appear — `.jpg` has no alpha.
 | modifiers | `mirror`, `array`, `solidify`, `weld`, `triangulate`, `smooth_by_angle`, `subdivision` (Catmull-Clark with creases and limit surface, matches Blender), `displace` (by a material's node-graph height, evaluated on the GPU), `crease` (stack per mesh, Blender defaults) |
 | materials | PBR (GGX), texture + relief (UV or triplanar), procedural plaster, wet ground, glass/blurry, emission, painted flame,
   subsurface (`sss`, `sss_radius`) |
-| lights | point, spot, sun and area in watts, shadows (cube for point lights, PCF) and alpha-cut shadow (leaves, grilles) |
+| lights | point, spot, sun and area (`square`/`rect`/`disk`/`ellipse`, `spread`, `visible` in `path`) in watts, emissive mesh NEE + MIS in `path`, shadows (cube for point lights, PCF) and alpha-cut shadow |
 | sky | equirectangular HDRI + diffuse irradiance, Nishita physical sky (`world.sky`), 2D CDF importance sampling with MIS in `path`, dawn mix, rotation and camera-only background color |
 | volumetric fog | ray-march with Henyey-Greenstein scattering, absorption, emission and shadows in raster; delta/ratio tracking with multiple scattering and NEE in path |
 | rain, grass and instances | `kind: "rain"`, `"grass"` and `"instance"`: mesh is one, copies are GPU matrices |

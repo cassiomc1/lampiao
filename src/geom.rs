@@ -194,6 +194,45 @@ pub fn make_grass(size: [f32; 2], count: u32, length: f32, radius: f32, seed: u3
     md.finish_gen()
 }
 
+/// Fios de cabelo/pelo multi-segmento (item 3.11): ribbon afinando da raiz à ponta com `curl` e `droop`.
+pub fn make_hair(size: [f32; 2], count: u32, length: f32, radius: f32, segments: u32, curl: f32, droop: f32, seed: u32) -> MeshData {
+    let mut rng = Rng(0x517CC1B7 ^ seed.wrapping_mul(2654435761) ^ 0xBEEF);
+    let segs = segments.clamp(2, 16);
+    let mut md = MeshData::default();
+    for _ in 0..count.min(20000) {
+        let rx = (rng.f() - 0.5) * size[0];
+        let ry = (rng.f() - 0.5) * size[1];
+        let len = length * (0.75 + 0.5 * rng.f());
+        let phase = rng.f() * std::f32::consts::TAU;
+        let lean = Vec3::new((rng.f() - 0.5) * 0.4, (rng.f() - 0.5) * 0.4, 1.0).normalize();
+        let a = rng.f() * std::f32::consts::TAU;
+        let side_dir = Vec3::new(a.cos(), a.sin(), 0.0);
+        let mut p = Vec3::new(rx, ry, 0.0);
+        let mut prev_l = 0u32;
+        let mut prev_r = 0u32;
+        for s in 0..=segs {
+            let u = s as f32 / segs as f32;
+            if s > 0 {
+                let step = len / segs as f32;
+                let ang = phase + u * std::f32::consts::TAU * 2.0;
+                let c_off = Vec3::new(ang.cos(), ang.sin(), 0.0) * (curl * step * u);
+                let dir = (lean + Vec3::new(0.0, 0.0, -droop * u * 1.5)).normalize_or_zero();
+                p += dir * step + c_off;
+            }
+            let w = radius * (1.0 - 0.85 * u).max(0.0005);
+            let n = (side_dir.cross(lean).normalize_or_zero() + Vec3::Z * 0.5).normalize_or_zero();
+            let il = md.push(p - side_dir * w, n, Vec2::new(0.0, u));
+            let ir = md.push(p + side_dir * w, n, Vec2::new(1.0, u));
+            if s > 0 {
+                md.i.extend_from_slice(&[prev_l, prev_r, ir, prev_l, ir, il]);
+            }
+            prev_l = il;
+            prev_r = ir;
+        }
+    }
+    md.finish_gen()
+}
+
 pub struct Rng(pub u32);
 impl Rng {
     pub fn f(&mut self) -> f32 {

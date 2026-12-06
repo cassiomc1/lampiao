@@ -50,6 +50,8 @@ enum Rend {
     Rain { src: Src, drops: Vec<[f32; 5]> },
     /// instâncias de uma malha só: matriz local de cada cópia (Alt+D / coleção instanciada do Blender)
     Inst { parts: Vec<Src>, mats: Vec<Mat4> },
+    /// sistema de partículas pré-simulado ou carregado de cache `.lptc`
+    Particles { parts: Vec<Src>, cache: crate::particles::ParticleCache },
 }
 
 struct Batch {
@@ -228,10 +230,10 @@ impl World {
         let used_src = {
             let mut u = vec![false; n];
             for o in &sc.objects {
-                if let Kind::Instance { of, .. } = &o.kind {
-                    if *of < n {
-                        u[*of] = true;
-                    }
+                match &o.kind {
+                    Kind::Instance { of, .. } if *of < n => u[*of] = true,
+                    Kind::Particles(sp) => if let Some(of) = sp.of.filter(|&k| k < n) { u[of] = true; },
+                    _ => {}
                 }
             }
             u
@@ -721,6 +723,30 @@ impl World {
                         exp.inst[i] = Some((src.clone(), places.clone()));
                     }
                     rend[i] = Rend::Inst { parts: v, mats: places };
+                    continue;
+                }
+                Kind::Particles(spec) => {
+                    let fts: Vec<(i64, f32)> = frames.iter().map(|f| (f.f, f.t.unwrap_or(f.f as f32 / sc.fps))).collect();
+                    let cache = if let Some(cp) = &spec.cache {
+                        let p = resolve(cp);
+                        crate::particles::load_cache(std::path::Path::new(&p))?
+                    } else {
+                        crate::particles::simulate(spec, sc.fps, sc.post.gravity, &fts)
+                    };
+                    let mut v = Vec::new();
+                    if let Some(of) = spec.of {
+                        anyhow::ensure!(of < i, "partículas {i}: \"of\" ({of}) precisa apontar um objeto anterior");
+                        let src = proto[of].clone().ok_or_else(|| anyhow::anyhow!("partículas {i}: objeto {of} não é uma malha"))?;
+                        for (k, (md, m)) in src.iter().enumerate() {
+                            let mesh = *dyn_mesh_cache.entry(format!("ptc{i}#{k}")).or_insert_with(|| push_mesh(md, &mut all_v, &mut all_i, &mut meshes));
+                            v.push(Src { mesh, mat: *m });
+                        }
+                    } else {
+                        let md = geom::make_sphere(spec.size.max(0.005), 10);
+                        let mesh = push_mesh(&md, &mut all_v, &mut all_i, &mut meshes);
+                        v.push(Src { mesh, mat: mid(&spec.mat) });
+                    }
+                    rend[i] = Rend::Particles { parts: v, cache };
                     continue;
                 }
                 _ => {}
@@ -1257,6 +1283,31 @@ impl World {
                     let k1 = inst.len() as u32;
                     // gota não lança sombra: a caixa guardada é só a da malha
                     draws.push(Draw { first_index: mr.first, index_count: mr.count, base_vertex: mr.base, mat: src.mat, inst: k0..k1, shadow: false, cam: vis.cam, lo: mr.lo, hi: mr.hi, obj: i as u32 });
+                }
+                Rend::Particles { parts, cache } => {
+                    if let Some(ps) = cache.frames.get(&f.f) {
+                        if !ps.is_empty() {
+                            for src in parts {
+                                let mr = &self.meshes[src.mesh];
+                                let k0 = inst.len() as u32;
+                                let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                                for &p in ps {
+                                    let wm = crate::particles::instance_mat(self.world[i], p);
+                                    inst.push(Instance { m: wm.to_cols_array_2d(), prm: [src.mat as f32, -1.0, 0.0, vis.bits()] });
+                                    let (a, b) = caixa_no_mundo(mr.lo, mr.hi, &wm);
+                                    lo = lo.min(a);
+                                    hi = hi.max(b);
+                                }
+                                let k1 = inst.len() as u32;
+                                let d = Draw { first_index: mr.first, index_count: mr.count, base_vertex: mr.base, mat: src.mat, inst: k0..k1, shadow: vis.shadow, cam: vis.cam, lo, hi, obj: i as u32 };
+                                if self.gmats[src.mat].blend {
+                                    transp.push((self.world[i].transform_point3(Vec3::ZERO).distance(eye), d));
+                                } else {
+                                    draws.push(d);
+                                }
+                            }
+                        }
+                    }
                 }
                 Rend::None => {}
             }

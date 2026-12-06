@@ -409,6 +409,8 @@ pub enum Kind {
         #[serde(default = "d_curve_res")]
         resolution: u32,
     },
+    /// sistema de partículas determinístico (item 4.1)
+    Particles(crate::particles::ParticleSpec),
 }
 fn yes() -> bool { true }
 fn d_curve_res() -> u32 { 24 }

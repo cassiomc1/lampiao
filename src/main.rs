@@ -14,6 +14,7 @@ mod geom;
 mod mesh;
 mod mesh_ops;
 mod modifiers;
+mod particles;
 mod subdiv;
 mod heighteval;
 mod import;
@@ -61,6 +62,8 @@ uso:
                       exporta a cena avaliada no quadro N (padrão: o primeiro) com modificadores aplicados
   lampiao bake <scene.json> --object <nome|idx> --pass <albedo|normal|ao|rough|emit> [--size N] --out <img.png>
                       assa passe em espaço UV do objeto para textura PNG
+  lampiao bake-sim <scene.json> <frames.jsonl> --out <pasta>
+                      pré-simula partículas para arquivos de cache binário (.lptc)
   lampiao spec        imprime o formato de entrada (para o agente ler)
   lampiao probe       mostra a GPU encontrada (JSON)
   lampiao mcp         servidor MCP por stdio (ferramentas spec, probe, render, snapshot, export)
@@ -83,6 +86,7 @@ fn main() {
         Some("snapshot") => render_snapshot(&a),
         Some("export") => export(&a),
         Some("bake") => bake_cli(&a),
+        Some("bake-sim") => bake_sim_cli(&a),
         Some("spec") => {
             println!("{}", include_str!("../docs/FORMATO.md"));
             Ok(())
@@ -120,6 +124,21 @@ fn bake_cli(args: &[String]) -> anyhow::Result<()> {
     anyhow::ensure!(!obj.is_empty(), "bake: falta --object");
     anyhow::ensure!(!out.is_empty(), "bake: falta --out");
     uv_bake::run_bake(scene_path, &obj, &pass, size, &out)
+}
+
+fn bake_sim_cli(args: &[String]) -> anyhow::Result<()> {
+    anyhow::ensure!(args.len() >= 4, "uso: lampiao bake-sim <scene.json> <frames.jsonl> --out <pasta>");
+    let (sc, fr) = (&args[2], &args[3]);
+    let mut out = String::new();
+    let mut i = 4;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" if i + 1 < args.len() => { out = args[i + 1].clone(); i += 2; }
+            other => anyhow::bail!("bake-sim: argumento desconhecido {other}"),
+        }
+    }
+    anyhow::ensure!(!out.is_empty(), "bake-sim: falta --out");
+    particles::run_bake_sim(sc, fr, &out)
 }
 
 fn write_jpeg(path: &str, w: u32, h: u32, rgba: &[u8], quality: u8) -> anyhow::Result<()> {

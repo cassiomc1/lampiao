@@ -30,6 +30,7 @@ fn n_img(slot: u32, uv: vec2f, lk: u32, c: NCtx) -> vec4f {{
     if (slot == 2u) {{ return textureSampleLevel(h_bump, h_samp, uv, 0.0); }}
     return textureSampleLevel(h_albedo, h_samp, uv, 0.0);
 }}
+fn n_ao(c: NCtx, dist: f32) -> f32 {{ return 1.0; }}
 {}
 {graphs}
 @compute @workgroup_size(64)
@@ -45,7 +46,10 @@ fn main(@builtin(global_invocation_id) g: vec3u) {{
     c.uv = vec2f(a.w, b.w);
     c.wpos = b.xyz;
     c.n = n.xyz;
+    c.ng = n.xyz;
     c.v = n.xyz;
+    c.t_dir = vec3f(1.0, 0.0, 0.0);
+    c.b_dir = vec3f(0.0, 1.0, 0.0);
     c.t = 0.0;
     c.mi = 0u;
     c.duvx = vec2f(0.0);

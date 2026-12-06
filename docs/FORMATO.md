@@ -223,13 +223,19 @@ still scales (or turns off) the emission. `height` bumps the normal by `bump_dis
 | `clamp` | `value` (1), `min` (0), `max` (1) | `result` (number) | `kind` (minmax/range) | clamps a number (`range` accepts min > max) |
 | `fresnel` | `ior` (1.45) | `fac` (number) | — | Fresnel reflection by view angle |
 | `layer_weight` | `blend` (0.5) | `fresnel` (number), `facing` (number) | — | layer weight / incidence angle |
+| `object_info` | — | `location` (vector), `object_index` (number), `material_index` (number), `random` (number) | — | object world location, indices and deterministic 0..1 random per object |
+| `geometry` | — | `position`, `normal`, `true_normal`, `incoming` (vectors), `backfacing` (number), `parametric` (vector) | — | surface geometry info |
+| `light_path` | — | `is_camera_ray`, `is_shadow_ray`, `is_diffuse_ray`, `is_glossy_ray`, `is_singular_ray`, `ray_length`, `ray_depth` (numbers) | — | ray type and depth (`path` exact; `raster` camera ray only) |
+| `magic` | `vector` (generated), `scale` (5), `distortion` (1) | `color` (color), `fac` (number) | `depth` (0–10, default 2) | trigonometric turbulence texture |
+| `normal_map` | `strength` (1), `color` ([0.5,0.5,1]) | `normal` (vector) | — | tangent-space normal map (link to `out.normal`) |
+| `ao` | `color` ([1,1,1]), `distance` (1) | `color` (color), `ao` (number) | — | ambient occlusion (4-ray BVH in `path`; hemisphere approx. in `raster`) |
 
 Types convert automatically: a number into a vector/color repeats it in all three components; a vector into a number is
 the average of its components; a color into a number is its luminance; vector and color convert freely. A literal input is
 a number or `[x, y, z]` (a 4th item is ignored). Links use `"node.output"`; omitting the output uses the node's first
 output. Unknown types, fields, outputs, enum values and cycles are load errors naming the material and node.
 
-Graph values are fixed at load: frames cannot change node inputs. Animate a graph through the `time` node (seconds).
+Node inputs can be animated per frame (`mat.<m>.nodes.<node>.<input>`) or with `anim` curves (`materials.<m>.nodes.<node>.<input>`), or driven through the `time` node (seconds). Graph `out` also accepts `normal` (world-space shading normal, e.g. from `normal_map`).
 
 Example — rusty metal:
 

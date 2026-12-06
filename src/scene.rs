@@ -56,6 +56,12 @@ pub struct Scene {
     /// juntas de corpo rígido (fixed, revolute, spherical, prismatic)
     #[serde(default)]
     pub joints: Vec<JointSpec>,
+    /// compositor pós-render (item 6.1): cadeia de nós aplicada em float RGBA após cada quadro
+    #[serde(default)]
+    pub compositor: Vec<crate::compositor::CompNode>,
+    /// trilhas de áudio mixadas para `audio.wav` (item 6.4)
+    #[serde(default)]
+    pub audio: Vec<crate::video::AudioTrack>,
 }
 
 #[derive(Deserialize, Clone, Debug)]

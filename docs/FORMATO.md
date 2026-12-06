@@ -482,6 +482,13 @@ One line per frame. Everything that changes **persists** in following frames.
 
 - `t`: time in seconds (rain, GLB animation, `time` node); default `f / fps`.
 - `env.world`: sky strength; `dawn`: blend with `dawn_color`; `env_rot`: HDRI rotation (rad); `exposure`: stops.
+
+### compositor, video & audio (Phase 6)
+
+- `"compositor"`: list of post-processing nodes applied in float RGBA after each frame in both engines (`exposure`, `color_balance` lift/gamma/gain, `hue_sat`, `blur`, `glare`, `vignette`, `lens_distortion` with chromatic `dispersion`, `sharpen`, `mix_color`).
+- `--video <out.avi|out.y4m>` on `lampiao render`: writes pure-Rust MJPEG `.avi` or YUV4MPEG2 `.y4m` video without ffmpeg.
+- `"audio"`: list of audio tracks (`path` WAV PCM 16-bit or `tone_hz`, `start`, `duration`, `volume`, `pan`, `fade_in`, `fade_out`) mixed to 48 kHz stereo `audio.wav`.
+- `lampiao edit <edit.json> --out <dir>`: non-linear sequencer with `color`, `image`, `sequence` and `text` clips, `fade_in`/`fade_out`/`wipe` transitions, burned-in `.srt` subtitles, audio mixdown and optional `.avi`/`.y4m` output.
 - `width`/`height`/`out`: only for this frame (covers). With `format` `jpg`, `out` ending in `.png` writes PNG with alpha;
   with the other formats `out` must end in the format's extension (`.png` for png16, `.exr` for exr).
 - `cam.fstop` enables depth of field (f/, focus at target); `cam.focus` = focus distance in m

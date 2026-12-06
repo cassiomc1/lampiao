@@ -2,6 +2,7 @@
 //! Entrada: scene.json + frames.jsonl. Saída: JPEGs + eventos JSON (uma linha por evento) no stderr.
 mod anim;
 mod bevel;
+mod compositor;
 mod constraints;
 mod curves;
 mod drivers;
@@ -16,6 +17,7 @@ mod mesh;
 mod mesh_ops;
 mod modifiers;
 mod particles;
+mod sequencer;
 mod subdiv;
 mod heighteval;
 mod import;
@@ -26,6 +28,7 @@ mod scene;
 mod snapshot;
 mod tex;
 mod uv_bake;
+mod video;
 mod world;
 
 use anyhow::Context;
@@ -55,8 +58,10 @@ type JpegWorker = std::thread::JoinHandle<anyhow::Result<usize>>;
 const USO: &str = "lampiao — render 3D headless (wgpu: Metal/Vulkan) para agentes
 
 uso:
-  lampiao render <scene.json> <frames.jsonl> --out <pasta> [--only A-B] [--every N] [--skip-existing] [--threads N]
+  lampiao render <scene.json> <frames.jsonl> --out <pasta> [--only A-B] [--every N] [--skip-existing] [--threads N] [--video out.avi|out.y4m]
                       grava fNNNN.jpg, ou .png/.exr conforme \"format\" no scene.json (jpg, png, png16, exr, exr32)
+  lampiao edit <edit.json> --out <pasta>
+                      monta clipes, transições, legendas SRT, áudio WAV e vídeo sem ffmpeg
   lampiao snapshot <snapshot.json|-> --out <img.jpg|img.png> [--width N] [--height N] [--samples N] [--quality N]
                       renderiza um RemoteSceneSnapshot do DuMalEngine (substitui o backend blender_cycles)
   lampiao export <scene.json> [frames.jsonl] --out <x.glb|x.obj|x.ply|x.stl> [--frame N]
@@ -88,6 +93,7 @@ fn main() {
         Some("export") => export(&a),
         Some("bake") => bake_cli(&a),
         Some("bake-sim") => bake_sim_cli(&a),
+        Some("edit") => edit_cli(&a),
         Some("spec") => {
             println!("{}", include_str!("../docs/FORMATO.md"));
             Ok(())
@@ -140,6 +146,13 @@ fn bake_sim_cli(args: &[String]) -> anyhow::Result<()> {
     }
     anyhow::ensure!(!out.is_empty(), "bake-sim: falta --out");
     particles::run_bake_sim(sc, fr, &out)
+}
+
+fn edit_cli(args: &[String]) -> anyhow::Result<()> {
+    anyhow::ensure!(args.len() >= 3, "uso: lampiao edit <edit.json> --out <pasta>");
+    let spec = &args[2];
+    let out = arg(args, "--out").unwrap_or_else(|| "edit_out".into());
+    sequencer::run_edit(spec, &out)
 }
 
 fn write_jpeg(path: &str, w: u32, h: u32, rgba: &[u8], quality: u8) -> anyhow::Result<()> {
@@ -413,8 +426,11 @@ fn render(a: &[String]) -> anyhow::Result<()> {
     let every = arg(a, "--every").and_then(|s| s.parse::<usize>().ok()).unwrap_or(1).max(1);
     let skip = a.iter().any(|x| x == "--skip-existing");
     let threads = arg(a, "--threads").and_then(|s| s.parse().ok()).unwrap_or(4usize).max(1);
+    let video_out = arg(a, "--video");
 
     let sc: scene::Scene = serde_json::from_str(&std::fs::read_to_string(sp)?).map_err(|e| anyhow::anyhow!("{sp}: {e}"))?;
+    let fps_sc = sc.fps;
+    let audio_tracks = sc.audio.clone();
     let mut frames = scene::load_frames(fp)?;
     curves::apply(&sc, &mut frames)?;
     let base = std::path::Path::new(sp).parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
@@ -444,6 +460,7 @@ fn render(a: &[String]) -> anyhow::Result<()> {
 
     // codificação JPEG em paralelo (a GPU segue renderizando), com fila limitada
     let (tx, workers) = jpeg_workers(threads, quality);
+    let mut vw: Option<video::VideoWriter> = None;
     let t0 = std::time::Instant::now();
     let rendering = (|| -> anyhow::Result<()> {
         let mut queued = 0usize;
@@ -451,6 +468,18 @@ fn render(a: &[String]) -> anyhow::Result<()> {
             let path = f.out.clone().unwrap_or_else(|| format!("{out}/f{:04}.{ext}", f.f));
             let want = !f.skip && only.map_or(true, |(lo, hi)| f.f >= lo && f.f <= hi) && k % every == 0 && !(skip && std::path::Path::new(&path).exists());
             if let Some((fw, fh, img)) = w.frame(f, want) {
+                if let Some(vp) = &video_out {
+                    if let gpu::Pix::U8(raw) = &img {
+                        let writer = match &mut vw {
+                            Some(w) => w,
+                            None => {
+                                vw = Some(video::VideoWriter::create(vp, fw, fh, fps_sc, quality)?);
+                                vw.as_mut().unwrap()
+                            }
+                        };
+                        writer.push_rgba(raw)?;
+                    }
+                }
                 let mut aov = std::mem::take(&mut w.aov_out);
                 if !matches!(img, gpu::Pix::F32(_)) {
                     // fora do EXR, cada passe vira um PNG ao lado do quadro
@@ -468,6 +497,13 @@ fn render(a: &[String]) -> anyhow::Result<()> {
         }
         Ok(())
     })();
+    if let Some(writer) = vw {
+        writer.finish()?;
+    }
+    if !audio_tracks.is_empty() {
+        let dur = frames.last().map(|f| f.t.unwrap_or(f.f as f32 / fps_sc)).unwrap_or(1.0) + 1.0 / fps_sc;
+        video::mix_audio(&audio_tracks, dur, &base, &std::path::Path::new(&out).join("audio.wav"))?;
+    }
     drop(tx);
     let done = join_jpeg_workers(workers)?;
     rendering?;

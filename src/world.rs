@@ -1169,9 +1169,13 @@ impl World {
         }
         let n = if mb > 0.0 && !cut && !self.path { self.sc.post.mb_samples.clamp(2, 32) } else { 1 };
         let t = f.t.unwrap_or(f.f as f32 / self.sc.fps);
+        let apply_comp = |res: Option<(u32, u32, crate::gpu::Pix)>, nodes: &[crate::compositor::CompNode]| {
+            res.map(|(w, h, p)| (w, h, crate::compositor::apply(p, w, h, nodes)))
+        };
         if n == 1 {
             let (e, g) = (Vec3::from(self.cam.pos), Vec3::from(self.cam.target));
-            return self.draw(f, e, g, t, (0, 1));
+            let res = self.draw(f, e, g, t, (0, 1));
+            return apply_comp(res, &self.sc.compositor);
         }
         let cur = self.world.clone();
         let (e0, g0) = (Vec3::from(self.prev_cam.pos), Vec3::from(self.prev_cam.target));
@@ -1186,7 +1190,7 @@ impl World {
             res = self.draw(f, e0.lerp(e1, u), g0.lerp(g1, u), t - (1.0 - u) / self.sc.fps, (s, n));
         }
         self.world = cur;
-        res
+        apply_comp(res, &self.sc.compositor)
     }
 
     fn draw(&mut self, f: &Frame, eye: Vec3, tgt: Vec3, t: f32, sub: (u32, u32)) -> Option<(u32, u32, crate::gpu::Pix)> {

@@ -161,7 +161,7 @@ impl Mesh {
 
     /// Lê das normais/UVs por canto o que a malha triangular só guardava implícito: face chapada (todos os cantos com a
     /// normal da face), aresta quina (normais diferentes dos dois lados) e costura (UVs diferentes dos dois lados).
-    fn derive_flags(&mut self) {
+    pub(crate) fn derive_flags(&mut self) {
         for f in 0..self.faces.len() {
             let n = self.face_normal(f);
             if n != Vec3::ZERO && self.face_corners(f).all(|c| self.corner_nrm[c].distance(n) < 1e-5) {
@@ -232,9 +232,25 @@ impl Mesh {
 
     /// Volta para triângulos com vértices separados por canto (cada combinação vértice+UV+normal vira um vértice).
     pub fn to_meshdata(&self) -> MeshData {
+        self.to_meshdata_where(None)
+    }
+
+    /// Materiais (`Face.mat`) usados, em ordem crescente.
+    pub fn mat_slots(&self) -> Vec<u32> {
+        let mut v: Vec<u32> = self.faces.iter().map(|f| f.mat).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// Como `to_meshdata`, só com as faces do material `mat` (`None` = todas).
+    pub fn to_meshdata_where(&self, mat: Option<u32>) -> MeshData {
         let mut md = MeshData::default();
         let mut seen: HashMap<(u32, [u32; 2], [u32; 3]), u32> = HashMap::new();
         for f in 0..self.faces.len() {
+            if mat.is_some_and(|m| self.faces[f].mat != m) {
+                continue;
+            }
             for t in self.triangulate_face(f) {
                 for c in t {
                     let c = c as usize;

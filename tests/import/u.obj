@@ -1,0 +1,48 @@
+mtllib u.mtl
+v 0 0 0
+v 1 0 0
+v 0 1 0
+usemtl n0
+f 1 2 3
+usemtl n1
+f 1 2 3
+usemtl n2
+f 1 2 3
+usemtl n3
+f 1 2 3
+usemtl n4
+f 1 2 3
+usemtl n5
+f 1 2 3
+usemtl n6
+f 1 2 3
+usemtl n7
+f 1 2 3
+usemtl n8
+f 1 2 3
+usemtl n9
+f 1 2 3
+usemtl n10
+f 1 2 3
+usemtl nn
+f 1 2 3
+usemtl ks
+f 1 2 3
+usemtl ns0
+f 1 2 3
+usemtl i1
+f 1 2 3
+usemtl i4
+f 1 2 3
+usemtl i9
+f 1 2 3
+usemtl ix
+f 1 2 3
+usemtl a
+f 1 2 3
+usemtl b
+f 1 2 3
+usemtl c
+f 1 2 3
+usemtl trd
+f 1 2 3

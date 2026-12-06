@@ -361,6 +361,58 @@ impl World {
         let mut glb_mats: HashMap<(String, bool), Vec<usize>> = HashMap::new();
         let mut glb_tex: HashMap<(String, usize, bool), Rc<tex::Tex>> = HashMap::new();
         let mut glb_cpu: HashMap<(String, usize, bool), Rc<crate::pt::Img>> = HashMap::new();
+        // materiais de arquivo (GLB, MTL) → materiais da cena; texturas compartilhadas por (arquivo, imagem, sRGB)
+        let mut reg_mats = |src: &[geom::GlbMat], images: &[geom::GlbImage], p: &str, flame: Option<[f32; 4]>, label: &dyn Fn(usize) -> String,
+                            mats: &mut Vec<MatU>, gmats: &mut Vec<GpuMat>, pt_imgs: &mut Vec<[Option<Rc<crate::pt::Img>>; 3]>, mat_names: &mut Vec<String>| -> Vec<usize> {
+            let mut ids = Vec::new();
+            for gm in src {
+                let mut get = |ix: Option<usize>, srgb: bool, fallback: &Rc<tex::Tex>| -> Rc<tex::Tex> {
+                    match ix {
+                        Some(k) if k < images.len() => glb_tex
+                            .entry((p.to_string(), k, srgb))
+                            .or_insert_with(|| {
+                                let im = &images[k];
+                                Rc::new(tex::upload_rgba(&gpu.dev, &gpu.q, im.w, im.h, im.rgba.clone(), srgb, "glb"))
+                            })
+                            .clone(),
+                        _ => fallback.clone(),
+                    }
+                };
+                let a = get(gm.base_tex, true, &white);
+                let b = get(gm.normal_tex, false, &flat);
+                let c = get(gm.mr_tex, false, &white);
+                let mut u = MatU {
+                    base: [1.0, 1.0, 1.0, gm.base[3]],
+                    emit: [gm.emit[0], gm.emit[1], gm.emit[2], 1.0],
+                    p0: [gm.rough, gm.metal, 0.0, 1.0],
+                    p1: [1.0, 0.0, 0.0, 0.0],
+                    tint: [gm.base[0], gm.base[1], gm.base[2], if gm.base_tex.is_some() { 1.0 } else { 0.0 }],
+                    plaster: [0.0; 4],
+                    f: [if gm.normal_tex.is_some() { 1.0 } else { 0.0 }, 1.0, 0.0, if gm.mr_tex.is_some() { 1.0 } else { 0.0 }],
+                    flame: flame.unwrap_or([0.0; 4]),
+                    g: [0.0; 4],
+                    x: [0.0; 4],
+                };
+                if gm.base_tex.is_none() {
+                    u.base = [gm.base[0], gm.base[1], gm.base[2], gm.base[3]];
+                }
+                ids.push(add_mat(u, &a, &b, &c, gm.alpha_blend, mats, gmats));
+                let mut cpu = |ix: Option<usize>, srgb: bool| -> Option<Rc<crate::pt::Img>> {
+                    let k = ix.filter(|k| use_pt && *k < images.len())?;
+                    Some(glb_cpu.entry((p.to_string(), k, srgb)).or_insert_with(|| {
+                        let im = &images[k];
+                        Rc::new(crate::pt::Img { w: im.w, h: im.h, rgba: im.rgba.clone(), srgb })
+                    }).clone())
+                };
+                pt_imgs.push([cpu(gm.base_tex, true), cpu(gm.mr_tex, false), cpu(gm.normal_tex, false)]);
+                mat_names.push(label(ids.len() - 1));
+            }
+            ids
+        };
+        // arquivos importados (OBJ/PLY/STL): malha poligonal e materiais do MTL, por caminho
+        let mut imp_cache: HashMap<String, Rc<crate::import::Imported>> = HashMap::new();
+        let mut imp_mats: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut imp_parts: HashMap<String, Rc<Vec<(u32, Rc<MeshData>)>>> = HashMap::new();
         let mut buckets: BTreeMap<(usize, String), (MeshData, usize, Vec<u32>)> = BTreeMap::new();
         let mut rend: Vec<Rend> = (0..n).map(|_| Rend::None).collect();
         let mut flame_obj = vec![false; n];
@@ -379,27 +431,66 @@ impl World {
             let mut parts: Vec<(Rc<MeshData>, usize, String)> = Vec::new();
             match &o.kind {
                 Kind::Mesh { mesh, mat, modifiers } => {
+                    let height = |mat: &str, inp: &[crate::heighteval::HIn]| -> anyhow::Result<Vec<f32>> {
+                        let g = graphs.graphs.get(mat).filter(|g| g.sets & crate::nodes::F_HEIGHT != 0).ok_or_else(|| {
+                            anyhow::anyhow!("displace: material \"{mat}\" não existe ou não liga \"height\" no grafo (nodes + out.height)")
+                        })?;
+                        let mut he = height_eval.borrow_mut();
+                        let he = he.get_or_insert_with(|| crate::heighteval::HeightEval::new(&gpu, &graphs.wgsl));
+                        let t = &mat_tex[mat];
+                        Ok(he.eval(&gpu, g.id, [&t[0].view, &t[1].view, &t[2].view], inp))
+                    };
                     let key = format!("{mesh:?}{modifiers:?}");
-                    if !modifiers.is_empty() && !prim_cache.contains_key(&key) {
-                        let base = prim_mesh(mesh, &resolve);
-                        let mut pm = crate::mesh::Mesh::from_meshdata(&base);
-                        let height = |mat: &str, inp: &[crate::heighteval::HIn]| -> anyhow::Result<Vec<f32>> {
-                            let g = graphs.graphs.get(mat).filter(|g| g.sets & crate::nodes::F_HEIGHT != 0).ok_or_else(|| {
-                                anyhow::anyhow!("displace: material \"{mat}\" não existe ou não liga \"height\" no grafo (nodes + out.height)")
-                            })?;
-                            let mut he = height_eval.borrow_mut();
-                            let he = he.get_or_insert_with(|| crate::heighteval::HeightEval::new(&gpu, &graphs.wgsl));
-                            let t = &mat_tex[mat];
-                            Ok(he.eval(&gpu, g.id, [&t[0].view, &t[1].view, &t[2].view], inp))
+                    if let Some((path, fmt, up)) = mesh.file() {
+                        let p = resolve(path);
+                        let im = match imp_cache.get(&format!("{p}{up:?}")) {
+                            Some(x) => x.clone(),
+                            None => {
+                                let x = Rc::new(crate::import::load(&p, fmt, up).map_err(|e| anyhow::anyhow!("objeto \"{}\": {e:#}", o.name))?);
+                                for w in &x.warns {
+                                    eprintln!("{}", serde_json::json!({"ev": "warn", "msg": format!("{path}: {w}")}));
+                                }
+                                imp_cache.insert(format!("{p}{up:?}"), x.clone());
+                                x
+                            }
                         };
-                        crate::modifiers::apply_with(&mut pm, modifiers, Some(&height)).map_err(|e| anyhow::anyhow!("objeto \"{}\": {e}", o.name))?;
-                        prim_cache.insert(key.clone(), Rc::new(pm.to_meshdata()));
+                        if !imp_parts.contains_key(&key) {
+                            let mut pm = im.mesh.clone();
+                            if !modifiers.is_empty() {
+                                crate::modifiers::apply_with(&mut pm, modifiers, Some(&height)).map_err(|e| anyhow::anyhow!("objeto \"{}\": {e}", o.name))?;
+                            }
+                            let v: Vec<(u32, Rc<MeshData>)> = pm.mat_slots().into_iter().map(|k| (k, Rc::new(pm.to_meshdata_where(Some(k))))).collect();
+                            imp_parts.insert(key.clone(), Rc::new(v));
+                        }
+                        // `mat` do objeto vale para a malha toda; sem ele, os materiais do MTL (face sem `usemtl`: o padrão)
+                        let ids = if mat.is_some() || im.mats.is_empty() {
+                            Vec::new()
+                        } else {
+                            imp_mats
+                                .entry(p.clone())
+                                .or_insert_with(|| {
+                                    let fname = std::path::Path::new(&p).file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+                                    reg_mats(&im.mats, &im.images, &p, None, &|k| format!("obj:{fname}#{}", im.mat_names[k]), &mut mats, &mut gmats, &mut pt_imgs, &mut mat_names)
+                                })
+                                .clone()
+                        };
+                        for (k, md) in imp_parts[&key].iter() {
+                            let m = if mat.is_some() || *k == 0 { mid(mat) } else { ids.get(*k as usize - 1).copied().unwrap_or(default_mat) };
+                            parts.push((md.clone(), m, format!("{key}#{k}")));
+                        }
+                    } else {
+                        if !modifiers.is_empty() && !prim_cache.contains_key(&key) {
+                            let base = prim_mesh(mesh, &resolve);
+                            let mut pm = crate::mesh::Mesh::from_meshdata(&base);
+                            crate::modifiers::apply_with(&mut pm, modifiers, Some(&height)).map_err(|e| anyhow::anyhow!("objeto \"{}\": {e}", o.name))?;
+                            prim_cache.insert(key.clone(), Rc::new(pm.to_meshdata()));
+                        }
+                        let md = prim_cache
+                            .entry(key.clone())
+                            .or_insert_with(|| Rc::new(crate::mesh::debug_roundtrip(prim_mesh(mesh, &resolve))))
+                            .clone();
+                        parts.push((md, mid(mat), key));
                     }
-                    let md = prim_cache
-                        .entry(key.clone())
-                        .or_insert_with(|| Rc::new(crate::mesh::debug_roundtrip(prim_mesh(mesh, &resolve))))
-                        .clone();
-                    parts.push((md, mid(mat), key));
                 }
                 Kind::Grass { size, count, length, radius, mat, seed } => {
                     let md = Rc::new(crate::mesh::debug_roundtrip(geom::make_grass(*size, *count, *length, *radius, *seed + i as u32)));
@@ -419,49 +510,8 @@ impl World {
                     flame_obj[i] = fl;
                     let key = (p.clone(), fl);
                     if !glb_mats.contains_key(&key) {
-                        let mut ids = Vec::new();
-                        for gm in &g.mats {
-                            let mut get = |ix: Option<usize>, srgb: bool, fallback: &Rc<tex::Tex>| -> Rc<tex::Tex> {
-                                match ix {
-                                    Some(k) if k < g.images.len() => glb_tex
-                                        .entry((p.clone(), k, srgb))
-                                        .or_insert_with(|| {
-                                            let im = &g.images[k];
-                                            Rc::new(tex::upload_rgba(&gpu.dev, &gpu.q, im.w, im.h, im.rgba.clone(), srgb, "glb"))
-                                        })
-                                        .clone(),
-                                    _ => fallback.clone(),
-                                }
-                            };
-                            let a = get(gm.base_tex, true, &white);
-                            let b = get(gm.normal_tex, false, &flat);
-                            let c = get(gm.mr_tex, false, &white);
-                            let mut u = MatU {
-                                base: [1.0, 1.0, 1.0, gm.base[3]],
-                                emit: [gm.emit[0], gm.emit[1], gm.emit[2], 1.0],
-                                p0: [gm.rough, gm.metal, 0.0, 1.0],
-                                p1: [1.0, 0.0, 0.0, 0.0],
-                                tint: [gm.base[0], gm.base[1], gm.base[2], if gm.base_tex.is_some() { 1.0 } else { 0.0 }],
-                                plaster: [0.0; 4],
-                                f: [if gm.normal_tex.is_some() { 1.0 } else { 0.0 }, 1.0, 0.0, if gm.mr_tex.is_some() { 1.0 } else { 0.0 }],
-                                flame: flame.unwrap_or([0.0; 4]),
-                                g: [0.0; 4],
-                                x: [0.0; 4],
-                            };
-                            if gm.base_tex.is_none() {
-                                u.base = [gm.base[0], gm.base[1], gm.base[2], gm.base[3]];
-                            }
-                            ids.push(add_mat(u, &a, &b, &c, gm.alpha_blend, &mut mats, &mut gmats));
-                            let mut cpu = |ix: Option<usize>, srgb: bool| -> Option<Rc<crate::pt::Img>> {
-                                let k = ix.filter(|k| use_pt && *k < g.images.len())?;
-                                Some(glb_cpu.entry((p.clone(), k, srgb)).or_insert_with(|| {
-                                    let im = &g.images[k];
-                                    Rc::new(crate::pt::Img { w: im.w, h: im.h, rgba: im.rgba.clone(), srgb })
-                                }).clone())
-                            };
-                            pt_imgs.push([cpu(gm.base_tex, true), cpu(gm.mr_tex, false), cpu(gm.normal_tex, false)]);
-                            mat_names.push(format!("glb:{}#{}", std::path::Path::new(&p).file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default(), ids.len() - 1));
-                        }
+                        let fname = std::path::Path::new(&p).file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+                        let ids = reg_mats(&g.mats, &g.images, &p, *flame, &|k| format!("glb:{fname}#{k}"), &mut mats, &mut gmats, &mut pt_imgs, &mut mat_names);
                         glb_mats.insert(key.clone(), ids);
                     }
                     let ids = &glb_mats[&key];
@@ -1312,5 +1362,7 @@ fn prim_mesh(mesh: &Prim, resolve: &dyn Fn(&str) -> String) -> MeshData {
             eprintln!("{{\"ev\":\"warn\",\"msg\":\"malha {path}: {e}\"}}");
             MeshData::default()
         }),
+        // importados vão pela malha poligonal (`import.rs`), não por aqui
+        Prim::Obj { .. } | Prim::Ply { .. } | Prim::Stl { .. } => MeshData::default(),
     }
 }

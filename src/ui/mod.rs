@@ -13,7 +13,7 @@ use crate::scene::{Cam, Frame};
 use crate::ui::dock::DockState;
 use crate::ui::edit_mesh::{MeshEditSession, SubSelMode};
 use crate::ui::panels::PanelsState;
-use crate::ui::prefs::UiPrefs;
+use crate::ui::prefs::{PreviewQuality, UiPrefs};
 use crate::ui::state::SceneDoc;
 use crate::ui::viewport::{
     composite_selection_outline, compute_modal_transform, draw_gizmo, draw_grid_overlay,
@@ -187,12 +187,21 @@ impl App {
     /// Recarrega o `World` só em mudanças estruturais; transformações atualizam via `frame.set` em ~1 ms (60 FPS).
     /// Suporta resolução física nativa HiDPI / Retina (até 3840×2400 em Raster).
     fn update_viewport_render(&mut self, ctx: &egui::Context, logical_w: f32, logical_h: f32) {
-        // Durante arraste interativo (gizmo/órbita/G/R/S), usa resolução 1x e pula passe AOV para resposta instantânea (zero lag).
-        // Assim que o usuário solta o mouse, renderiza 1 quadro em Retina nativo completo + passe `object` + contorno âmbar.
-        let ppp = if self.is_interacting { 1.0 } else { ctx.pixels_per_point().max(1.0) };
+        // Durante arraste interativo ou modo `Leve`, usa resolução 1×; em `Balanceado`/`Final`, usa Retina nativo ao parar.
+        let ppp = if self.is_interacting || self.prefs.preview_quality == PreviewQuality::Fast {
+            1.0
+        } else {
+            ctx.pixels_per_point().max(1.0)
+        };
         let phys_w = (logical_w * ppp).round() as u32;
         let phys_h = (logical_h * ppp).round() as u32;
-        let (max_w, max_h) = if self.shading == ShadingMode::Path { (1280, 800) } else { (3840, 2400) };
+        let (max_w, max_h) = if self.shading == ShadingMode::Path {
+            (1280, 800)
+        } else if self.prefs.preview_quality == PreviewQuality::Fast {
+            (1440, 900)
+        } else {
+            (3840, 2400)
+        };
         let rw = phys_w.clamp(160, max_w) & !1;
         let rh = phys_h.clamp(120, max_h) & !1;
         if (rw, rh) != self.vp_size {
@@ -214,9 +223,28 @@ impl App {
             sc_val["ss"] = serde_json::json!(1);
             if self.shading == ShadingMode::Path {
                 sc_val["post"]["engine"] = serde_json::json!("path");
-                sc_val["post"]["samples"] = serde_json::json!(8);
+                let spp = match self.prefs.preview_quality {
+                    PreviewQuality::Fast => 4,
+                    PreviewQuality::Balanced => 8,
+                    PreviewQuality::Full => sc_val["post"].get("samples").and_then(|v| v.as_u64()).unwrap_or(32),
+                };
+                sc_val["post"]["samples"] = serde_json::json!(spp);
             } else {
                 sc_val["post"]["engine"] = serde_json::json!("raster");
+            }
+            // Aplica perfil de qualidade só no viewport (sem alterar `self.doc.root` salvo em disco)
+            match self.prefs.preview_quality {
+                PreviewQuality::Fast => {
+                    cap_u64(&mut sc_val["post"], "shadow_res", 512);
+                    cap_u64(&mut sc_val["post"], "shadow_layers", 4);
+                    cap_u64(&mut sc_val["post"], "fog_steps", 16);
+                }
+                PreviewQuality::Balanced => {
+                    cap_u64(&mut sc_val["post"], "shadow_res", 1024);
+                    cap_u64(&mut sc_val["post"], "shadow_layers", 8);
+                    cap_u64(&mut sc_val["post"], "fog_steps", 24);
+                }
+                PreviewQuality::Full => {}
             }
             if self.shading == ShadingMode::Aov {
                 let mut aovs = vec!["object".to_string()];
@@ -466,6 +494,25 @@ impl App {
                         ctx.set_zoom_factor(self.prefs.ui_scale);
                         self.save_prefs();
                     }
+                    // Seletor explícito de qualidade do Preview no viewport (não altera o scene.json)
+                    let mut pq_changed = false;
+                    egui::ComboBox::from_id_salt("preview_quality_pick")
+                        .width(108.0)
+                        .selected_text(format!("Preview: {}", self.prefs.preview_quality.label()))
+                        .show_ui(ui, |ui| {
+                            for pq in [PreviewQuality::Fast, PreviewQuality::Balanced, PreviewQuality::Full] {
+                                if ui.selectable_value(&mut self.prefs.preview_quality, pq, pq.label()).on_hover_text(pq.tooltip()).changed() {
+                                    pq_changed = true;
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text(self.prefs.preview_quality.tooltip());
+                    if pq_changed {
+                        self.loaded_version = 0; // recarrega o World com o novo perfil de preview
+                        self.vp_dirty = true;
+                        self.save_prefs();
+                    }
                     if ui.selectable_label(self.prefs.show_grid, "Grid").on_hover_text("Mostrar/ocultar grid 3D").clicked() {
                         self.prefs.show_grid = !self.prefs.show_grid;
                         self.save_prefs();
@@ -508,7 +555,15 @@ impl App {
                         let ppp = ctx.pixels_per_point();
                         ui.colored_label(
                             theme::TEXT_MUTED,
-                            format!("{}  |  {}×{} @{:.1}x  |  {:.0} fps", self.gpu_label, self.vp_size.0, self.vp_size.1, ppp, self.fps_smooth),
+                            format!(
+                                "Preview: {}  |  {}  |  {}×{} @{:.1}x  |  {:.0} fps",
+                                self.prefs.preview_quality.label(),
+                                self.gpu_label,
+                                self.vp_size.0,
+                                self.vp_size.1,
+                                ppp,
+                                self.fps_smooth
+                            ),
                         );
                     });
                 });
@@ -1020,4 +1075,9 @@ impl ApplicationHandler for App {
             }
         }
     }
+}
+
+fn cap_u64(post: &mut serde_json::Value, key: &str, max_v: u64) {
+    let cur = post.get(key).and_then(|v| v.as_u64()).unwrap_or(max_v);
+    post[key] = serde_json::json!(cur.min(max_v));
 }

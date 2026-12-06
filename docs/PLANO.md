@@ -11,6 +11,22 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 1.4 displace** (branch `displace`):
+  - ✅ 1.4 `displace` modifier (`material`, `strength`, `midlevel`, `direction` normal/x/y/z): the `height` output of a
+    material's node graph, sampled once per welded vertex (first-corner UV, angle-weighted normal), object-space
+    context, time 0. **Changed approach:** instead of porting `nodes_lib.wgsl` to a Rust interpreter, the height is
+    evaluated on the GPU (`src/heighteval.rs`): a compute shader built from the same generated WGSL as the engines, with
+    the material's textures bound for `image` nodes. CPU and GPU therefore agree by construction; the cost is that
+    displaced geometry can differ in the last bits across GPUs (golden PSNR mode covers it). The pipeline is built
+    only when a scene has a `displace`.
+    Checks: naga validation of the compute shader with a graph (unit test); GPU test (`--ignored`) with analytic
+    graphs (generated.x + uv.y, normal.z × object.y) on 1000 vertices, exact; geometry against Blender 5 with no
+    texture (height 1): cube, trifan cylinder (angle-weighted normals) and Z direction with strength/midlevel, no
+    cracks at UV seams; errors for missing material/height, NaN, no evaluator. Golden scene `displace` (noise terrain,
+    subdivided noise rock, voronoi ball); also rendered in `path`.
+    Not yet: vertex-group weight, Blender's texture-coordinate choices (`texture_coords`: we use the graph's own
+    `coord` node), animated displacement.
+
 - **2026-12-06 — 1.2 subdivision** (branch `subdivisao`):
   - 🟡 1.2 `src/subdiv.rs`: `subdivision` modifier — Catmull-Clark on the polygon core (n-gons, OpenSubdiv rules):
     semi-sharp creases (sharpness 10·crease², uniform decrement, fractional transition weights), borders and
@@ -142,7 +158,7 @@ stack.
 | 1.1 ✅ | `mirror`, `array` (count/offset/relative/merge), `solidify` (offset, even thickness, rim), `weld`, `triangulate`, `smooth_by_angle` | Direct half-edge operations. | M |
 | 1.2 🟡 | `subdivision` (Catmull-Clark, levels, creases, UV smoothing) | Classic CC on the half-edge mesh; crease weights from 0.2. Limit-surface normals. | L |
 | 1.3 | `bevel` (width, segments, profile, by angle or weight, clamp overlap) | Vertex/edge bevel with offset polygons; start with edges-only + uniform profile, then vertex bevel and clamp. Hardest of the "basic" set. | XL |
-| 1.4 | `displace` (texture or node graph height, strength, midlevel, direction) | Evaluate the material-node height on the CPU (port `nodes_lib.wgsl` evaluation to a small Rust interpreter so CPU and GPU agree; test equality). Pairs with subdivision for real displacement (3.10). | M |
+| 1.4 ✅ | `displace` (texture or node graph height, strength, midlevel, direction) | Evaluate the material-node height per vertex with a GPU compute pass built from the same generated WGSL (done this way instead of a Rust port of `nodes_lib.wgsl`, so CPU and GPU agree by construction). Pairs with subdivision for real displacement (3.10). | M |
 | 1.5 | `decimate` (ratio, planar) | Quadric error metric collapse with attribute-aware costs. | L |
 | 1.6 | `boolean` (union/difference/intersect, exact) | Robust mesh arrangement with exact predicates (`robust` crate), winding-number classification; fall back to an error event on non-manifold input. Research risk. | XL |
 | 1.7 | `shrinkwrap`, `lattice`, `curve` deform, `screw`, `skin`, `remesh` (voxel) | After 1.1–1.6; voxel remesh shares the grid code of phase 4. | L |

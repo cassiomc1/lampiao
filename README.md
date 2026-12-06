@@ -70,7 +70,7 @@ per frame) for the 0 alpha of the background to appear — `.jpg` has no alpha.
 |---|---|
 | GLB with texture, normal map and metal/roughness | `gltf`, Y-up → Z-up |
 | primitives | box, plane, cone/cylinder, sphere, raw mesh (`prim: "raw"`) |
-| modifiers | `mirror`, `array`, `solidify`, `weld`, `triangulate`, `smooth_by_angle`, `subdivision` (Catmull-Clark with creases and limit surface, matches Blender), `crease` (stack per mesh, Blender defaults) |
+| modifiers | `mirror`, `array`, `solidify`, `weld`, `triangulate`, `smooth_by_angle`, `subdivision` (Catmull-Clark with creases and limit surface, matches Blender), `displace` (by a material's node-graph height, evaluated on the GPU), `crease` (stack per mesh, Blender defaults) |
 | materials | PBR (GGX), texture + relief (UV or triplanar), procedural plaster, wet ground, glass/blurry, emission, painted flame,
   subsurface (`sss`, `sss_radius`) |
 | lights | point, spot, sun and area in watts, shadows (cube for point lights, PCF) and alpha-cut shadow (leaves, grilles) |
@@ -116,7 +116,7 @@ no denoiser needed. `gi` costs a half-res pass and HDR sum, only when enabled.)
 - passes only depth, normal, albedo and ids (no fog, shadow or motion vector; area light shapes: rectangle/disc, volumetric
   absorption, displacement and light portals);
 - `instance`: copy takes prototype position on load (an animated skeleton pose does not come along);
-- modifiers are static (no animated parameters) and limited to the ones above; bevel, boolean and displace are not in yet;
+- modifiers are static (no animated parameters) and limited to the ones above; bevel and boolean are not in yet;
 - alpha-cut shadow is binary (alpha < 0.5): glass casts opaque shadow; in raster a node graph's `alpha` does not cut shadows;
 - calibrated against reference ray tracer: point, large sphere, area and sun match within ±2 8-bit levels; spot cone edge
   ~10 levels lighter;
@@ -160,7 +160,7 @@ changes per frame is not tracked.
 
 ## Tests
 
-`cargo test --release` — 76 tests: WGSL validation of all shaders, material struct size in every shader, material node
+`cargo test --release` — 78 tests (+1 GPU test with `-- --ignored`): WGSL validation of all shaders, material struct size in every shader, material node
 compiler, keyframe curves, polygon mesh core (round trip, topology, normals), modifiers and subdivision (against Blender numbers), EXR and PNG16 writers, engine parity table, MCP protocol, frame uniform field order, instances, ray visibility, PNG with
 alpha, BVH, path tracer shader, pass encoding and screen-space derivatives before any output in fragment shaders.
 

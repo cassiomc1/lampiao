@@ -705,7 +705,7 @@ impl World {
                 tri_obj[t0 as usize..t0 as usize + objs.len()].copy_from_slice(&objs);
             }
         }
-        let env = tex::load_env(&gpu.dev, &gpu.q, sc.world.hdr.as_deref().map(|p| resolve(p)).as_deref(), sc.world.color.unwrap_or([0.02, 0.025, 0.035]))?;
+        let env = tex::load_env(&gpu.dev, &gpu.q, sc.world.hdr.as_deref().map(|p| resolve(p)).as_deref(), sc.world.sky.as_ref(), sc.world.color.unwrap_or([0.02, 0.025, 0.035]))?;
         let mut gpu = gpu;
         gpu.upload(&all_v, &all_i, &mats, &ngp, &env);
         debug_assert_eq!(pt_imgs.len(), mats.len());
@@ -1314,7 +1314,7 @@ impl World {
     #[allow(clippy::too_many_arguments)]
     fn draw_path(&mut self, f: &Frame, eye: Vec3, tgt: Vec3, w: u32, h: u32, inst: &[Instance], draws: &[Draw], lights: &[LightU], beauty: bool) -> Option<crate::gpu::Pix> {
         if self.pt.is_none() {
-            match crate::pt::Pt::new(&self.gpu, &self.pt_imgs, &self.graph_wgsl, self.ngp.len()) {
+            match crate::pt::Pt::new(&self.gpu, &self.pt_imgs, &self.graph_wgsl, self.ngp.len(), &self.env_tex.cdf) {
                 Ok(p) => self.pt = Some(p),
                 Err(e) => {
                     eprintln!("{}", serde_json::json!({"ev": "error", "msg": format!("{e:#}")}));
@@ -1371,7 +1371,7 @@ impl World {
             max_bounces: sc.post.max_bounces,
             clamp: sc.post.clamp,
             seed: f.f as u32,
-            env: self.env,
+            env: [self.env[0], self.env[1], self.env[2], if self.env_tex.has_cdf && self.env[0] > 0.0 { 1.0 } else { 0.0 }],
             dawn,
             cam_bg: self.cam_bg,
             transparent: sc.post.transparent,

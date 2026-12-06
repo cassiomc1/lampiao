@@ -11,7 +11,7 @@ struct U {
     cam_to_world: mat4x4f,
     cam: vec4f,     // tan(meio fov x), tan(meio fov y), raio da lente (m), distância de foco (m)
     res: vec4f,     // largura, altura, nº de amostras total, nº de luzes
-    env: vec4f,     // força do mundo, amanhecer, rotação do HDRI, -
+    env: vec4f,     // força do mundo, amanhecer, rotação do HDRI, w = 1 se há CDF 2D do ambiente
     dawn: vec4f,    // cor do amanhecer, w nº de caixas de névoa/volume
     cam_bg: vec4f,  // fundo só-câmera (rgb), w liga
     prm: vec4f,     // máx. rebatimentos, film transparente, semente (quadro), limite de brilho indireto (0 = sem)
@@ -44,7 +44,8 @@ struct Mat {
 @group(0) @binding(2) var<storage, read> tpos: array<vec4f>;
 @group(0) @binding(3) var<storage, read> tatt: array<Att>;
 @group(0) @binding(21) var<storage, read> tdel: array<vec4f>;
-@group(0) @binding(22) var<storage, read> ngp: array<vec4f>;    // entradas animadas dos grafos de nós   // por vértice: abertura − fechamento (triângulos em movimento)
+@group(0) @binding(22) var<storage, read> ngp: array<vec4f>;    // entradas animadas dos grafos de nós
+@group(0) @binding(23) var<storage, read> env_cdf: array<f32>;  // CDF 2D do HDRI/céu para amostragem de importância
 @group(0) @binding(4) var<storage, read> mats: array<Mat>;
 @group(0) @binding(5) var<storage, read> lights: array<Light>;
 @group(0) @binding(6) var<storage, read_write> accum: array<vec4f>;
@@ -562,10 +563,33 @@ fn bsdf_eval(s: Surf, v: vec3f, l: vec3f) -> vec3f {
     return f;
 }
 
-struct Smp { d: vec3f, w: vec3f, spec: bool, ok: bool };
+fn bsdf_pdf(s: Surf, v: vec3f, l: vec3f) -> f32 {
+    let tw = s.transm * (1.0 - s.metal);
+    let nl = dot(s.n, l);
+    let nv = max(dot(s.n, v), 1e-4);
+    let f0 = mix(vec3f(0.04), s.albedo, s.metal);
+    let Fv = schlick(f0, nv);
+    let psp = clamp(mix(lum(Fv) * 2.0, 1.0, s.metal), 0.08, 0.95);
+    var pdf_spec = 0.0;
+    var pdf_dif = 0.0;
+    if (nl > 0.0) {
+        let a = max(s.rough * s.rough, 1e-3);
+        let a2 = a * a;
+        let hh = normalize(v + l);
+        let nh = max(dot(s.n, hh), 0.0);
+        pdf_spec = ggx_d(nh, a2) * smith_g1(nv, a2) / max(4.0 * nv, 1e-6);
+        pdf_dif = nl / PI * (1.0 - s.sss * 0.5);
+    } else if (s.sss > 0.0) {
+        pdf_dif = (-nl) / PI * (s.sss * 0.5);
+    }
+    return (1.0 - tw) * (psp * pdf_spec + (1.0 - psp) * pdf_dif);
+}
+
+struct Smp { d: vec3f, w: vec3f, pdf: f32, spec: bool, ok: bool };
 fn bsdf_sample(s: Surf, v: vec3f) -> Smp {
     var o: Smp;
     o.ok = true;
+    o.pdf = 0.0;
     let n = s.n;
     let fr = frame_of(n);
     let vl = transpose(fr) * v;
@@ -606,6 +630,7 @@ fn bsdf_sample(s: Surf, v: vec3f) -> Smp {
         let F = schlick(f0, dot(vl, hl));
         o.d = normalize(fr * ll);
         o.w = F * smith_g1(ll.z, a2) / psp;   // o ramo não-vidro já foi sorteado com prob. 1 - tw
+        o.pdf = bsdf_pdf(s, v, o.d);
         o.spec = true;
         return o;
     }
@@ -616,8 +641,61 @@ fn bsdf_sample(s: Surf, v: vec3f) -> Smp {
         o.d = cos_dir(n);
     }
     o.w = dif;
+    o.pdf = bsdf_pdf(s, v, o.d);
     o.spec = false;
     return o;
+}
+
+// ---------------------------------------------------------------- amostragem de importância do ambiente (CDF 2D + MIS)
+fn env_cdf_find(base: u32, n: u32, x: f32) -> u32 {
+    var lo = 0u;
+    var hi = n - 1u;
+    while (lo < hi) {
+        let mid = (lo + hi) >> 1u;
+        if (env_cdf[base + mid] < x) { lo = mid + 1u; } else { hi = mid; }
+    }
+    return lo;
+}
+fn env_pdf(d: vec3f) -> f32 {
+    let cw = u32(env_cdf[0]);
+    let ch = u32(env_cdf[1]);
+    if (cw == 0u || ch == 0u) { return 0.0; }
+    let uv = equirect(rotz(d, -u.env.z));
+    let x = min(u32(fract(uv.x) * f32(cw)), cw - 1u);
+    let y = min(u32(clamp(uv.y, 0.0, 0.999999) * f32(ch)), ch - 1u);
+    let pdf_off = 4u + ch + ch * cw;
+    let p_cell = env_cdf[pdf_off + y * cw + x];
+    let th = (1.0 - (f32(y) + 0.5) / f32(ch) - 0.5) * PI;
+    let sin_polar = max(cos(th), 1e-4);
+    return p_cell * f32(cw * ch) / (2.0 * PI * PI * sin_polar);
+}
+fn direct_env(s: Surf, v: vec3f) -> vec3f {
+    let cw = u32(env_cdf[0]);
+    let ch = u32(env_cdf[1]);
+    if (cw == 0u || ch == 0u) { return vec3f(0.0); }
+    let y = env_cdf_find(4u, ch, rnd());
+    let cond_off = 4u + ch + y * cw;
+    let x = env_cdf_find(cond_off, cw, rnd());
+    let uu = (f32(x) + rnd()) / f32(cw);
+    let vv = 1.0 - (f32(y) + rnd()) / f32(ch);
+    let phi = -(uu - 0.5) * 2.0 * PI;
+    let th = (vv - 0.5) * PI;
+    let ct = cos(th);
+    let d_loc = vec3f(ct * cos(phi), ct * sin(phi), sin(th));
+    let ld = rotz(d_loc, u.env.z);
+    let pdf_off = 4u + ch + ch * cw;
+    let p_cell = env_cdf[pdf_off + y * cw + x];
+    let pe = p_cell * f32(cw * ch) / (2.0 * PI * PI * max(ct, 1e-4));
+    if (pe <= 1e-8) { return vec3f(0.0); }
+    let f = bsdf_eval(s, v, ld);
+    if (dot(f, f) <= 0.0) { return vec3f(0.0); }
+    let pb = bsdf_pdf(s, v, ld);
+    let mis = pe / max(pe + pb, 1e-8);
+    var sp = s.p + s.ng * 1e-3 * max(1.0, length(s.p) * 1e-3);
+    if (dot(ld, s.ng) < 0.0) { sp = s.p - s.ng * 1e-3 * max(1.0, length(s.p) * 1e-3); }
+    let tr = shadow_tr(sp, ld, BIG);
+    if (dot(tr, tr) <= 0.0) { return vec3f(0.0); }
+    return f * sky(ld) * tr * (mis / pe);
 }
 
 // ---------------------------------------------------------------- volumes (caixas de névoa: delta/ratio tracking + HG)
@@ -927,6 +1005,7 @@ fn path(px: vec2f) -> vec4f {
     var bounce = 0u;
     var skips = 0u;
     var spec_prev = true;
+    var prev_pdf = 0.0;
     loop {
         var mask = 0u;
         if (bounce == 0u) { mask = F_CAM; }
@@ -982,6 +1061,7 @@ fn path(px: vec2f) -> vec4f {
                             cone_w += cone_sp * t;
                             cone_sp += 1.0;
                             spec_prev = false;
+                            prev_pdf = 0.0;
                             bounce++;
                             vol_scat = true;
                             break;
@@ -998,7 +1078,12 @@ fn path(px: vec2f) -> vec4f {
                 if (u.prm.y > 0.5) { alpha = 0.0; }
                 if (u.cam_bg.w > 0.5) { col += u.cam_bg.rgb; } else { col += sky(rd); }
             } else {
-                col += clampc(thr * sky(rd), u.prm.w);
+                var mis = 1.0;
+                if (u.env.w > 0.5 && prev_pdf > 0.0) {
+                    let pe = env_pdf(rd);
+                    mis = prev_pdf / max(prev_pdf + pe, 1e-8);
+                }
+                col += clampc(thr * sky(rd) * mis, u.prm.w);
             }
             break;
         }
@@ -1020,6 +1105,11 @@ fn path(px: vec2f) -> vec4f {
         if (s.unlit) { break; }
         let dl = thr * direct(s, v);
         if (bounce == 0u) { col += dl; } else { col += clampc(dl, u.prm.w); }
+        let use_env_is = u.env.w > 0.5 && mats[s.mat].g.y <= 0.5 && s.transm * (1.0 - s.metal) <= 0.5;
+        if (use_env_is) {
+            let de = thr * direct_env(s, v);
+            if (bounce == 0u) { col += de; } else { col += clampc(de, u.prm.w); }
+        }
         if (bounce >= maxb) { break; }
         let sm = bsdf_sample(s, v);
         if (!sm.ok) { break; }
@@ -1036,6 +1126,7 @@ fn path(px: vec2f) -> vec4f {
         ro = s.p + select(-off, off, dot(sm.d, s.ng) > 0.0);
         rd = sm.d;
         spec_prev = sm.spec;
+        prev_pdf = select(0.0, sm.pdf, use_env_is);
         bounce++;
     }
     return vec4f(col, alpha);

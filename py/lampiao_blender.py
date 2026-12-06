@@ -17,6 +17,9 @@ import bpy, sys, os, json, struct, math, runpy, subprocess, hashlib
 import mathutils
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
+if AQUI not in sys.path:
+    sys.path.insert(0, AQUI)
+from lampiao_translate import translate_node_tree, translate_modifiers
 argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
 if not argv:
     raise SystemExit(__doc__)
@@ -206,6 +209,30 @@ def convert_mat(m):
             tw = _val(sh, 'Transmission Weight', 0.0)
             if tw > 0:
                 d['transm'] = round(tw, 4)
+            ior = _val(sh, 'IOR', 1.45)
+            if abs(ior - 1.45) > 1e-4:
+                d['ior'] = round(ior, 4)
+            coat = _val(sh, 'Coat Weight', 0.0)
+            if coat > 0:
+                d['coat'] = round(coat, 4)
+                d['coat_rough'] = round(_val(sh, 'Coat Roughness', 0.03), 4)
+            sheen = _val(sh, 'Sheen Weight', 0.0)
+            if sheen > 0:
+                d['sheen'] = round(sheen, 4)
+                st = sh.inputs.get('Sheen Tint')
+                if st is not None and not st.is_linked:
+                    try:
+                        d['sheen_tint'] = rnd(st.default_value[:3])
+                    except TypeError:
+                        pass
+            aniso = _val(sh, 'Anisotropic', 0.0)
+            if aniso > 0:
+                d['aniso'] = round(aniso, 4)
+            sss = _val(sh, 'Subsurface Weight', 0.0)
+            if sss > 0:
+                d['sss'] = round(sss, 4)
+                d['sss_radius'] = round(_val(sh, 'Subsurface Scale', 0.01), 5)
+        translate_node_tree(sh, d, _img_path)
         return d
     if sh.type == 'BSDF_TRANSPARENT':
         d['alpha'] = 0.0

@@ -4,6 +4,7 @@ mod anim;
 mod bevel;
 mod constraints;
 mod curves;
+mod drivers;
 mod pathcurve;
 mod physics;
 mod nodes;

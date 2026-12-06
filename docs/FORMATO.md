@@ -99,7 +99,7 @@ from height texture (UV or box), procedural plaster, and GLB normal maps. Same l
 | PBR materials (base, rough, metal, emission, alpha) | yes | yes |
 | material node graphs (`nodes` + `out`) | yes | yes |
 | node-graph `alpha` cutting shadows | **no** (warn) | yes |
-| textures, box mapping, normal map, height bump, plaster, wet floor | yes | approx. (1024² per texture, no mipmaps) |
+| textures, box mapping, normal map, height bump, plaster, wet floor | yes | approx. (1024² per texture; mipmaps chosen by ray cones, except cutout materials and node-graph images) |
 | glass (`transm`) | approx. (alpha blend with Fresnel, no refraction) | yes |
 | subsurface (`sss`) | approx. (wrap lighting + back light) | approx. (diffuse transmission, not random walk) |
 | cel/toon (`toon`) | yes | **no** (warn) |

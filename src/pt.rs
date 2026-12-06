@@ -9,6 +9,8 @@ pub const F_CAM: u32 = 1;
 pub const F_SHADOW: u32 = 2;
 /// lado de cada camada do arranjo de texturas do path tracer
 pub const TEX_SIDE: u32 = 1024;
+/// níveis de mip das camadas (1024 → 1)
+pub const TEX_MIPS: u32 = TEX_SIDE.ilog2() + 1;
 const SPP_PER_PASS: u32 = 4;
 const DN_STEPS: u32 = 5;
 
@@ -264,6 +266,47 @@ pub struct Img {
 
 /// Redimensiona para TEX_SIDE²: média da área de origem ao reduzir (sem serrilhar), bilinear ao ampliar (sem
 /// degraus, que achatariam a derivada do relevo). Os bytes ficam como estão; a cor sRGB é decodificada no shader.
+/// Níveis de mip de uma camada (TEX_SIDE² → 1²), média 2×2; camadas sRGB são decodificadas antes da média e
+/// codificadas de novo (média nos bytes sRGB escureceria texturas contrastadas de longe). Alfa é sempre linear.
+pub fn layer_mips(base: Vec<u8>, srgb: bool) -> Vec<Vec<u8>> {
+    let dec: Vec<f32> = (0..256)
+        .map(|i| {
+            let c = i as f32 / 255.0;
+            if !srgb { c } else if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        })
+        .collect();
+    let enc = |l: f32| -> u8 {
+        let l = l.clamp(0.0, 1.0);
+        let c = if !srgb { l } else if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+        (c * 255.0 + 0.5) as u8
+    };
+    let mut out = vec![base];
+    let mut side = TEX_SIDE as usize;
+    while side > 1 {
+        let p = out.last().unwrap();
+        let ns = side / 2;
+        let mut n = vec![0u8; ns * ns * 4];
+        for y in 0..ns {
+            for x in 0..ns {
+                for c in 0..4 {
+                    let at = |dx: usize, dy: usize| p[((2 * y + dy) * side + 2 * x + dx) * 4 + c];
+                    let o = (y * ns + x) * 4 + c;
+                    if c == 3 {
+                        let s: u32 = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)].iter().map(|v| *v as u32).sum();
+                        n[o] = ((s + 2) / 4) as u8;
+                    } else {
+                        let s: f32 = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)].iter().map(|v| dec[*v as usize]).sum();
+                        n[o] = enc(s * 0.25);
+                    }
+                }
+            }
+        }
+        out.push(n);
+        side = ns;
+    }
+    out
+}
+
 pub fn to_layer(im: &Img) -> Vec<u8> {
     let s = TEX_SIDE as u64;
     let (iw, ih) = (im.w.max(1) as u64, im.h.max(1) as u64);
@@ -326,6 +369,7 @@ pub struct Pt {
     lights: wgpu::Buffer,
     mats: Option<wgpu::Buffer>,
     tex_view: wgpu::TextureView,
+    tex_view_s: wgpu::TextureView,
     layers: wgpu::Buffer,
     accum: Option<(u32, u32, wgpu::Buffer)>,
     /// por tamanho: aux, grupos do denoiser (ping→pong, pong→ping), passes AOV e sua leitura
@@ -393,6 +437,7 @@ impl Pt {
                 wgpu::BindGroupLayoutEntry { binding: 7, visibility: cs, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
                 wgpu::BindGroupLayoutEntry { binding: 8, visibility: cs, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
                 wgpu::BindGroupLayoutEntry { binding: 9, visibility: cs, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 14, visibility: cs, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None },
                 st(10, true),
                 wgpu::BindGroupLayoutEntry { binding: 11, visibility: cs, ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: wgpu::TextureFormat::Rgba16Float, view_dimension: wgpu::TextureViewDimension::D2 }, count: None },
                 st(12, false),
@@ -464,34 +509,38 @@ impl Pt {
         let tex = dev.create_texture(&wgpu::TextureDescriptor {
             label: Some("pt_tex"),
             size: wgpu::Extent3d { width: TEX_SIDE, height: TEX_SIDE, depth_or_array_layers: nl },
-            mip_level_count: 1,
+            mip_level_count: TEX_MIPS,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
+            view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
         });
         for (k, p) in uniq.iter().enumerate() {
             // SAFETY: os ponteiros vêm de Rc vivos em `imgs`, emprestado durante toda esta função
             let im = unsafe { &**p };
-            let data = to_layer(im);
-            gpu.q.write_texture(
-                wgpu::ImageCopyTexture { texture: &tex, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: 0, z: k as u32 }, aspect: wgpu::TextureAspect::All },
-                &data,
-                wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(TEX_SIDE * 4), rows_per_image: Some(TEX_SIDE) },
-                wgpu::Extent3d { width: TEX_SIDE, height: TEX_SIDE, depth_or_array_layers: 1 },
-            );
+            for (lv, data) in layer_mips(to_layer(im), im.srgb).iter().enumerate() {
+                let side = TEX_SIDE >> lv;
+                gpu.q.write_texture(
+                    wgpu::ImageCopyTexture { texture: &tex, mip_level: lv as u32, origin: wgpu::Origin3d { x: 0, y: 0, z: k as u32 }, aspect: wgpu::TextureAspect::All },
+                    data,
+                    wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(side * 4), rows_per_image: Some(side) },
+                    wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+                );
+            }
         }
         let tex_view = tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+        let tex_view_s = tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), format: Some(wgpu::TextureFormat::Rgba8UnormSrgb), ..Default::default() });
         let layers = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("pt_layers"), contents: bytemuck::cast_slice(&layers), usage: wgpu::BufferUsages::STORAGE });
         let sampler = dev.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Ok(Pt { pipe_trace, pipe_resolve, pipe_dn, pipe_aov, dummy_out, dn_bgl, bufs: None, bgl, u_buf, pass_buf, pass_bind, pass_cap, nodes: None, tpos: None, tatt: None, n_nodes: 0, n_tris: 0, geo_sig: 0, lights, mats: None, tex_view, layers, accum: None, sampler, pass_bgl })
+        Ok(Pt { pipe_trace, pipe_resolve, pipe_dn, pipe_aov, dummy_out, dn_bgl, bufs: None, bgl, u_buf, pass_buf, pass_bind, pass_cap, nodes: None, tpos: None, tatt: None, n_nodes: 0, n_tris: 0, geo_sig: 0, lights, mats: None, tex_view, tex_view_s, layers, accum: None, sampler, pass_bgl })
     }
 
     /// Envia a geometria (se mudou desde o último quadro, pela assinatura `sig`).
@@ -617,6 +666,7 @@ impl Pt {
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(f.env_view) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&self.tex_view) },
+                wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&self.tex_view_s) },
                 wgpu::BindGroupEntry { binding: 10, resource: self.layers.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(out.unwrap_or(&self.dummy_out)) },
                 wgpu::BindGroupEntry { binding: 12, resource: b.aux.as_entire_binding() },

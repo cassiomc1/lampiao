@@ -158,7 +158,7 @@ bone pose of any armature (including code-built ones) and shape key weights. Com
 child meshes) and meshes with shape keys become rest-pose GLB + `bones`/`morph` per frame. `add_ink` outline shells become post outline
 (`post.outline`). The path requested by the script gets a temporary 1×1 JPEG (the script can check the file); `--no-lugar` makes
 lampião write real frames there.
-Limits: animated modifiers other than armature/shape keys come out frozen; procedural textures become average color; 3D text that
+Limits: animated modifiers other than armature/shape keys come out frozen; unsupported shader nodes fall back to average color; 3D text that
 changes per frame is not tracked.
 
 ## Tests

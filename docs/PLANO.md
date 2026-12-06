@@ -11,6 +11,16 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 7.1 Bridge translates material node trees & modifiers** (branch `bridge-7-1`):
+  - 🟡 7.1 Added `py/lampiao_translate.py` (integrated into `py/lampiao_blender.py`): translates Blender material
+    node trees upstream of Principled/Diffuse/Glossy BSDFs (30+ node types including `TEX_NOISE`, `TEX_VORONOI`,
+    `TEX_WAVE`, `TEX_MAGIC`, `VALTORGB`, `MATH`, `VECT_MATH`, `MIX`, `MAPPING`, `NORMAL_MAP`, `BUMP`, `AMBIENT_OCCLUSION`,
+    `OBJECT_INFO`, `NEW_GEOMETRY`, `LIGHT_PATH`) into lampião's JSON `nodes` + `out` graph, exports Principled extras
+    (`ior`, `coat`, `coat_rough`, `sheen`, `sheen_tint`, `aniso`, `sss`, `sss_radius`), and provides `translate_modifiers`
+    for `MIRROR`, `ARRAY`, `SOLIDIFY`, `WELD`, `TRIANGULATE`, `SUBSURF` and `BEVEL`. Verified with Python tests and
+    end-to-end compilation in `lampiao`.
+  - Not yet: constraints translation (waiting on 2.2), animated modifier parameters.
+
 - **2026-12-06 — 1.3 Bevel modifier** (branch `bevel-1-3`):
   - 🟡 1.3 Added `src/bevel.rs` and `Modifier::Bevel` (`width`, `segments`, `profile`, `angle`, `clamp_overlap`,
     `smooth`): selects manifold edges by dihedral angle (or edge `bevel` weight), offsets face corners with overlap
@@ -478,7 +488,7 @@ attributes, lazily evaluated fields).
 
 | # | item | approach | size |
 |---|---|---|---|
-| 7.1 | **Bridge translates node trees** (`py/lampiao_blender.py`): material nodes → JSON graph, modifiers → stack, constraints → constraints | So migrated scenes stop losing procedural textures. | M |
+| 7.1 🟡 | **Bridge translates node trees** (`py/lampiao_blender.py`): material nodes → JSON graph, modifiers → stack, constraints → constraints | So migrated scenes stop losing procedural textures. | M |
 | 7.2 | **Coverage report**: run the bridge over every existing production scene, list Blender features that still have no JSON equivalent, with counts | Drives the remaining backlog with data. | S |
 | 7.3 | **Retire the bridge** when 7.2 reports zero blocking features | | S |
 | 7.4 | **Scripting instead of `bpy`**: JSON patch ops (`lampiao edit-scene` apply add/remove/set) and generators in the format (`"repeat"`, `"for"` with expressions) so agents do not hand-write thousands of lines | Small, safe; no general-purpose language embedded. | M |

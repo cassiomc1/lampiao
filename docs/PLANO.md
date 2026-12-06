@@ -11,6 +11,16 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 3.9 Toon and outline in path** (branch `contorno-path`):
+  - 🟡 3.9 `toon` materials in `path` quantise each light's direct contribution (cosine × shadow transmission) into
+    the raster's bands, with the raster's hard highlight spot; bounced light stays a normal BSDF. `post.outline` in
+    `path` runs the one-ray-per-pixel AOV pass first and draws ink where the centre depth jumps (the raster rule:
+    4 neighbours at `outline_px`, relative jump, sky = far), after the denoiser and before tonemapping. The load
+    warning for both is gone; parity table: toon and outline `yes` in path. Checked on the `estilo` golden scene in
+    both engines (same silhouettes, same bands; path bands softer where real indirect light fills them); new golden
+    `path_estilo`; other goldens unchanged (also with `LAMPIAO_MESH_ROUNDTRIP=1`).
+  - Not yet: antialiased ink in path (one depth per pixel), Freestyle-like line art with line styles.
+
 - **2026-12-06 — 0.3 Animated node inputs** (branch `nos-animados`):
   - ✅ 0.3 Material node-graph inputs are animatable: `"mat": {"<m>": {"nodes": {"<node>": {"<input>": v}}}}` in
     frames.jsonl and `anim` curves on `materials.<m>.nodes.<node>.<input>` (number or vector by the input's type). The
@@ -329,7 +339,7 @@ following a path with track-to, renders from JSON only.
 | 3.6 | **Principled BSDF complete**: IOR, specular tint, anisotropy (+ rotation, tangent), clearcoat, sheen, thin film, transmission roughness, emission strength, random-walk SSS (radius per channel) | Layered BSDF following the Principled v2 description (public Cycles docs/Apache kernel for reference). Raster gets the cheap approximations. Node graph gains matching outputs. | XL |
 | 3.7 | **Shader nodes still missing**: normal map, bump, AO, bevel (rounded edges), attribute, object info (random per object), geometry (pointiness), light path, magic texture, IES texture, gabor; Blender-matching noise | Noise matched to Blender by measurement (rule 6). | L |
 | 3.8 | **Passes**: shadow, diffuse/glossy/transmission direct+indirect+color, emission, environment, AO, mist, vector (motion), cryptomatte (object/material/asset) | Written as EXR layers (0.4). | M |
-| 3.9 | **Toon, outline and cartoon in path** | Toon as a BSDF; outline as a post pass over object id/normal/depth AOVs (same look as raster's `post.outline`), Freestyle-like line art as screen-space edge detection with line styles. | M |
+| 3.9 🟡 | **Toon, outline and cartoon in path** | Toon as a BSDF; outline as a post pass over object id/normal/depth AOVs (same look as raster's `post.outline`), Freestyle-like line art as screen-space edge detection with line styles. | M |
 | 3.10 | **True displacement** | Adaptive subdivision (1.2) + displacement (1.4) at load, per camera distance (dicing rate). | M |
 | 3.11 | **Hair and curves**: ribbon/round curve primitives in the BVH, Principled hair BSDF; hair from particles (4.1) or curves (phase 5) | Ray-curve intersection (Bezier, phantom-ray-hair style). | XL |
 | 3.12 | **Caustics**: MNEE for refractive shadow casters; optional bidirectional/light tracing mode | Research risk; behind `post.caustics`. | XL |

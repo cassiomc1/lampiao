@@ -1,0 +1,126 @@
+{
+ "width": 320,
+ "height": 180,
+ "ss": 2,
+ "post": {
+  "engine": "path",
+  "samples": 16,
+  "outline": 0.06,
+  "transparent": true
+ },
+ "world": {
+  "color": [
+   0.3,
+   0.35,
+   0.45
+  ]
+ },
+ "materials": {
+  "chao": {
+   "base": [
+    0.8,
+    0.8,
+    0.8
+   ],
+   "rough": 0.7
+  },
+  "toon": {
+   "base": [
+    0.9,
+    0.4,
+    0.2
+   ],
+   "toon": 3
+  },
+  "pele": {
+   "base": [
+    1,
+    0.74,
+    0.62
+   ],
+   "rough": 0.45,
+   "sss": 0.6,
+   "sss_radius": 0.012
+  },
+  "verde": {
+   "base": [
+    0.1,
+    0.7,
+    0.2
+   ],
+   "rough": 0.6
+  }
+ },
+ "objects": [
+  {
+   "name": "chao",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "plane",
+    "size": [
+     14,
+     14
+    ]
+   },
+   "mat": "chao"
+  },
+  {
+   "name": "sol",
+   "kind": "light",
+   "type": "SUN",
+   "energy": 3.5,
+   "size": 0.05,
+   "rot": [
+    0.9,
+    0.2,
+    0.6
+   ]
+  },
+  {
+   "name": "toon",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "sphere",
+    "r": 0.6
+   },
+   "loc": [
+    -1.2,
+    0,
+    0.6
+   ],
+   "mat": "toon"
+  },
+  {
+   "name": "pele",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "sphere",
+    "r": 0.6
+   },
+   "loc": [
+    0.4,
+    0,
+    0.6
+   ],
+   "mat": "pele"
+  },
+  {
+   "name": "parede",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "box",
+    "size": [
+     6,
+     0.2,
+     2.5
+    ]
+   },
+   "loc": [
+    0,
+    2,
+    1.25
+   ],
+   "mat": "verde"
+  }
+ ]
+}

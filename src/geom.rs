@@ -220,6 +220,8 @@ pub struct GlbMat {
     pub normal_tex: Option<usize>,
     pub mr_tex: Option<usize>,
     pub alpha_blend: bool,
+    /// alphaMode MASK: recorte (alpha_test do lampião, corte 0.5)
+    pub alpha_mask: bool,
 }
 pub struct Glb {
     /// (malha já em Z-up, índice do material)
@@ -278,11 +280,13 @@ pub fn load_glb(path: &str) -> anyhow::Result<Glb> {
                 base: p.base_color_factor(),
                 rough: p.roughness_factor(),
                 metal: p.metallic_factor(),
-                emit: m.emissive_factor(),
+                // KHR_materials_emissive_strength multiplica (emissão acima de 1)
+                emit: m.emissive_factor().map(|c| c * m.emissive_strength().unwrap_or(1.0)),
                 base_tex: p.base_color_texture().map(|t| t.texture().source().index()),
                 normal_tex: m.normal_texture().map(|t| t.texture().source().index()),
                 mr_tex: p.metallic_roughness_texture().map(|t| t.texture().source().index()),
                 alpha_blend: m.alpha_mode() == gltf::material::AlphaMode::Blend,
+                alpha_mask: m.alpha_mode() == gltf::material::AlphaMode::Mask,
             }
         })
         .collect();

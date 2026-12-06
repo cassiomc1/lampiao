@@ -102,6 +102,17 @@ pub struct World {
     skin_ver: u64,
     /// WGSL dos grafos de nós (o path tracer é criado depois e precisa dele)
     graph_wgsl: String,
+    /// exportação (`load_opts(.., keep = true)`): malhas locais por objeto, texto por corpo, instâncias e imagens
+    /// de cada material (cor, normal, metal/rugosidade, emissão), alinhadas com `mats`
+    exp: Option<Exp>,
+}
+
+#[derive(Default)]
+struct Exp {
+    parts: Vec<Vec<(Rc<MeshData>, usize)>>,
+    text: Vec<HashMap<String, (Rc<MeshData>, usize)>>,
+    inst: Vec<Option<(Vec<(Rc<MeshData>, usize)>, Vec<Mat4>)>>,
+    img: Vec<[Option<crate::export::ImgSrc>; 4]>,
 }
 
 fn lerp_m(a: &Mat4, b: &Mat4, u: f32) -> Mat4 {
@@ -139,6 +150,11 @@ fn mat_u(m: &Material, has_albedo: bool, has_bump: bool, has_emit_tex: bool, gra
 
 impl World {
     pub fn load(sc: Scene, frames: &[Frame], base_dir: &std::path::Path) -> anyhow::Result<World> {
+        Self::load_opts(sc, frames, base_dir, false)
+    }
+
+    /// `keep`: guarda a geometria local de cada objeto e as imagens dos materiais, para `export`.
+    pub fn load_opts(sc: Scene, frames: &[Frame], base_dir: &std::path::Path, keep: bool) -> anyhow::Result<World> {
         let t0 = std::time::Instant::now();
         // nós de material: cada grafo vira WGSL, compilado junto com os shaders dos dois motores
         let graphs = {
@@ -289,6 +305,8 @@ impl World {
         }
         anyhow::ensure!(path || sc.post.engine == "raster", "post.engine: \"{}\" (use \"raster\" ou \"path\")", sc.post.engine);
         let mut pt_imgs: Vec<[Option<Rc<crate::pt::Img>>; 3]> = Vec::new();
+        let mut exp = Exp::default();
+        let mut exp_rgba: HashMap<(String, usize), Rc<Vec<u8>>> = HashMap::new();
         let mut mat_names: Vec<String> = Vec::new();
         let mut cpu_img: HashMap<(String, bool), Rc<crate::pt::Img>> = HashMap::new();
         let mut file_img = |p: &str, srgb: bool| -> anyhow::Result<Option<Rc<crate::pt::Img>>> {
@@ -337,11 +355,14 @@ impl World {
                 match &m.emit_tex { Some(p) => file_img(&resolve(p), true)?, None => None },
                 match &m.bump_tex { Some(p) => file_img(&resolve(p), false)?, None => None },
             ]);
+            let file = |p: &Option<String>| p.as_ref().map(|p| crate::export::ImgSrc::File(resolve(p)));
+            exp.img.push([file(&m.albedo_tex), None, None, file(&m.emit_tex)]);
             mat_names.push(name.clone());
             mat_ix.insert(name.clone(), id);
         }
         let default_mat = add_mat(mat_u(&serde_json::from_str::<Material>("{}")?, false, false, false, None), &white, &flat, &white, false, &mut mats, &mut gmats);
         pt_imgs.push([None, None, None]);
+        exp.img.push([None, None, None, None]);
         mat_names.push("(padrão)".into());
         let mid = |m: &Option<String>| m.as_ref().and_then(|x| mat_ix.get(x).copied()).unwrap_or(default_mat);
 
@@ -363,7 +384,8 @@ impl World {
         let mut glb_cpu: HashMap<(String, usize, bool), Rc<crate::pt::Img>> = HashMap::new();
         // materiais de arquivo (GLB, MTL) → materiais da cena; texturas compartilhadas por (arquivo, imagem, sRGB)
         let mut reg_mats = |src: &[geom::GlbMat], images: &[geom::GlbImage], p: &str, flame: Option<[f32; 4]>, label: &dyn Fn(usize) -> String,
-                            mats: &mut Vec<MatU>, gmats: &mut Vec<GpuMat>, pt_imgs: &mut Vec<[Option<Rc<crate::pt::Img>>; 3]>, mat_names: &mut Vec<String>| -> Vec<usize> {
+                            mats: &mut Vec<MatU>, gmats: &mut Vec<GpuMat>, pt_imgs: &mut Vec<[Option<Rc<crate::pt::Img>>; 3]>, mat_names: &mut Vec<String>,
+                            exp_img: &mut Vec<[Option<crate::export::ImgSrc>; 4]>| -> Vec<usize> {
             let mut ids = Vec::new();
             for gm in src {
                 let mut get = |ix: Option<usize>, srgb: bool, fallback: &Rc<tex::Tex>| -> Rc<tex::Tex> {
@@ -390,7 +412,7 @@ impl World {
                     plaster: [0.0; 4],
                     f: [if gm.normal_tex.is_some() { 1.0 } else { 0.0 }, 1.0, 0.0, if gm.mr_tex.is_some() { 1.0 } else { 0.0 }],
                     flame: flame.unwrap_or([0.0; 4]),
-                    g: [0.0; 4],
+                    g: [if gm.alpha_mask { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
                     x: [0.0; 4],
                 };
                 if gm.base_tex.is_none() {
@@ -405,6 +427,13 @@ impl World {
                     }).clone())
                 };
                 pt_imgs.push([cpu(gm.base_tex, true), cpu(gm.mr_tex, false), cpu(gm.normal_tex, false)]);
+                let mut ex = |ix: Option<usize>| -> Option<crate::export::ImgSrc> {
+                    let k = ix.filter(|k| keep && *k < images.len())?;
+                    let im = &images[k];
+                    let rgba = exp_rgba.entry((p.to_string(), k)).or_insert_with(|| Rc::new(im.rgba.clone())).clone();
+                    Some(crate::export::ImgSrc::Rgba { w: im.w, h: im.h, rgba })
+                };
+                exp_img.push([ex(gm.base_tex), ex(gm.normal_tex), ex(gm.mr_tex), None]);
                 mat_names.push(label(ids.len() - 1));
             }
             ids
@@ -423,6 +452,9 @@ impl World {
         let mut proto: Vec<Option<Vec<(Rc<MeshData>, usize)>>> = vec![None; n];
         // avaliador da altura dos grafos na GPU: montado no primeiro `displace`
         let height_eval: std::cell::RefCell<Option<crate::heighteval::HeightEval>> = Default::default();
+        exp.parts = vec![Vec::new(); n];
+        exp.text = vec![HashMap::new(); n];
+        exp.inst = vec![None; n];
         for i in 0..n {
             let o = &sc.objects[i];
             let rigged = matches!(&o.kind, Kind::Glb { anim: Some(_), .. }) || posed[i];
@@ -470,7 +502,7 @@ impl World {
                                 .entry(p.clone())
                                 .or_insert_with(|| {
                                     let fname = std::path::Path::new(&p).file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
-                                    reg_mats(&im.mats, &im.images, &p, None, &|k| format!("obj:{fname}#{}", im.mat_names[k]), &mut mats, &mut gmats, &mut pt_imgs, &mut mat_names)
+                                    reg_mats(&im.mats, &im.images, &p, None, &|k| format!("obj:{fname}#{}", im.mat_names[k]), &mut mats, &mut gmats, &mut pt_imgs, &mut mat_names, &mut exp.img)
                                 })
                                 .clone()
                         };
@@ -511,7 +543,7 @@ impl World {
                     let key = (p.clone(), fl);
                     if !glb_mats.contains_key(&key) {
                         let fname = std::path::Path::new(&p).file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
-                        let ids = reg_mats(&g.mats, &g.images, &p, *flame, &|k| format!("glb:{fname}#{k}"), &mut mats, &mut gmats, &mut pt_imgs, &mut mat_names);
+                        let ids = reg_mats(&g.mats, &g.images, &p, *flame, &|k| format!("glb:{fname}#{k}"), &mut mats, &mut gmats, &mut pt_imgs, &mut mat_names, &mut exp.img);
                         glb_mats.insert(key.clone(), ids);
                     }
                     let ids = &glb_mats[&key];
@@ -546,6 +578,7 @@ impl World {
                             continue;
                         }
                         let ti = geom::render_text(b, *size, font.as_deref().map(|f| resolve(f)).as_deref(), align_x, align_y)?;
+                        let ti_exp = keep.then(|| crate::export::ImgSrc::Rgba { w: ti.w, h: ti.h, rgba: Rc::new(ti.rgba.clone()) });
                         let ti_cpu = if use_pt { Some(Rc::new(crate::pt::Img { w: ti.w, h: ti.h, rgba: ti.rgba.clone(), srgb: true })) } else { None };
                         let t = Rc::new(tex::upload_rgba(&gpu.dev, &gpu.q, ti.w, ti.h, ti.rgba, true, "text"));
                         let mut u = mats[base];
@@ -556,8 +589,12 @@ impl World {
                         u.x = [0.0; 4];   // o texto usa só a cor do material, sem o grafo
                         let m = add_mat(u, &t, &flat, &white, false, &mut mats, &mut gmats);
                         pt_imgs.push([ti_cpu, None, None]);
+                        exp.img.push([ti_exp, None, None, None]);
                         mat_names.push(format!("text:{}", o.name));
                         let md = geom::make_plane(ti.size).transformed(&Mat4::from_translation(Vec3::new(ti.offset[0], ti.offset[1], 0.0)));
+                        if keep {
+                            exp.text[i].insert(b.clone(), (Rc::new(md.clone()), m));
+                        }
                         vars.insert(b.clone(), Src { mesh: push_mesh(&md, &mut all_v, &mut all_i, &mut meshes), mat: m });
                     }
                     rend[i] = Rend::Text(vars);
@@ -588,6 +625,9 @@ impl World {
                             .or_insert_with(|| push_mesh(md, &mut all_v, &mut all_i, &mut meshes));
                         v.push(Src { mesh, mat: *m });
                     }
+                    if keep {
+                        exp.inst[i] = Some((src.clone(), places.clone()));
+                    }
                     rend[i] = Rend::Inst { parts: v, mats: places };
                     continue;
                 }
@@ -598,6 +638,9 @@ impl World {
             }
             if parts.is_empty() {
                 continue;
+            }
+            if keep {
+                exp.parts[i] = parts.iter().map(|(md, m, _)| (md.clone(), *m)).collect();
             }
             if is_static {
                 for (md, m, _) in parts {
@@ -680,6 +723,7 @@ impl World {
             env_tex: env,
             skin_ver: 0,
             graph_wgsl: graphs.wgsl,
+            exp: keep.then_some(exp),
         })
     }
 
@@ -729,6 +773,125 @@ impl World {
         }
     }
 
+    /// A cena no estado do último quadro aplicado (`frame`), para os exportadores: objetos visíveis com as malhas
+    /// locais (modificadores aplicados, esqueletos na pose do quadro) e a matriz de mundo, materiais e avisos.
+    /// Precisa de `load_opts(.., keep = true)`.
+    pub fn export(&self, tq: f32) -> anyhow::Result<(crate::export::ExpScene, Vec<String>)> {
+        use crate::export::{ExpMat, ExpObj, ExpScene, ImgSrc};
+        let ex = self.exp.as_ref().ok_or_else(|| anyhow::anyhow!("export: mundo carregado sem keep"))?;
+        let mut warns: Vec<String> = Vec::new();
+        // (objeto, força de emissão do objeto quando ele a sobrepõe, como no desenho de `Rend::Dyn`)
+        let mut objs: Vec<(ExpObj, Option<f32>)> = Vec::new();
+        for (i, o) in self.sc.objects.iter().enumerate() {
+            let s = &self.st[i];
+            if s.hide {
+                continue;
+            }
+            let w = self.world[i];
+            let skinned = self.skin_jobs.iter().any(|j| j.obj == i);
+            let dyn_ek = matches!(self.rend[i], Rend::Dyn(_)) && !self.flame_obj[i] && s.emit_k >= 0.0;
+            if self.flame_obj[i] {
+                warns.push(format!("objeto \"{}\": flame (chama pintada) não é exportada", o.name));
+            }
+            let parts: Vec<(Rc<MeshData>, usize)>;
+            let mut xf = vec![w];
+            if let Some((p, places)) = &ex.inst[i] {
+                // como no desenho: matriz do objeto instância × posição de cada cópia
+                parts = p.clone();
+                xf = places.iter().map(|m| w * *m).collect();
+            } else if let Some(p) = ex.text[i].get(&s.body) {
+                parts = vec![p.clone()];
+            } else if let (Rend::Dyn(src), true) = (&self.rend[i], skinned) {
+                let mut v = Vec::new();
+                for j in self.skin_jobs.iter().filter(|j| j.obj == i) {
+                    let Some(vs) = skin_of(s, j, tq) else { continue };
+                    let mat = src.iter().find(|x| x.mesh == j.mesh).map(|x| x.mat).unwrap_or(0);
+                    v.push((Rc::new(MeshData { v: vs, i: j.glb.prims[j.prim].0.i.clone() }), mat));
+                }
+                parts = v;
+            } else {
+                parts = ex.parts[i].clone();
+                if parts.is_empty() && matches!(o.kind, Kind::Rain { .. } | Kind::Fog { .. }) {
+                    warns.push(format!("objeto \"{}\": chuva e névoa não são exportadas", o.name));
+                }
+            }
+            let parts: Vec<_> = parts.into_iter().filter(|(m, _)| !m.i.is_empty()).collect();
+            if !parts.is_empty() {
+                objs.push((ExpObj { name: o.name.clone(), parts, xf }, dyn_ek.then_some(s.emit_k)));
+            }
+        }
+        anyhow::ensure!(!objs.is_empty(), "export: nada visível com malha neste quadro");
+        let mut imgs: Vec<ImgSrc> = Vec::new();
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        let mut mats: Vec<ExpMat> = Vec::new();
+        // material da cena (índice em `self.mats`) com a força de emissão efetiva → material exportado
+        let mut made: HashMap<(usize, u32), usize> = HashMap::new();
+        let mut warned = std::collections::HashSet::new();
+        let mut out_objs = Vec::new();
+        for (mut ob, ek) in objs {
+            for part in ob.parts.iter_mut() {
+                let k = part.1;
+                let u = &self.mats[k];
+                let strength = ek.unwrap_or(u.emit[3]);
+                let key = (k, strength.to_bits());
+                if let Some(&id) = made.get(&key) {
+                    part.1 = id;
+                    continue;
+                }
+                let name = self.mat_names[k].clone();
+                if warned.insert(k) {
+                    let mut why: Vec<&str> = Vec::new();
+                    if u.x[0] > 0.0 { why.push("grafo de nós (sai o valor fixo; assar é o item 1.13)"); }
+                    if u.f[0] > 0.5 && u.f[1] < 0.5 { why.push("bump_tex de altura (glTF só tem mapa de normais)"); }
+                    if u.p1[2] > 0.5 { why.push("box_map"); }
+                    if u.p1[3] > 0.5 { why.push("plaster"); }
+                    if u.p1[1] > 0.0 { why.push("wet"); }
+                    if (u.p0[3] - 1.0).abs() > 1e-6 && u.tint[3] > 0.5 { why.push("tex_scale"); }
+                    if u.g[1] > 0.0 || u.g[2] > 0.5 { why.push("toon/unlit"); }
+                    if u.g[3] > 0.0 { why.push("subsurface"); }
+                    if !why.is_empty() {
+                        warns.push(format!("material \"{name}\": {} não entra(m) na exportação", why.join(", ")));
+                    }
+                }
+                // cada imagem só vale se o material a usa: cor (tint.w), mapa de normais (f.x e f.y),
+                // metal/rugosidade (f.w), emissão (f.z, e só com força > 0)
+                let on = [u.tint[3] > 0.5, u.f[0] > 0.5 && u.f[1] > 0.5, u.f[3] > 0.5, u.f[2] > 0.5 && strength > 0.0];
+                let mut img = [None; 4];
+                for slot in 0..4 {
+                    let Some(src) = ex.img[k][slot].clone().filter(|_| on[slot]) else { continue };
+                    let key = match &src {
+                        ImgSrc::File(p) => format!("f:{p}"),
+                        ImgSrc::Rgba { rgba, .. } => format!("r:{:p}", Rc::as_ptr(rgba)),
+                    };
+                    let n = imgs.len();
+                    let id = *seen.entry(key).or_insert(n);
+                    if id == n {
+                        imgs.push(src);
+                    }
+                    img[slot] = Some(id);
+                }
+                // como no shader: com textura de emissão, emissão = textura × força (a cor `emit` não entra)
+                let emit = if img[3].is_some() { [strength; 3] } else { [u.emit[0] * strength, u.emit[1] * strength, u.emit[2] * strength] };
+                let name = if made.keys().any(|(m, _)| *m == k) { format!("{name}@{strength}") } else { name };
+                mats.push(ExpMat {
+                    name,
+                    base: if u.tint[3] > 0.5 { [u.tint[0], u.tint[1], u.tint[2], u.base[3]] } else { u.base },
+                    rough: u.p0[0],
+                    metal: u.p0[1],
+                    emit,
+                    transm: u.p0[2],
+                    blend: self.gmats[k].blend,
+                    mask: u.g[0] > 0.5,
+                    img,
+                });
+                made.insert(key, mats.len() - 1);
+                part.1 = mats.len() - 1;
+            }
+            out_objs.push(ob);
+        }
+        Ok((ExpScene { objs: out_objs, mats, imgs }, warns))
+    }
+
     /// Aplica as mudanças do quadro e, se `render`, devolve a imagem RGBA (w, h, bytes).
     pub fn frame(&mut self, f: &Frame, render: bool) -> Option<(u32, u32, crate::gpu::Pix)> {
         let prev_cam = self.cam.clone();
@@ -773,10 +936,7 @@ impl World {
             if s.hide {
                 continue;
             }
-            if let Some(r) = &j.glb.rig {
-                let at = s.anim_t.unwrap_or(tq * j.speed + j.offset);
-                let (g, w) = r.pose(j.anim, at, j.looped, &s.pose);
-                let v = r.skin(j.prim, &g, &w, &s.pose);
+            if let Some(v) = skin_of(s, j, tq) {
                 // a caixa do desenho passa a ser a da pose: é ela que deixa cortar o personagem das
                 // camadas de sombra que não o enxergam (a caixa do arquivo é a da pose de repouso)
                 let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
@@ -1365,4 +1525,12 @@ fn prim_mesh(mesh: &Prim, resolve: &dyn Fn(&str) -> String) -> MeshData {
         // importados vão pela malha poligonal (`import.rs`), não por aqui
         Prim::Obj { .. } | Prim::Ply { .. } | Prim::Stl { .. } => MeshData::default(),
     }
+}
+
+/// Vértices da parte `j` na pose do quadro (tempo `tq`), no espaço do objeto.
+fn skin_of(s: &ObjState, j: &SkinJob, tq: f32) -> Option<Vec<Vertex>> {
+    let r = j.glb.rig.as_ref()?;
+    let at = s.anim_t.unwrap_or(tq * j.speed + j.offset);
+    let (g, w) = r.pose(j.anim, at, j.looped, &s.pose);
+    Some(r.skin(j.prim, &g, &w, &s.pose))
 }

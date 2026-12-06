@@ -280,7 +280,7 @@ The object's index in the list is the id used in `frames.jsonl`.
 |---|---|
 | `empty` | — (group / pivot) |
 | `mesh` | `mesh`: `{"prim":"box","size":[x,y,z]}` · `{"prim":"plane","size":[x,y]}` · `{"prim":"cyl","r":..,"r2":..,"h":..,"v":12}` · `{"prim":"sphere","r":..,"segs":24}` · `{"prim":"raw","path":"meshes/x.bin"}` (raw mesh: u32 nv, u32 ni, nv×(pos3,nrm3,uv2) f32, ni×u32, little-endian; UV origin top); `{"prim":"obj","path":"chair.obj"}` · `{"prim":"ply","path":..}` · `{"prim":"stl","path":..}` (files, below); `mat`; `modifiers` (below) |
-| `glb` | `path`; `anim` (name or index of file animation: skeleton/skin and node animation), `anim_speed` (1), `anim_offset` (s), `anim_loop` (true); `flame`: `[bright0, bright1, height0, height1]` makes the light-and-high part of the texture become emission (painted flame) with strength `emit_k` |
+| `glb` | `path`; `anim` (name or index of file animation: skeleton/skin and node animation), `anim_speed` (1), `anim_offset` (s), `anim_loop` (true); `flame`: `[bright0, bright1, height0, height1]` makes the light-and-high part of the texture become emission (painted flame) with strength `emit_k`. Materials: base color/normal/metal-roughness textures, emission (with `KHR_materials_emissive_strength`), `BLEND`, and `MASK` as alpha test with a fixed 0.5 cutoff (`alphaCutoff` is not read) |
 | `light` | `type` POINT/SPOT/SUN/AREA, `energy` (W), `color`, `size`, `spot` (total angle, rad), `blend`, `shadow` — calibrated against reference (1/(d²+r²) falloff, area = lambertian emitter P/π) |
 | `fog` | volumetric fog box: `size`, `dens` [min, max], `col`, `aniso`, `noise` |
 | `text` | `body`, `size` (height in m), `font` (.ttf), `align_x` LEFT/CENTER/RIGHT, `align_y`, `mat` — plane with the letters, facing +Z |
@@ -402,6 +402,32 @@ One line per frame. Everything that changes **persists** in following frames.
   (or animation, if present); `scale` multiplies. Persists until changed.
 - `morph` (GLB): shape key weights by name (`extras.targetNames`) or index.
 - `env.cam_color`: swaps the camera-only background this frame.
+
+## Export
+
+`lampiao export scene.json [frames.jsonl] --out <file> [--frame N]` loads the scene, applies the frames up to N (default:
+the first; without `frames.jsonl`, the scene as written) — positions, `anim` curves, physics, `hide`, text `body`, skeleton
+poses — and writes what is visible then. The format comes from the extension:
+
+| ext | what |
+|---|---|
+| `.glb` | glTF 2.0 binary: one node per object (per copy for `instance`) with its world matrix under a root that turns Z-up into Y-up; objects sharing a mesh share it; materials as PBR (base color factor/texture, roughness, metallic, normal map, metal/roughness texture, emission, `MASK`/`BLEND`), emission above 1 and `transm` as `KHR_materials_emissive_strength` / `KHR_materials_transmission` (listed in `extensionsUsed` only); textures embedded (PNG/JPEG files as they are, decoded images as PNG) |
+| `.obj` | OBJ in world space, Y-up like Blender's exporter, one `o` per object, positions welded per part; `.mtl` next to it with `Kd`, `Ns`, `Pr`, `Pm`, `Ke`, `d`, `illum` and `map_Kd`/`map_Bump`/`map_Ke` (textures written as `<name>_<k>.png/.jpg`) |
+| `.ply` | binary little-endian, world space, Z-up, `x y z nx ny nz s t` per vertex |
+| `.stl` | binary, world space, Z-up, one face normal per triangle |
+
+Meshes are the evaluated ones: modifiers applied, imported files, GLB skinned/morphed to the frame's pose (baked to a
+static mesh, no skeleton or animation), grass, text (the frame's `body`) and instance copies. Lights, cameras, fog and
+rain are not exported, nor `flame` (warned). An object's own `emit_k` (animated GLB) becomes a copy of the material
+with that emission strength. Exporting needs a GPU (the scene loads as for rendering, displace included); with nothing
+visible it is an error. Negative scale flips the triangle order in the baked formats. Not exported (a `warn` names the
+material): node graphs (the fixed values go out; baking is item 1.13), height `bump_tex` (glTF only has normal maps),
+`box_map`, `tex_scale`, plaster, wet, toon/unlit, subsurface. Re-imported in Blender 5.3 the four formats give the
+same bounds and material values; re-rendered in lampião (`kind: "glb"`) the exported GLB matches the original scene
+in both engines (identical JPEG in raster, ≥ 85 dB in path; test scenes with modifiers, parents, negative scale,
+instances with their own transform, OBJ+MTL texture, GLB with normal/metal-roughness textures, blend and emission,
+a skinned character under a scaled parent and text). GLB textures from GLB/MTL sources are re-encoded as PNG, so the
+file can be larger than the source. Events: `load`, `warn`, `done` (`files`, `objects`, `triangles`, `vertices`, `bytes`).
 
 ## From a Blender scene (optional)
 

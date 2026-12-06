@@ -231,7 +231,7 @@ fn obj(text: &str, dir: &Path) -> Result<Imported> {
 }
 
 fn mtl_default() -> GlbMat {
-    GlbMat { base: [0.8, 0.8, 0.8, 1.0], rough: 1.0, metal: 0.0, emit: [0.0; 3], base_tex: None, normal_tex: None, mr_tex: None, alpha_blend: false }
+    GlbMat { base: [0.8, 0.8, 0.8, 1.0], rough: 1.0, metal: 0.0, emit: [0.0; 3], base_tex: None, normal_tex: None, mr_tex: None, alpha_blend: false, alpha_mask: false }
 }
 
 /// Lê um MTL: nome → (material, map_Kd, mapa de normais).
@@ -297,6 +297,7 @@ fn mtl(text: &str, dir: &Path, lib: &mut HashMap<String, (GlbMat, Option<String>
             normal_tex: None,
             mr_tex: None,
             alpha_blend: r.d < 1.0,
+            alpha_mask: false,
         };
         lib.insert(n, (gm, r.map_kd, r.bump));
     }

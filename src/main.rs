@@ -12,6 +12,7 @@ mod modifiers;
 mod subdiv;
 mod heighteval;
 mod import;
+mod export;
 mod mcp;
 mod gpu;
 mod scene;
@@ -50,16 +51,18 @@ uso:
                       grava fNNNN.jpg, ou .png/.exr conforme \"format\" no scene.json (jpg, png, png16, exr, exr32)
   lampiao snapshot <snapshot.json|-> --out <img.jpg|img.png> [--width N] [--height N] [--samples N] [--quality N]
                       renderiza um RemoteSceneSnapshot do DuMalEngine (substitui o backend blender_cycles)
+  lampiao export <scene.json> [frames.jsonl] --out <x.glb|x.obj|x.ply|x.stl> [--frame N]
+                      exporta a cena avaliada no quadro N (padrão: o primeiro) com modificadores aplicados
   lampiao spec        imprime o formato de entrada (para o agente ler)
   lampiao probe       mostra a GPU encontrada (JSON)
-  lampiao mcp         servidor MCP por stdio (ferramentas spec, probe, render, snapshot)
+  lampiao mcp         servidor MCP por stdio (ferramentas spec, probe, render, snapshot, export)
 
 render regrava os quadros selecionados por padrão. --skip-existing é retomada explícita:
 use somente após validar que cena, quadros e parâmetros do render não mudaram.
 Saída .jpg = JPEG; .png = PNG com alfa (post.transparent, como o Film > Transparent do Cycles);
 format png16 = PNG de 16 bits; exr/exr32 = EXR linear de cena com os passes (post.aov) como camadas.
 
-eventos no stderr (JSON por linha): load, frame (a cada 25), done, error";
+eventos no stderr (JSON por linha): load, frame (a cada 25), warn, done, error";
 
 fn arg(a: &[String], k: &str) -> Option<String> {
     a.iter().position(|x| x == k).and_then(|i| a.get(i + 1).cloned())
@@ -70,6 +73,7 @@ fn main() {
     let r = match a.get(1).map(|s| s.as_str()) {
         Some("render") => render(&a),
         Some("snapshot") => render_snapshot(&a),
+        Some("export") => export(&a),
         Some("spec") => {
             println!("{}", include_str!("../docs/FORMATO.md"));
             Ok(())
@@ -301,6 +305,50 @@ fn join_jpeg_workers(workers: Vec<JpegWorker>) -> anyhow::Result<usize> {
         Some(e) => Err(e),
         None => Ok(completed),
     }
+}
+
+/// `lampiao export scene.json [frames.jsonl] --out x.glb [--frame N]`: aplica os quadros até N (posições, curvas,
+/// física, poses) e grava a cena nesse estado.
+fn export(a: &[String]) -> anyhow::Result<()> {
+    let sp = a.get(2).filter(|x| !x.starts_with("--")).ok_or_else(|| anyhow::anyhow!("falta scene.json"))?;
+    let fp = a.get(3).filter(|x| !x.starts_with("--"));
+    let out = arg(a, "--out").ok_or_else(|| anyhow::anyhow!("falta --out <arquivo.glb|.obj|.ply|.stl>"))?;
+    let want = arg(a, "--frame").map(|s| s.parse::<i64>().map_err(|_| anyhow::anyhow!("--frame {s}: número inválido"))).transpose()?;
+    let sc: scene::Scene = serde_json::from_str(&std::fs::read_to_string(sp)?).map_err(|e| anyhow::anyhow!("{sp}: {e}"))?;
+    let mut frames = match fp {
+        Some(fp) => scene::load_frames(fp)?,
+        None => vec![serde_json::from_str::<scene::Frame>(r#"{"f": 1}"#)?],
+    };
+    anyhow::ensure!(!frames.is_empty(), "frames.jsonl sem quadros");
+    curves::apply(&sc, &mut frames)?;
+    let fps = sc.fps;
+    let n = match want {
+        Some(w) => frames.iter().position(|f| f.f == w).ok_or_else(|| anyhow::anyhow!("--frame {w}: quadro não existe em frames.jsonl"))?,
+        None => 0,
+    };
+    let base = std::path::Path::new(sp).parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
+    let t0 = std::time::Instant::now();
+    let mut w = world::World::load_opts(sc, &frames[..=n], &base, true)?;
+    for f in &frames[..=n] {
+        w.frame(f, false);
+    }
+    let f = &frames[n];
+    let (es, warns) = w.export(f.t.unwrap_or(f.f as f32 / fps))?;
+    for m in warns {
+        eprintln!("{}", serde_json::json!({"ev": "warn", "msg": m}));
+    }
+    let (files, st) = export::write(&out, &es)?;
+    let mut bytes = 0;
+    for (p, b) in &files {
+        bytes += b.len();
+        atomic_write(p, "export", |w| Ok(w.write_all(b)?))?;
+    }
+    eprintln!(
+        "{}",
+        serde_json::json!({"ev": "done", "frame": f.f, "files": files.iter().map(|x| &x.0).collect::<Vec<_>>(), "objects": st.objects,
+            "triangles": st.triangles, "vertices": st.vertices, "bytes": bytes, "ms": t0.elapsed().as_millis() as u64})
+    );
+    Ok(())
 }
 
 fn render(a: &[String]) -> anyhow::Result<()> {

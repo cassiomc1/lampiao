@@ -11,6 +11,33 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 1.11 export** (branch `exportar`):
+  - 🟡 1.11 `lampiao export scene.json [frames.jsonl] --out x.glb|x.obj|x.ply|x.stl [--frame N]` (also an MCP tool).
+    `World::load_opts(.., keep)` keeps each object's local evaluated parts (modifiers, imports), text meshes per body,
+    instance copies and each material's image sources; the frames up to N are applied with `frame(_, false)` and
+    `World::export` builds an `ExpScene` (skinned GLB parts posed with the same helper the renderer uses, `skin_of`).
+    Pure writers in `src/export.rs`: GLB (node per object/copy with world matrix under a Z-up→Y-up root, shared meshes,
+    PBR materials with textures, emissive strength/transmission as optional extensions, 4-byte aligned chunks,
+    POSITION min/max), OBJ+MTL (Y-up, inverse of the importer's MTL mapping plus `Pr`/`Pm`, textures copied next to
+    it), PLY and STL binary; baked formats use inverse-transpose normals and flip triangles under mirroring.
+    Also, GLB import: `alphaMode: MASK` → alpha test (cutoff 0.5) and `KHR_materials_emissive_strength`, both needed
+    for exported files to come back as they went out. Per-object `emit_k` of dynamic GLBs → material copy with that
+    strength; emission textures follow the shader (texture × strength); empty export is an error; instance copies
+    include the instance object's matrix.
+    Checks: 3 unit tests + 1 GPU test (`World::export`: hidden objects, frame moves through a parent, subdivision,
+    instance matrices, emission) (glTF validated and re-read by the `gltf` crate and our loader; OBJ/PLY/STL re-imported by
+    `import.rs` with every triangle position and outward winding under negative scale; MTL values back); MCP args test.
+    Render round trip: a scene (OBJ+MTL texture, quad OBJ + subdivision under a parent, negative-scale cone, textured
+    box + transformed instances, a sphere moved by frames.jsonl, two GLBs with normal/metal-roughness textures, blend
+    and emission, one with `emit_k` 3) exported at frame 2 and re-rendered as one `kind: "glb"` gives the same JPEG
+    in raster and 85 dB in path; a skinned character under a scaled parent at frame 20 plus text with a changed
+    `body`: 87 dB raster, identical in path. Blender reads emissive strength 6 and transmission 1 back.
+    Blender 5.3 imports of the four files give the same bounds and material values (OBJ/STL lose only the degenerate
+    pole triangles Blender drops). All goldens unchanged (also with `LAMPIAO_MESH_ROUNDTRIP=1`).
+    Not yet: node-graph baking (1.13), skeleton/animation export (pose is baked), lights/camera in glTF, keeping
+    the original compressed images of GLB/MTL sources (they are re-encoded as PNG, so files can grow: a 23 MB
+    character became 87 MB), height-bump → normal-map conversion.
+
 - **2026-12-06 — 1.8 import** (branch `importar`):
   - ✅ 1.8 `prim: "obj" | "ply" | "stl"` with `path` (and `up`: `"y"` default for OBJ, `"z"` for PLY/STL). Own parsers
     in `src/import.rs` (no `tobj`): they build the polygon mesh directly, so the file's quads and n-gons reach
@@ -189,7 +216,7 @@ stack.
 | 1.8 ✅ | **Import** OBJ+MTL, PLY, STL | Own small parsers (OBJ/MTL, PLY ascii/binary, STL ascii/binary) straight into the polygon mesh, matching Blender's importers. | S |
 | 1.9 | **Import** USD (`.usda` text subset: meshes, xforms, materials, cameras, lights) | Own parser for the text form; `.usdc` (binary crate format) later. | L |
 | 1.10 | **Import** FBX | Binary FBX with `fbxcel-dom` (pure Rust): meshes, skinning, animation stacks. Format quirks make it XL. | XL |
-| 1.11 | **Export** glTF/GLB, OBJ, STL, PLY (`lampiao export scene.json --frame N --out x.glb`) | Evaluated mesh (modifiers applied) + materials as glTF PBR (graph materials baked, 1.13). | M |
+| 1.11 🟡 | **Export** glTF/GLB, OBJ, STL, PLY (`lampiao export scene.json [frames.jsonl] --frame N --out x.glb`) | Evaluated mesh (modifiers applied) + materials as glTF PBR (graph materials baked, 1.13). Done except graph baking (fixed values go out, with a warning). | M |
 | 1.12 | **UV unwrap** (`"uv": "unwrap"` or `lampiao unwrap`) | Seams by angle/user, LSCM or ABF++ per chart, chart packing (reimplemented after xatlas' approach, MIT). | L |
 | 1.13 | **Bake** (`lampiao bake`: albedo, normal, AO, combined light, emit, node-graph output to texture) | Path tracer launched from UV space: one ray origin per texel on the surface. Needs 1.12 for meshes without UVs. | M |
 | 1.14 | **Mesh editing ops as JSON** (extrude, inset, loop cut, merge, delete, dissolve) | Exposed through geometry nodes (phase 5), not a separate edit mode. | — |

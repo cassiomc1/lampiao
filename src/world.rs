@@ -32,6 +32,9 @@ struct SkinJob {
     speed: f32,
     offset: f32,
     looped: bool,
+    nla: Vec<crate::anim::NlaStrip>,
+    ik: Vec<crate::anim::IkSpec>,
+    extra_anims: Vec<crate::anim::Anim>,
 }
 
 #[derive(Clone, Copy)]
@@ -519,7 +522,11 @@ impl World {
         exp.inst = vec![None; n];
         for i in 0..n {
             let o = &sc.objects[i];
-            let rigged = matches!(&o.kind, Kind::Glb { anim: Some(_), .. }) || posed[i];
+            let rigged = matches!(
+                &o.kind,
+                Kind::Glb { anim: Some(_), .. } | Kind::Glb { retarget: Some(_), .. }
+            ) || matches!(&o.kind, Kind::Glb { nla, ik, .. } if !nla.is_empty() || !ik.is_empty())
+                || posed[i];
             let is_static = !moves[i] && !other[i] && !rigged;
             // (malha local, material, chave da malha para reaproveitar)
             let mut parts: Vec<(Rc<MeshData>, usize, String)> = Vec::new();
@@ -609,8 +616,27 @@ impl World {
                         glb_mats.insert(key.clone(), ids);
                     }
                     let ids = &glb_mats[&key];
+                    let mut extra_anims: Vec<crate::anim::Anim> = Vec::new();
+                    if let (Kind::Glb { retarget: Some(rt), .. }, Some(dst_rig)) = (&o.kind, &g.rig) {
+                        let rp = resolve(&rt.from);
+                        let src_glb = match glb_cache.get(&rp) {
+                            Some(x) => x.clone(),
+                            None => {
+                                let x = Rc::new(geom::load_glb(&rp)?);
+                                glb_cache.insert(rp.clone(), x.clone());
+                                x
+                            }
+                        };
+                        if let Some(src_rig) = &src_glb.rig {
+                            let sai = rt.anim.as_deref().and_then(|a| src_rig.find(a)).unwrap_or(0);
+                            if let Some(an) = crate::anim::retarget_anim(src_rig, sai, dst_rig, rt.preset.as_deref(), &rt.map) {
+                                extra_anims.push(an);
+                            }
+                        }
+                    }
                     let ai = match (&o.kind, &g.rig) {
-                        (Kind::Glb { anim: Some(a), .. }, Some(r)) => r.find(a).map(Some).or(if posed[i] { Some(None) } else { None }),
+                        (Kind::Glb { anim: Some(a), .. }, Some(r)) => r.find(a).map(Some).or(if posed[i] || !extra_anims.is_empty() { Some(None) } else { None }),
+                        (Kind::Glb { nla, ik, .. }, Some(_)) if !nla.is_empty() || !ik.is_empty() || !extra_anims.is_empty() => Some(None),
                         (_, Some(_)) if posed[i] => Some(None),
                         // shape keys com peso padrão ≠ 0: precisa do caminho com morph mesmo sem pose
                         (_, Some(r)) if r.prims.iter().any(|p| !p.morph_pos.is_empty() && p.morph_default.iter().any(|w| *w != 0.0)) => Some(None),
@@ -618,10 +644,14 @@ impl World {
                     };
                     for (pi, (md, mi)) in g.prims.iter().enumerate() {
                         let m = mi.and_then(|k| ids.get(k).copied()).unwrap_or(default_mat);
-                        if let (Some(a), Kind::Glb { anim_speed, anim_offset, anim_loop, .. }) = (ai, &o.kind) {
+                        if let (Some(a), Kind::Glb { anim_speed, anim_offset, anim_loop, nla, ik, .. }) = (ai, &o.kind) {
                             // malha própria deste objeto: os vértices mudam a cada quadro
                             let mesh = push_mesh(md, &mut all_v, &mut all_i, &mut meshes);
-                            skin_jobs.push(SkinJob { obj: i, glb: g.clone(), prim: pi, first: meshes[mesh].base as u32, mesh, anim: a, speed: *anim_speed, offset: *anim_offset, looped: *anim_loop });
+                            skin_jobs.push(SkinJob {
+                                obj: i, glb: g.clone(), prim: pi, first: meshes[mesh].base as u32, mesh, anim: a,
+                                speed: *anim_speed, offset: *anim_offset, looped: *anim_loop,
+                                nla: nla.clone(), ik: ik.clone(), extra_anims: extra_anims.clone(),
+                            });
                             skinned_parts.push(Src { mesh, mat: m });
                             continue;
                         }
@@ -941,7 +971,7 @@ impl World {
             } else if let (Rend::Dyn(src), true) = (&self.rend[i], skinned) {
                 let mut v = Vec::new();
                 for j in self.skin_jobs.iter().filter(|j| j.obj == i) {
-                    let Some(vs) = skin_of(s, j, tq) else { continue };
+                    let Some(vs) = skin_of(s, j, tq, &self.world) else { continue };
                     let mat = src.iter().find(|x| x.mesh == j.mesh).map(|x| x.mat).unwrap_or(0);
                     v.push((Rc::new(MeshData { v: vs, i: j.glb.prims[j.prim].0.i.clone() }), mat));
                 }
@@ -1090,7 +1120,7 @@ impl World {
             if s.hide {
                 continue;
             }
-            if let Some(v) = skin_of(s, j, tq) {
+            if let Some(v) = skin_of(s, j, tq, &self.world) {
                 // a caixa do desenho passa a ser a da pose: é ela que deixa cortar o personagem das
                 // camadas de sombra que não o enxergam (a caixa do arquivo é a da pose de repouso)
                 let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
@@ -1734,9 +1764,35 @@ fn prim_mesh(mesh: &Prim, resolve: &dyn Fn(&str) -> String) -> MeshData {
 }
 
 /// Vértices da parte `j` na pose do quadro (tempo `tq`), no espaço do objeto.
-fn skin_of(s: &ObjState, j: &SkinJob, tq: f32) -> Option<Vec<Vertex>> {
+fn skin_of(s: &ObjState, j: &SkinJob, tq: f32, world: &[Mat4]) -> Option<Vec<Vertex>> {
     let r = j.glb.rig.as_ref()?;
     let at = s.anim_t.unwrap_or(tq * j.speed + j.offset);
-    let (g, w) = r.pose(j.anim, at, j.looped, &s.pose);
+    let mut iks = Vec::with_capacity(j.ik.len());
+    if !j.ik.is_empty() {
+        let inv = world.get(j.obj).copied().unwrap_or(Mat4::IDENTITY).inverse();
+        for spec in &j.ik {
+            let target = if let Some(ti) = spec.target_obj.filter(|&k| k < world.len()) {
+                inv.transform_point3(world[ti].w_axis.truncate())
+            } else if let Some(t3) = spec.target {
+                Vec3::from(t3)
+            } else {
+                continue;
+            };
+            let pole = if let Some(pi) = spec.pole_obj.filter(|&k| k < world.len()) {
+                Some(inv.transform_point3(world[pi].w_axis.truncate()))
+            } else {
+                spec.pole.map(Vec3::from)
+            };
+            iks.push(crate::anim::IkSolved {
+                bone: spec.bone.clone(),
+                target,
+                pole,
+                chain_len: spec.chain_len,
+                influence: spec.influence,
+                stretch: spec.stretch,
+            });
+        }
+    }
+    let (g, w) = r.pose_full(j.anim, at, j.looped, &s.pose, &j.nla, &j.extra_anims, &iks);
     Some(r.skin(j.prim, &g, &w, &s.pose))
 }

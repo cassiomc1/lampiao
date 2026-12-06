@@ -11,6 +11,19 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 2.5 IK, 2.6 NLA strips & 2.7 Skeleton retarget** (branch `m4-personagens`):
+  - 🟡 2.5 Added `IkSpec` / `IkSolved` on `Kind::Glb` (`ik: [...]`): 2-bone analytic solver (law of cosines + pole
+    target + stretch) for `chain_len == 2` and FABRIK (16 iterations) for `chain_len >= 3`, with FK/IK `influence`
+    blending and scene-object targets (`target_obj`, `pole_obj`).
+  - ✅ 2.6 Added `NlaStrip` on `Kind::Glb` (`nla: [...]`): multiple named actions per GLB with `start`, `end`, `speed`,
+    `repeat`, `blend_in`, `blend_out`, `influence`, and `replace` / `add` (additive) layer blending.
+  - 🟡 2.7 Added `RetargetSpec` (`retarget: {from, anim, preset, map}`) and `anim::retarget_anim`: canonical bone
+    mapping (Mixamo / VRM / Rigify + explicit overrides), rest-pose rotation difference compensation, and root hip
+    height scaling; outputs a native `Anim` playable directly or inside NLA strips and combined with IK.
+  - Checked with 3 unit tests (`ik_two_bone_e_fabrik_alcancam_alvo`, `nla_mistura_strips_com_blend_e_aditivo`,
+    `retarget_transfere_animacao_entre_esqueletos_com_repouso_diferente`); 115 unit tests and all 29 goldens pass
+    (also with `LAMPIAO_MESH_ROUNDTRIP=1`).
+
 - **2026-12-06 — 4.6 Rigid body kinematic bodies & joints** (branch `m4-fisica-joints`):
   - 🟡 4.6 Added `"type": "kinematic"` rigid bodies (interpolated per substep from animated `frames.jsonl`/`anim`
     transforms, pushing active bodies) and top-level `Scene.joints` (`fixed`, `revolute`, `spherical`, `prismatic`
@@ -431,9 +444,9 @@ stack.
 | 2.2 🟡 | **Constraints**: copy loc/rot/scale/transforms, limit loc/rot/scale/distance, track-to, damped track, locked track, look-at camera, follow path (with curve objects), child-of (with influence, set inverse), floor, clamp-to, stretch-to | Evaluated in a dependency graph per frame after parenting; topological order with cycle errors. | L |
 | 2.3 ✅ | **Drivers** | `{"driver": "expr", "vars": {"a": "obj.loc.z", …}}` with a small safe expression evaluator (arith, min/max/clamp/sin/…, no I/O) compiled at load. | M |
 | 2.4 🟡 | **Curve objects** (bezier/NURBS paths) | Needed by follow path and phase 5 curves; evaluation, length parametrisation, tilt. | M |
-| 2.5 | **IK**: two-bone analytic, FABRIK chains, pole targets, chain length, stretch | On the skeleton already in `anim.rs`; pose blending with FK. | L |
-| 2.6 | **Actions / NLA**: several named actions per GLB, strips with blend in/out, influence, additive layers | Strip list per object in `scene.json`, evaluated in order. | M |
-| 2.7 | **Retarget** between skeletons | Bone name map + rest-pose difference compensation; humanoid presets (Mixamo, glTF VRM names). | L |
+| 2.5 🟡 | **IK**: two-bone analytic, FABRIK chains, pole targets, chain length, stretch | On the skeleton already in `anim.rs`; pose blending with FK. | L |
+| 2.6 ✅ | **Actions / NLA**: several named actions per GLB, strips with blend in/out, influence, additive layers | Strip list per object in `scene.json`, evaluated in order. | M |
+| 2.7 🟡 | **Retarget** between skeletons | Bone name map + rest-pose difference compensation; humanoid presets (Mixamo, glTF VRM names). | L |
 | 2.8 🟡 | **Shape-key drivers / corrective shapes**, hooks | After 2.3. | S |
 
 **Done when:** a walk cycle from one GLB retargeted onto another, with a foot IK on uneven ground and a camera

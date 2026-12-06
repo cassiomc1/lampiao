@@ -1,6 +1,80 @@
 //! Esqueleto e animação de GLB: pose dos nós no tempo t (TRS com interpolação) e skinning na CPU.
 use crate::geom::Vertex;
 use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
+use serde::Deserialize;
+use std::collections::HashMap;
+
+fn d_one() -> f32 { 1.0 }
+fn d_replace() -> String { "replace".into() }
+fn d_ik_len() -> usize { 2 }
+
+/// Faixa NLA (item 2.6): combina múltiplas ações por GLB com blend in/out, influência, repetição e modo aditivo.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct NlaStrip {
+    pub action: String,
+    #[serde(default)]
+    pub start: f32,
+    #[serde(default)]
+    pub end: Option<f32>,
+    #[serde(default = "d_one")]
+    pub speed: f32,
+    #[serde(default = "d_one")]
+    pub repeat: f32,
+    #[serde(default)]
+    pub blend_in: f32,
+    #[serde(default)]
+    pub blend_out: f32,
+    #[serde(default = "d_one")]
+    pub influence: f32,
+    #[serde(default = "d_replace")]
+    pub blend: String,
+}
+
+/// Restrição IK de osso (item 2.5): 2-bone analítico (chain_len == 2) ou FABRIK (chain_len >= 3).
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct IkSpec {
+    pub bone: String,
+    #[serde(default)]
+    pub target: Option<[f32; 3]>,
+    #[serde(default)]
+    pub target_obj: Option<usize>,
+    #[serde(default)]
+    pub pole: Option<[f32; 3]>,
+    #[serde(default)]
+    pub pole_obj: Option<usize>,
+    #[serde(default = "d_ik_len")]
+    pub chain_len: usize,
+    #[serde(default = "d_one")]
+    pub influence: f32,
+    #[serde(default)]
+    pub stretch: bool,
+}
+
+/// IK com alvo/pole já resolvidos para o espaço local do GLB no quadro atual.
+#[derive(Clone, Debug)]
+pub struct IkSolved {
+    pub bone: String,
+    pub target: Vec3,
+    pub pole: Option<Vec3>,
+    pub chain_len: usize,
+    pub influence: f32,
+    pub stretch: bool,
+}
+
+/// Retarget entre esqueletos (item 2.7): transfere uma ação de outro GLB compensando a pose de repouso.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct RetargetSpec {
+    pub from: String,
+    #[serde(default)]
+    pub anim: Option<String>,
+    #[serde(default)]
+    pub preset: Option<String>,
+    #[serde(default)]
+    pub map: HashMap<String, String>,
+}
 
 #[derive(Clone)]
 pub struct NodeRest {
@@ -128,9 +202,87 @@ impl Rig {
     /// Matrizes globais de todos os nós (já com Y-up → Z-up) na animação `a` no tempo t (s, em laço).
     /// Devolve as matrizes globais e os pesos de morph animados por nó.
     pub fn pose(&self, a: Option<usize>, t: f32, looped: bool, ov: &Over) -> (Vec<Mat4>, Vec<Option<Vec<f32>>>) {
-        let mut trs: Vec<(Vec3, Quat, Vec3)> = self.nodes.iter().map(|n| (n.t, n.r, n.s)).collect();
+        self.pose_full(a, t, looped, ov, &[], &[], &[])
+    }
+
+    /// Avaliação completa da pose: ação simples ou NLA strips (`nla`, procurando em `self.anims` e `extra_anims`),
+    /// pose manual (`ov`) e cadeias IK (`iks`).
+    pub fn pose_full(
+        &self,
+        a: Option<usize>,
+        t: f32,
+        looped: bool,
+        ov: &Over,
+        nla: &[NlaStrip],
+        extra_anims: &[Anim],
+        iks: &[IkSolved],
+    ) -> (Vec<Mat4>, Vec<Option<Vec<f32>>>) {
+        let rest: Vec<(Vec3, Quat, Vec3)> = self.nodes.iter().map(|n| (n.t, n.r, n.s)).collect();
+        let mut trs = rest.clone();
         let mut wts: Vec<Option<Vec<f32>>> = vec![None; self.nodes.len()];
-        if let Some(an) = a.and_then(|i| self.anims.get(i)) {
+        let all_anims = |name: &str| -> Option<&Anim> {
+            if let Some(ex) = extra_anims.iter().find(|x| x.name == name) {
+                return Some(ex);
+            }
+            self.find(name).and_then(|i| self.anims.get(i))
+        };
+        if !nla.is_empty() {
+            for st in nla {
+                let Some(an) = all_anims(&st.action) else { continue };
+                let dur = an.dur.max(1e-4);
+                let spd = st.speed.abs().max(1e-4);
+                let end = st.end.unwrap_or(st.start + dur * st.repeat.max(1.0) / spd);
+                if t < st.start || t > end {
+                    continue;
+                }
+                let mut w = st.influence.clamp(0.0, 1.0);
+                if st.blend_in > 0.0 {
+                    w *= ((t - st.start) / st.blend_in).clamp(0.0, 1.0);
+                }
+                if st.blend_out > 0.0 {
+                    w *= ((end - t) / st.blend_out).clamp(0.0, 1.0);
+                }
+                if w <= 1e-5 {
+                    continue;
+                }
+                let local_t = ((t - st.start) * st.speed).rem_euclid(dur);
+                let additive = st.blend == "add";
+                for c in &an.chans {
+                    if c.path == Path::W {
+                        let sw = sample_w(c, local_t);
+                        let cur = wts[c.node].get_or_insert_with(|| vec![0.0; sw.len()]);
+                        if cur.len() < sw.len() { cur.resize(sw.len(), 0.0); }
+                        for (k, &v) in sw.iter().enumerate() {
+                            cur[k] = if additive { cur[k] + v * w } else { cur[k] + (v - cur[k]) * w };
+                        }
+                        continue;
+                    }
+                    let v = sample(c, local_t);
+                    let e = &mut trs[c.node];
+                    let r0 = rest[c.node];
+                    match c.path {
+                        Path::T => {
+                            let tv = v.truncate();
+                            e.0 = if additive { e.0 + (tv - r0.0) * w } else { e.0.lerp(tv, w) };
+                        }
+                        Path::R => {
+                            let q = Quat::from_vec4(v).normalize();
+                            if additive {
+                                let dq = (r0.1.conjugate() * q).normalize();
+                                e.1 = (e.1 * Quat::IDENTITY.slerp(dq, w)).normalize();
+                            } else {
+                                e.1 = e.1.slerp(q, w).normalize();
+                            }
+                        }
+                        Path::S => {
+                            let sv = v.truncate();
+                            e.2 = if additive { e.2 * Vec3::ONE.lerp(sv / r0.2.max(Vec3::splat(1e-5)), w) } else { e.2.lerp(sv, w) };
+                        }
+                        Path::W => {}
+                    }
+                }
+            }
+        } else if let Some(an) = a.and_then(|i| self.anims.get(i)).or_else(|| extra_anims.first()) {
             let tt = if an.dur > 0.0 { if looped { t.rem_euclid(an.dur) } else { t.clamp(0.0, an.dur) } } else { 0.0 };
             for c in &an.chans {
                 if c.path == Path::W {
@@ -148,7 +300,6 @@ impl Rig {
             }
         }
         // pose manual (como o Pose Mode do Blender: relativa ao repouso/animação, no espaço do próprio osso)
-        // ponte Blender→glTF: o eixo do osso vira Y no glTF (mesma convenção), então rot/loc valem direto
         if !ov.bones.is_empty() {
             for (i, nd) in self.nodes.iter().enumerate() {
                 if let Some((r, l, sc)) = ov.bones.get(&nd.name) {
@@ -162,13 +313,146 @@ impl Rig {
                 }
             }
         }
+        let mut g = self.compute_globals(&trs);
+        for ik in iks {
+            self.solve_ik(&mut trs, &mut g, ik);
+        }
+        (g, wts)
+    }
+
+    fn compute_globals(&self, trs: &[(Vec3, Quat, Vec3)]) -> Vec<Mat4> {
         let mut g = vec![Mat4::IDENTITY; self.nodes.len()];
         for &i in &self.order {
             let (t, r, s) = trs[i];
             let l = Mat4::from_scale_rotation_translation(s, r, t);
             g[i] = match self.nodes[i].parent { Some(p) => g[p] * l, None => self.root * l };
         }
-        (g, wts)
+        g
+    }
+
+    fn solve_ik(&self, trs: &mut [(Vec3, Quat, Vec3)], g: &mut Vec<Mat4>, ik: &IkSolved) {
+        let inf = ik.influence.clamp(0.0, 1.0);
+        if inf <= 1e-5 || ik.chain_len < 2 {
+            return;
+        }
+        let Some(eff) = self.nodes.iter().position(|n| n.name == ik.bone) else { return };
+        // coleta a cadeia do efetor até a raiz (chain_len + 1 juntas: root .. mid .. eff)
+        let mut chain = vec![eff];
+        let mut cur = eff;
+        for _ in 0..ik.chain_len {
+            let Some(p) = self.nodes[cur].parent else { break };
+            chain.push(p);
+            cur = p;
+        }
+        if chain.len() < 3 {
+            return;
+        }
+        chain.reverse(); // [root, ..., eff]
+        let m = chain.len();
+        let fk_pos: Vec<Vec3> = chain.iter().map(|&i| g[i].w_axis.truncate()).collect();
+        let lens: Vec<f32> = (0..m - 1).map(|k| (fk_pos[k + 1] - fk_pos[k]).length().max(1e-5)).collect();
+        let total_len: f32 = lens.iter().sum();
+
+        let mut solved_pos = fk_pos.clone();
+        if m == 3 {
+            // 2-bone analítico (lei dos cossenos + pole target)
+            let a = fk_pos[0];
+            let b = fk_pos[1];
+            let c = fk_pos[2];
+            let (l1, l2) = (lens[0], lens[1]);
+            let to_t = ik.target - a;
+            let dist = to_t.length();
+            let dir = if dist > 1e-6 { to_t / dist } else { (c - a).normalize_or_zero() };
+            let clamped = if ik.stretch { dist.max((l1 - l2).abs() + 1e-4) } else { dist.clamp((l1 - l2).abs() + 1e-4, l1 + l2 - 1e-4) };
+            let (el1, el2) = if ik.stretch && dist > l1 + l2 {
+                let s = dist / (l1 + l2);
+                (l1 * s, l2 * s)
+            } else {
+                (l1, l2)
+            };
+            let cos_a = ((el1 * el1 + clamped * clamped - el2 * el2) / (2.0 * el1 * clamped)).clamp(-1.0, 1.0);
+            let sin_a = (1.0 - cos_a * cos_a).max(0.0).sqrt();
+            // plano de flexão definido pelo pole target ou pela dobra atual do cotovelo/joelho
+            let bend_ref = ik.pole.map(|p| p - a).unwrap_or_else(|| b - a);
+            let mut bend = bend_ref - dir * bend_ref.dot(dir);
+            if bend.length_squared() < 1e-8 {
+                let aux = if dir.z.abs() < 0.9 { Vec3::Z } else { Vec3::Y };
+                bend = dir.cross(aux);
+            }
+            bend = bend.normalize_or_zero();
+            solved_pos[0] = a;
+            solved_pos[1] = a + dir * (el1 * cos_a) + bend * (el1 * sin_a);
+            solved_pos[2] = a + dir * clamped;
+        } else {
+            // FABRIK (cadeias de 3+ ossos)
+            let root_p = fk_pos[0];
+            let to_t = ik.target - root_p;
+            let dist = to_t.length();
+            if dist >= total_len && !ik.stretch {
+                let dir = to_t.normalize_or_zero();
+                let mut acc = 0.0;
+                solved_pos[0] = root_p;
+                for k in 0..m - 1 {
+                    acc += lens[k];
+                    solved_pos[k + 1] = root_p + dir * acc;
+                }
+            } else {
+                // leve viés inicial na direção do pole target
+                if let Some(pole) = ik.pole {
+                    for k in 1..m - 1 {
+                        let d = (pole - solved_pos[k]).normalize_or_zero();
+                        solved_pos[k] += d * (lens[k - 1] * 0.15);
+                    }
+                }
+                for _ in 0..16 {
+                    // passo backward (da ponta para a raiz)
+                    solved_pos[m - 1] = ik.target;
+                    for k in (0..m - 1).rev() {
+                        let d = (solved_pos[k] - solved_pos[k + 1]).normalize_or_zero();
+                        solved_pos[k] = solved_pos[k + 1] + d * lens[k];
+                    }
+                    // passo forward (da raiz para a ponta)
+                    solved_pos[0] = root_p;
+                    for k in 0..m - 1 {
+                        let d = (solved_pos[k + 1] - solved_pos[k]).normalize_or_zero();
+                        solved_pos[k + 1] = solved_pos[k] + d * lens[k];
+                    }
+                    if (solved_pos[m - 1] - ik.target).length() < 1e-4 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        // converte as posições resolvidas em rotações locais (com blend FK/IK via `inf`)
+        let orig_trs = trs.to_vec();
+        for k in 0..m - 1 {
+            let idx = chain[k];
+            let next_idx = chain[k + 1];
+            let cur_g = self.compute_globals(trs);
+            let p_cur = cur_g[idx].w_axis.truncate();
+            let c_cur = cur_g[next_idx].w_axis.truncate();
+            let v_cur = (c_cur - p_cur).normalize_or_zero();
+            let v_tgt = (solved_pos[k + 1] - p_cur).normalize_or_zero();
+            if v_cur.length_squared() < 1e-8 || v_tgt.length_squared() < 1e-8 {
+                continue;
+            }
+            let dq_world = Quat::from_rotation_arc(v_cur, v_tgt);
+            let parent_rot = match self.nodes[idx].parent {
+                Some(p) => cur_g[p].to_scale_rotation_translation().1,
+                None => self.root.to_scale_rotation_translation().1,
+            };
+            let cur_world_rot = (parent_rot * trs[idx].1).normalize();
+            let target_world_rot = (dq_world * cur_world_rot).normalize();
+            let ik_local = (parent_rot.conjugate() * target_world_rot).normalize();
+            trs[idx].1 = orig_trs[idx].1.slerp(ik_local, inf).normalize();
+            if ik.stretch {
+                let desired_len = (solved_pos[k + 1] - solved_pos[k]).length();
+                let ratio = (desired_len / lens[k]).max(0.1);
+                trs[next_idx].0 = orig_trs[next_idx].0 * (1.0 + (ratio - 1.0) * inf);
+            }
+        }
+        *g = self.compute_globals(trs);
     }
 
     /// Pesos de morph efetivos da primitiva: padrão da malha ← animação ← pose manual.
@@ -353,4 +637,219 @@ pub fn load(doc: &gltf::Document, bufs: &[gltf::buffer::Data], root: Mat4) -> Op
         })
         .collect();
     Some(Rig { nodes, order, skins, anims, prims: Vec::new(), root })
+}
+
+/// Normaliza um nome de osso humanoide (Mixamo, VRM, Rigify/Blender) para uma chave canônica.
+fn canonical_bone(name: &str) -> String {
+    let mut s = name.to_ascii_lowercase();
+    for p in ["mixamorig:", "mixamorig_", "def-", "org-", "mch-", "j_bip_c_", "j_bip_l_", "j_bip_r_"] {
+        if let Some(rest) = s.strip_prefix(p) {
+            let side = if p.ends_with("_l_") { "left" } else if p.ends_with("_r_") { "right" } else { "" };
+            s = format!("{side}{rest}");
+            break;
+        }
+    }
+    // padroniza sufixos .l / .r / _l / _r para prefixo left / right
+    let (side, body) = if let Some(b) = s.strip_suffix(".l").or_else(|| s.strip_suffix("_l")) {
+        ("l_", b)
+    } else if let Some(b) = s.strip_suffix(".r").or_else(|| s.strip_suffix("_r")) {
+        ("r_", b)
+    } else if let Some(b) = s.strip_prefix("left") {
+        ("l_", b.trim_start_matches(['_', '.', ' ']))
+    } else if let Some(b) = s.strip_prefix("right") {
+        ("r_", b.trim_start_matches(['_', '.', ' ']))
+    } else {
+        ("", s.as_str())
+    };
+    let clean: String = body.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let canon = match clean.as_str() {
+        "hips" | "pelvis" | "root" => "hips",
+        "spine" => "spine",
+        "spine1" | "chest" => "chest",
+        "spine2" | "upperchest" => "upperchest",
+        "neck" => "neck",
+        "head" => "head",
+        "shoulder" | "clavicle" => "shoulder",
+        "arm" | "upperarm" => "upperarm",
+        "forearm" | "lowerarm" => "lowerarm",
+        "hand" | "wrist" => "hand",
+        "upleg" | "upperleg" | "thigh" => "upperleg",
+        "leg" | "lowerleg" | "shin" | "calf" => "lowerleg",
+        "foot" | "ankle" => "foot",
+        "toebase" | "toes" | "toe" => "toe",
+        other => other,
+    };
+    format!("{side}{canon}")
+}
+
+/// Retarget (item 2.7): transfere a animação `src_anim` do esqueleto `src` para `dst`,
+/// mapeando ossos (mapa explícito + preset canônico Mixamo/VRM/Rigify) e compensando a diferença
+/// de orientação de repouso (`R_dst = R_src * R_src_rest^-1 * R_dst_rest`).
+pub fn retarget_anim(
+    src: &Rig,
+    src_anim: usize,
+    dst: &Rig,
+    _preset: Option<&str>,
+    explicit_map: &HashMap<String, String>,
+) -> Option<Anim> {
+    let an = src.anims.get(src_anim)?;
+    // mapa nome_origem -> índice_origem (exato + canônico)
+    let mut src_by_name: HashMap<String, usize> = HashMap::new();
+    let mut src_by_canon: HashMap<String, usize> = HashMap::new();
+    for (i, n) in src.nodes.iter().enumerate() {
+        src_by_name.insert(n.name.clone(), i);
+        src_by_canon.entry(canonical_bone(&n.name)).or_insert(i);
+    }
+    // mapeamento dst_node -> src_node
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for (di, dn) in dst.nodes.iter().enumerate() {
+        let si = explicit_map
+            .get(&dn.name)
+            .and_then(|sn| src_by_name.get(sn).copied())
+            .or_else(|| src_by_name.get(&dn.name).copied())
+            .or_else(|| src_by_canon.get(&canonical_bone(&dn.name)).copied());
+        if let Some(si) = si {
+            pairs.push((di, si));
+        }
+    }
+    if pairs.is_empty() {
+        return None;
+    }
+    // coleta todos os tempos únicos da animação fonte
+    let mut times: Vec<f32> = an.chans.iter().flat_map(|c| c.times.iter().copied()).collect();
+    times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    times.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+    if times.is_empty() {
+        times.push(0.0);
+    }
+    let src_rest_g = src.compute_globals(&src.nodes.iter().map(|n| (n.t, n.r, n.s)).collect::<Vec<_>>());
+    let dst_rest_g = dst.compute_globals(&dst.nodes.iter().map(|n| (n.t, n.r, n.s)).collect::<Vec<_>>());
+    let src_rest_r: Vec<Quat> = src_rest_g.iter().map(|m| m.to_scale_rotation_translation().1).collect();
+    let dst_rest_r: Vec<Quat> = dst_rest_g.iter().map(|m| m.to_scale_rotation_translation().1).collect();
+
+    // razão de escala de translação do quadril (primeiro par raiz encontrado)
+    let hip_scale = pairs
+        .first()
+        .map(|&(di, si)| {
+            let sl = src_rest_g[si].w_axis.truncate().length();
+            let dl = dst_rest_g[di].w_axis.truncate().length();
+            if sl > 1e-3 && dl > 1e-3 { dl / sl } else { 1.0 }
+        })
+        .unwrap_or(1.0);
+
+    let mut rot_vals: HashMap<usize, Vec<Vec4>> = pairs.iter().map(|&(di, _)| (di, Vec::with_capacity(times.len()))).collect();
+    let root_pair = pairs.iter().find(|&&(di, _)| dst.nodes[di].parent.is_none() || canonical_bone(&dst.nodes[di].name) == "hips").copied();
+    let mut root_trans: Vec<Vec4> = Vec::with_capacity(times.len());
+
+    let empty_ov = Over::default();
+    for &t in &times {
+        let (sg, _) = src.pose(Some(src_anim), t, false, &empty_ov);
+        let src_r: Vec<Quat> = sg.iter().map(|m| m.to_scale_rotation_translation().1).collect();
+        // calcula rotações globais destino compensadas
+        let mut dst_g_r = dst_rest_r.clone();
+        for &(di, si) in &pairs {
+            let delta = (src_r[si] * src_rest_r[si].conjugate()).normalize();
+            dst_g_r[di] = (delta * dst_rest_r[di]).normalize();
+        }
+        // converte para rotações locais no esqueleto destino
+        for &(di, _) in &pairs {
+            let pr = match dst.nodes[di].parent {
+                Some(p) => dst_g_r[p],
+                None => dst.root.to_scale_rotation_translation().1,
+            };
+            let local_r = (pr.conjugate() * dst_g_r[di]).normalize();
+            rot_vals.get_mut(&di).unwrap().push(Vec4::from(local_r));
+        }
+        if let Some((di, si)) = root_pair {
+            let dt = (sg[si].w_axis.truncate() - src_rest_g[si].w_axis.truncate()) * hip_scale;
+            let p = dst.nodes[di].t + dst.root.inverse().transform_vector3(dt);
+            root_trans.push(p.extend(0.0));
+        }
+    }
+
+    let mut chans = Vec::new();
+    for (di, vals) in rot_vals {
+        chans.push(Chan { node: di, path: Path::R, times: times.clone(), vals, wvals: Vec::new(), step: false });
+    }
+    if let Some((di, _)) = root_pair {
+        if !root_trans.is_empty() {
+            chans.push(Chan { node: di, path: Path::T, times, vals: root_trans, wvals: Vec::new(), step: false });
+        }
+    }
+    Some(Anim { name: an.name.clone(), chans, dur: an.dur })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chain_rig(names: &[&str], lens: &[f32]) -> Rig {
+        let mut nodes = Vec::new();
+        for (i, &name) in names.iter().enumerate() {
+            let t = if i == 0 { Vec3::ZERO } else { Vec3::new(0.0, lens[i - 1], 0.0) };
+            nodes.push(NodeRest { name: name.into(), t, r: Quat::IDENTITY, s: Vec3::ONE, parent: if i == 0 { None } else { Some(i - 1) } });
+        }
+        let order = (0..nodes.len()).collect();
+        Rig { nodes, order, skins: Vec::new(), anims: Vec::new(), prims: Vec::new(), root: Mat4::IDENTITY }
+    }
+
+    #[test]
+    fn ik_two_bone_e_fabrik_alcancam_alvo() {
+        // 2-bone analítico: root(0) -> mid(1) -> eff(2)
+        let rig2 = chain_rig(&["Upper", "Lower", "Foot"], &[1.0, 1.0]);
+        let tgt = Vec3::new(1.0, 1.0, 0.0);
+        let ik = IkSolved { bone: "Foot".into(), target: tgt, pole: Some(Vec3::new(0.0, 0.5, 1.0)), chain_len: 2, influence: 1.0, stretch: false };
+        let (g, _) = rig2.pose_full(None, 0.0, false, &Over::default(), &[], &[], &[ik]);
+        let eff = g[2].w_axis.truncate();
+        assert!((eff - tgt).length() < 1e-3, "2-bone eff={eff:?}, tgt={tgt:?}");
+        assert!(g[1].w_axis.z > 0.1, "joelho deveria dobrar na direção do pole (+Z): {:?}", g[1].w_axis);
+
+        // FABRIK com 3 ossos (4 juntas)
+        let rig3 = chain_rig(&["B0", "B1", "B2", "Tip"], &[1.0, 1.0, 1.0]);
+        let tgt3 = Vec3::new(1.5, 1.2, 0.4);
+        let ik3 = IkSolved { bone: "Tip".into(), target: tgt3, pole: None, chain_len: 3, influence: 1.0, stretch: false };
+        let (g3, _) = rig3.pose_full(None, 0.0, false, &Over::default(), &[], &[], &[ik3]);
+        let eff3 = g3[3].w_axis.truncate();
+        assert!((eff3 - tgt3).length() < 1e-2, "FABRIK eff={eff3:?}, tgt={tgt3:?}");
+    }
+
+    #[test]
+    fn nla_mistura_strips_com_blend_e_aditivo() {
+        let mut rig = chain_rig(&["Root", "Tip"], &[1.0]);
+        rig.anims.push(Anim {
+            name: "move_x".into(),
+            dur: 1.0,
+            chans: vec![Chan { node: 0, path: Path::T, times: vec![0.0, 1.0], vals: vec![Vec4::new(0.0, 0.0, 0.0, 0.0), Vec4::new(2.0, 0.0, 0.0, 0.0)], wvals: Vec::new(), step: false }],
+        });
+        rig.anims.push(Anim {
+            name: "lift_z".into(),
+            dur: 1.0,
+            chans: vec![Chan { node: 0, path: Path::T, times: vec![0.0, 1.0], vals: vec![Vec4::new(0.0, 0.0, 1.0, 0.0), Vec4::new(0.0, 0.0, 1.0, 0.0)], wvals: Vec::new(), step: false }],
+        });
+        let strips = vec![
+            NlaStrip { action: "move_x".into(), start: 0.0, end: Some(2.0), speed: 1.0, repeat: 2.0, blend_in: 0.0, blend_out: 0.0, influence: 1.0, blend: "replace".into() },
+            NlaStrip { action: "lift_z".into(), start: 0.0, end: Some(1.0), speed: 1.0, repeat: 1.0, blend_in: 0.5, blend_out: 0.0, influence: 1.0, blend: "add".into() },
+        ];
+        let (g, _) = rig.pose_full(None, 0.25, false, &Over::default(), &strips, &[], &[]);
+        let p = g[0].w_axis.truncate();
+        assert!((p.x - 0.5).abs() < 1e-4 && (p.z - 0.5).abs() < 1e-4, "NLA pos={p:?}");
+    }
+
+    #[test]
+    fn retarget_transfere_animacao_entre_esqueletos_com_repouso_diferente() {
+        let mut src = chain_rig(&["mixamorig:Hips", "mixamorig:LeftArm"], &[1.0]);
+        let q90 = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        src.anims.push(Anim {
+            name: "wave".into(),
+            dur: 1.0,
+            chans: vec![Chan { node: 1, path: Path::R, times: vec![0.0, 1.0], vals: vec![Vec4::from(Quat::IDENTITY), Vec4::from(q90)], wvals: Vec::new(), step: false }],
+        });
+        let mut dst = chain_rig(&["hips", "leftUpperArm"], &[1.2]);
+        dst.nodes[1].r = Quat::from_rotation_x(0.4); // repouso diferente
+        let ret = retarget_anim(&src, 0, &dst, Some("auto"), &HashMap::new()).unwrap();
+        let (g, _) = dst.pose_full(None, 1.0, false, &Over::default(), &[], &[ret], &[]);
+        let got_r = g[1].to_scale_rotation_translation().1;
+        let expected = (q90 * Quat::from_rotation_x(0.4)).normalize();
+        assert!(got_r.dot(expected).abs() > 0.999, "got={got_r:?}, expected={expected:?}");
+    }
 }

@@ -13,7 +13,7 @@ checks), with its own deterministic format: the same file gives the same image.
 - **Input:** `scene.json` (full scene) + `frames.jsonl` (one line per frame, only what changes; changes persist).
   Full format in [`docs/FORMATO.md`](docs/FORMATO.md) or `lampiao spec` — meters, Z up, radians, lens in mm.
 - **Meshes:** GLB/glTF (texture, normal map, metal/roughness, skeleton, shape keys), primitives (box, plane,
-  cone/cylinder, sphere), raw mesh (`prim: "raw"`), TTF text, grass, rain and instances (`kind: "instance"`).
+  cone/cylinder, sphere), OBJ+MTL, PLY and STL files, raw mesh (`prim: "raw"`), TTF text, grass, rain and instances (`kind: "instance"`).
 - **Output:** `<folder>/fNNNN.jpg` (JPEG), `.png` (8 or 16-bit with alpha) or `.exr` (scene-linear float, passes as
   layers), set by `"format"`, plus JSON events on stderr.
 - **Snapshot:** `lampiao snapshot snapshot.json --out frame.png` renders a `RemoteSceneSnapshot` from DuMalEngine
@@ -70,6 +70,7 @@ per frame) for the 0 alpha of the background to appear — `.jpg` has no alpha.
 |---|---|
 | GLB with texture, normal map and metal/roughness | `gltf`, Y-up → Z-up |
 | primitives | box, plane, cone/cylinder, sphere, raw mesh (`prim: "raw"`) |
+| OBJ+MTL, PLY, STL | `prim: "obj"/"ply"/"stl"`, own parsers, quads and n-gons kept for modifiers, materials and axes as Blender's importers |
 | modifiers | `mirror`, `array`, `solidify`, `weld`, `triangulate`, `smooth_by_angle`, `subdivision` (Catmull-Clark with creases and limit surface, matches Blender), `displace` (by a material's node-graph height, evaluated on the GPU), `crease` (stack per mesh, Blender defaults) |
 | materials | PBR (GGX), texture + relief (UV or triplanar), procedural plaster, wet ground, glass/blurry, emission, painted flame,
   subsurface (`sss`, `sss_radius`) |
@@ -160,8 +161,8 @@ changes per frame is not tracked.
 
 ## Tests
 
-`cargo test --release` — 78 tests (+1 GPU test with `-- --ignored`): WGSL validation of all shaders, material struct size in every shader, material node
-compiler, keyframe curves, polygon mesh core (round trip, topology, normals), modifiers and subdivision (against Blender numbers), EXR and PNG16 writers, engine parity table, MCP protocol, frame uniform field order, instances, ray visibility, PNG with
+`cargo test --release` — 90 tests (+1 GPU test with `-- --ignored`): WGSL validation of all shaders, material struct size in every shader, material node
+compiler, keyframe curves, polygon mesh core (round trip, topology, normals), modifiers and subdivision (against Blender numbers), OBJ/MTL/PLY/STL import (against Blender), EXR and PNG16 writers, engine parity table, MCP protocol, frame uniform field order, instances, ray visibility, PNG with
 alpha, BVH, path tracer shader, pass encoding and screen-space derivatives before any output in fragment shaders.
 
 Golden images (needs a GPU): `cargo test --release --test golden -- --ignored` renders every scene in `tests/golden/`

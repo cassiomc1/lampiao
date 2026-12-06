@@ -210,6 +210,7 @@ pub struct GlbImage {
     pub h: u32,
     pub rgba: Vec<u8>,
 }
+#[derive(Clone)]
 pub struct GlbMat {
     pub base: [f32; 4],
     pub rough: f32,

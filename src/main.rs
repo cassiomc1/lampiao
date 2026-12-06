@@ -11,6 +11,7 @@ mod mesh;
 mod modifiers;
 mod subdiv;
 mod heighteval;
+mod import;
 mod mcp;
 mod gpu;
 mod scene;

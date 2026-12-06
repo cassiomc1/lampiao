@@ -315,6 +315,8 @@ impl World {
             gmats.push(GpuMat { u, bind: gpu.mat_bind(&a.view, &b.view, &c.view), blend });
             mats.len() - 1
         };
+        // texturas de cada material (albedo, emissão, relevo: a ordem dos slots do nó `image`), para o `displace`
+        let mut mat_tex: HashMap<String, [Rc<tex::Tex>; 3]> = HashMap::new();
         let mut names: Vec<&String> = sc.materials.keys().collect();
         names.sort();
         for name in names {
@@ -328,6 +330,7 @@ impl World {
             let u = mat_u(m, fixed && m.albedo_tex.is_some(), fixed && m.bump_tex.is_some(), fixed && m.emit_tex.is_some(), g);
             let g_blend = g.is_some_and(|g| g.sets & (crate::nodes::F_ALPHA | crate::nodes::F_TRANSM) != 0);
             let blend = m.transm > 0.0 || (m.alpha < 1.0 && !m.alpha_test) || (g_blend && !m.alpha_test);
+            mat_tex.insert(name.clone(), [a.clone(), c.clone(), b.clone()]);
             let id = add_mat(u, &a, &b, &c, blend, &mut mats, &mut gmats);
             pt_imgs.push([
                 match &m.albedo_tex { Some(p) => file_img(&resolve(p), true)?, None => None },
@@ -366,6 +369,8 @@ impl World {
         let mut skinned_parts: Vec<Src> = Vec::new();
         // malha local (na posição de repouso) dos objetos usados por `kind: "instance"`
         let mut proto: Vec<Option<Vec<(Rc<MeshData>, usize)>>> = vec![None; n];
+        // avaliador da altura dos grafos na GPU: montado no primeiro `displace`
+        let height_eval: std::cell::RefCell<Option<crate::heighteval::HeightEval>> = Default::default();
         for i in 0..n {
             let o = &sc.objects[i];
             let rigged = matches!(&o.kind, Kind::Glb { anim: Some(_), .. }) || posed[i];
@@ -378,7 +383,16 @@ impl World {
                     if !modifiers.is_empty() && !prim_cache.contains_key(&key) {
                         let base = prim_mesh(mesh, &resolve);
                         let mut pm = crate::mesh::Mesh::from_meshdata(&base);
-                        crate::modifiers::apply(&mut pm, modifiers).map_err(|e| anyhow::anyhow!("objeto \"{}\": {e}", o.name))?;
+                        let height = |mat: &str, inp: &[crate::heighteval::HIn]| -> anyhow::Result<Vec<f32>> {
+                            let g = graphs.graphs.get(mat).filter(|g| g.sets & crate::nodes::F_HEIGHT != 0).ok_or_else(|| {
+                                anyhow::anyhow!("displace: material \"{mat}\" não existe ou não liga \"height\" no grafo (nodes + out.height)")
+                            })?;
+                            let mut he = height_eval.borrow_mut();
+                            let he = he.get_or_insert_with(|| crate::heighteval::HeightEval::new(&gpu, &graphs.wgsl));
+                            let t = &mat_tex[mat];
+                            Ok(he.eval(&gpu, g.id, [&t[0].view, &t[1].view, &t[2].view], inp))
+                        };
+                        crate::modifiers::apply_with(&mut pm, modifiers, Some(&height)).map_err(|e| anyhow::anyhow!("objeto \"{}\": {e}", o.name))?;
                         prim_cache.insert(key.clone(), Rc::new(pm.to_meshdata()));
                     }
                     let md = prim_cache

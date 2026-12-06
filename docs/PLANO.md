@@ -11,6 +11,36 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 2.1 F-Curves** (branch `fcurves`):
+  - ✅ 2.1 `"anim"` curves now evaluate like Blender 5.3. Each component is its own channel of bezier keys with
+    handles; segments are cubic beziers solved for x (each handle first shortened to the segment, as Blender 5 does).
+    Automatic handles: `cont_accel` (default) puts handles at ⅓ of the intervals and solves the slopes for equal
+    curvature on both sides of each free automatic key (free curve end = zero curvature) as a tridiagonal system
+    (cyclic one with Sherman-Morrison); keys with a non-automatic side, peaks and flat ends bound the runs with
+    their fixed handle (clamped to the segment when the key has an auto_clamped side). `auto_clamped` limits each
+    slope to the segment heights; violators are pinned in batches (non-zero limits first) and can be released
+    twice, like Blender's limited solve. Vector handles next to automatic ones point at the neighbour's handle;
+    `none` is the classic per-key handle (2.5614 length factor, one side at most 5× the other). A cyclic curve
+    whose first key is a clamped peak gets flat ends instead of a cyclic solve. The equations were derived from the
+    fixtures; the clamping loop, the clamped fixed boundary and the cyclic flattening were then checked against
+    a reading of Blender's `curve.cc`/`fcurve.cc` and written here in our own words (no code copied).
+    Explicit handle types per key and side (auto, auto_clamped, vector, aligned, free with `left`/`right`), the
+    object key form, Blender's easings with `back`/`amplitude`/`period` (expo normalized, elastic's amplitude
+    blending, automatic easing = in, out for back/bounce/elastic), linear extrapolation from the end handle,
+    `cycles` modifier (repeat, repeat_offset, mirror, counts; cyclic handles) and a `noise` modifier with our own
+    noise (Blender's parameters, not its values — its tables are GPL).
+    The Blender behaviour is the default (decided with the user); `smoothing: "legacy"` keeps the previous Hermite
+    curves and easing defaults: the `curvas` golden now sets it on every curve and still renders byte-identical,
+    and the new `curvas_blender` golden covers the default (bezier, free/vector handles, elastic, mirror cycles,
+    noise, sine/back easings, `none` with linear extrapolation). Other goldens unchanged (also with
+    `LAMPIAO_MESH_ROUNDTRIP=1`).
+    Checks: `tools/gerar_curvas_blender.py` samples 210 F-Curves in Blender 5.3 (handle types × smoothing ×
+    extrapolation, uneven/steep/peak keys, vector/free/aligned/overlapping and mixed-side handles, 43 easing
+    cases, linear extrapolation from non-bezier ends, cyclic handles, cycles modes and counts, 40 seeded random
+    curves) into `tests/curves/blender.json`; every handle and sample matches to 1e-4 (worst 1.1e-5).
+    5000 keys load in ~30 ms (open or cyclic).
+    Not yet: animating node-graph inputs (0.3), other Blender modifiers (generator, envelope, stepped, limits).
+
 - **2026-12-06 — 1.11 export** (branch `exportar`):
   - 🟡 1.11 `lampiao export scene.json [frames.jsonl] --out x.glb|x.obj|x.ply|x.stl [--frame N]` (also an MCP tool).
     `World::load_opts(.., keep)` keeps each object's local evaluated parts (modifiers, imports), text meshes per body,
@@ -159,8 +189,8 @@ Newest first. Each entry names the plan items it moves; tables below carry a ✅
     camera and world, with bezier (auto-clamped), linear, constant, 10 easings × in/out/in-out and constant/linear/cycle
     extrapolation; evaluated into each frame before render. Not done: animating material node graph inputs (needs a
     per-material parameter buffer).
-  - 🟡 2.1 F-Curves (moved ahead because 0.3 is the same evaluator): automatic handles and easings done; explicit
-    handle types, cycles/noise modifiers and checking against Blender-sampled fixtures still to do.
+  - 🟡 2.1 F-Curves (moved ahead because 0.3 is the same evaluator): automatic handles and easings done (finished
+    in the 2.1 entry above).
 
 ## Rules that apply to every item
 
@@ -230,7 +260,7 @@ stack.
 
 | # | item | approach | size |
 |---|---|---|---|
-| 2.1 🟡 | **F-Curves** on any animatable value: bezier with handles (auto/auto-clamped/vector/aligned/free), easing presets (sine…bounce, back, elastic), extrapolation, cycles modifier, noise modifier | Built on 0.3. Evaluator matches Blender curves by reference tests (sampled values exported from Blender once, stored as fixtures). | M |
+| 2.1 ✅ | **F-Curves** on any animatable value: bezier with handles (auto/auto-clamped/vector/aligned/free), easing presets (sine…bounce, back, elastic), extrapolation, cycles modifier, noise modifier | Built on 0.3. Evaluator matches Blender curves by reference tests (sampled values exported from Blender once, stored as fixtures). | M |
 | 2.2 | **Constraints**: copy loc/rot/scale/transforms, limit loc/rot/scale/distance, track-to, damped track, locked track, look-at camera, follow path (with curve objects), child-of (with influence, set inverse), floor, clamp-to, stretch-to | Evaluated in a dependency graph per frame after parenting; topological order with cycle errors. | L |
 | 2.3 | **Drivers** | `{"driver": "expr", "vars": {"a": "obj.loc.z", …}}` with a small safe expression evaluator (arith, min/max/clamp/sin/…, no I/O) compiled at load. | M |
 | 2.4 | **Curve objects** (bezier/NURBS paths) | Needed by follow path and phase 5 curves; evaluation, length parametrisation, tilt. | M |

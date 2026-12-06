@@ -735,8 +735,8 @@ impl Pt {
                 })
             };
             let (ab, ba) = (g(&pa, &pb), g(&pb, &pa));
-            let aovb = mkb("pt_aov", npx * 48, wgpu::BufferUsages::COPY_SRC);
-            let rb = dev.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_aov_rb"), size: npx * 48, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+            let aovb = mkb("pt_aov", npx * 96, wgpu::BufferUsages::COPY_SRC);
+            let rb = dev.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_aov_rb"), size: npx * 96, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
             self.bufs = Some(Bufs { aux: mkb("pt_aux", npx * 48, none), ab, ba, aovb, rb });
         }
         let mb = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("pt_mats"), contents: bytemuck::cast_slice(f.mats), usage: wgpu::BufferUsages::STORAGE });
@@ -918,7 +918,7 @@ impl Pt {
             cp.set_bind_group(2, &b.ab, &[]);
             cp.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
         }
-        let size = (w * h) as u64 * 48;
+        let size = (w * h) as u64 * 96;
         enc.copy_buffer_to_buffer(&b.aovb, 0, &b.rb, 0, size);
         q.submit(Some(enc.finish()));
         let slice = b.rb.slice(..size);
@@ -945,18 +945,58 @@ pub struct AovImg {
     pub ch: &'static [&'static str],
 }
 
-pub const AOV_NAMES: [&str; 5] = ["depth", "normal", "albedo", "object", "material"];
+pub const AOV_NAMES: [&str; 13] = [
+    "depth", "normal", "albedo", "object", "material",
+    "emission", "environment", "ao", "shadow", "mist", "vector",
+    "cryptomatte_object", "cryptomatte_material",
+];
 
-/// Converte o buffer do passe nas imagens pedidas. Profundidade: distância ao plano da câmera em cm (65535 = céu);
-/// normal: mundo, (n + 1) / 2; albedo: sRGB; objeto/material: índice + 1 (0 = fundo).
-pub fn aov_images(raw: &[[f32; 4]], w: u32, h: u32, want: &[String]) -> Vec<AovImg> {
+/// Hash Murmur3-32 → float32 (especificação Cryptomatte: ajusta expoente 0/255 para evitar denormal/NaN).
+pub fn crypto_hash(name: &str) -> f32 {
+    let data = name.as_bytes();
+    let mut h: u32 = 0;
+    let mut i = 0;
+    while i + 4 <= data.len() {
+        let mut k = u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
+        k = k.wrapping_mul(0xcc9e2d51).rotate_left(15).wrapping_mul(0x1b873593);
+        h ^= k;
+        h = h.rotate_left(13).wrapping_mul(5).wrapping_add(0xe6546b64);
+        i += 4;
+    }
+    let mut k1: u32 = 0;
+    let rem = data.len() & 3;
+    if rem >= 3 { k1 ^= (data[i + 2] as u32) << 16; }
+    if rem >= 2 { k1 ^= (data[i + 1] as u32) << 8; }
+    if rem >= 1 {
+        k1 ^= data[i] as u32;
+        k1 = k1.wrapping_mul(0xcc9e2d51).rotate_left(15).wrapping_mul(0x1b873593);
+        h ^= k1;
+    }
+    h ^= data.len() as u32;
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x85ebca6b);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0xc2b2ae35);
+    h ^= h >> 16;
+    let exp = (h >> 23) & 0xff;
+    if exp == 0 { h |= 1 << 23; } else if exp == 0xff { h &= !(1 << 23); }
+    f32::from_bits(h)
+}
+
+/// Converte o buffer do passe (6 vec4f por pixel) nas imagens pedidas.
+pub fn aov_images(raw: &[[f32; 4]], w: u32, h: u32, want: &[String], mist: [f32; 2], obj_names: &[&str], mat_names: &[&str]) -> Vec<AovImg> {
     let srgb = |x: f32| {
         let x = x.clamp(0.0, 1.0);
         let v = if x <= 0.0031308 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 };
         (v * 255.0 + 0.5) as u8
     };
-    let px = |k: usize| &raw[k * 3..k * 3 + 3];
+    let px = |k: usize| &raw[k * 6..k * 6 + 6];
     let n = (w * h) as usize;
+    let obj_hashes: Vec<f32> = obj_names.iter().map(|s| crypto_hash(s)).collect();
+    let mat_hashes: Vec<f32> = mat_names.iter().map(|s| crypto_hash(s)).collect();
+    let mist_val = |z: f32| -> f32 {
+        if z < 0.0 { 1.0 } else { ((z - mist[0]) / mist[1].max(1e-4)).clamp(0.0, 1.0) }
+    };
     let mut out = Vec::new();
     for name in AOV_NAMES {
         if !want.iter().any(|x| x == name) {
@@ -967,15 +1007,48 @@ pub fn aov_images(raw: &[[f32; 4]], w: u32, h: u32, want: &[String]) -> Vec<AovI
             "object" => (&["IndexOB.X"], (0..n).map(|k| px(k)[0][1]).collect()),
             "material" => (&["IndexMA.X"], (0..n).map(|k| px(k)[0][2]).collect()),
             "normal" => (&["Normal.X", "Normal.Y", "Normal.Z"], (0..n).flat_map(|k| { let v = px(k)[1]; [v[0], v[1], v[2]] }).collect()),
-            _ => (&["Albedo.R", "Albedo.G", "Albedo.B"], (0..n).flat_map(|k| { let v = px(k)[2]; [v[0], v[1], v[2]] }).collect()),
+            "albedo" => (&["Albedo.R", "Albedo.G", "Albedo.B"], (0..n).flat_map(|k| { let v = px(k)[2]; [v[0], v[1], v[2]] }).collect()),
+            "emission" => (&["Emit.R", "Emit.G", "Emit.B"], (0..n).flat_map(|k| { let v = px(k)[3]; [v[0], v[1], v[2]] }).collect()),
+            "environment" => (&["Env.R", "Env.G", "Env.B"], (0..n).flat_map(|k| { let v = px(k)[4]; [v[0], v[1], v[2]] }).collect()),
+            "ao" => (&["AO.X"], (0..n).map(|k| px(k)[1][3]).collect()),
+            "shadow" => (&["Shadow.X"], (0..n).map(|k| px(k)[2][3]).collect()),
+            "mist" => (&["Mist.X"], (0..n).map(|k| mist_val(px(k)[0][0])).collect()),
+            "vector" => (&["Vector.X", "Vector.Y"], (0..n).flat_map(|k| { let v = px(k)[5]; [v[0], v[1]] }).collect()),
+            "cryptomatte_object" => (
+                &["CryptoObject00.R", "CryptoObject00.G"],
+                (0..n).flat_map(|k| {
+                    let id = px(k)[0][1].round() as usize;
+                    if id == 0 { [0.0, 0.0] } else { [obj_hashes.get(id - 1).copied().unwrap_or(0.0), 1.0] }
+                }).collect(),
+            ),
+            _ => (
+                &["CryptoMaterial00.R", "CryptoMaterial00.G"],
+                (0..n).flat_map(|k| {
+                    let id = px(k)[0][2].round() as usize;
+                    if id == 0 { [0.0, 0.0] } else { [mat_hashes.get(id - 1).copied().unwrap_or(0.0), 1.0] }
+                }).collect(),
+            ),
         };
         let mut img = AovImg { name, w, h, l16: None, rgb8: None, f, ch };
         match name {
             "depth" => img.l16 = Some((0..n).map(|k| { let z = px(k)[0][0]; if z < 0.0 { 65535 } else { (z * 100.0).round().clamp(0.0, 65534.0) as u16 } }).collect()),
             "object" => img.l16 = Some((0..n).map(|k| px(k)[0][1].round().clamp(0.0, 65535.0) as u16).collect()),
             "material" => img.l16 = Some((0..n).map(|k| px(k)[0][2].round().clamp(0.0, 65535.0) as u16).collect()),
+            "ao" => img.l16 = Some((0..n).map(|k| (px(k)[1][3].clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).collect()),
+            "shadow" => img.l16 = Some((0..n).map(|k| (px(k)[2][3].clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).collect()),
+            "mist" => img.l16 = Some((0..n).map(|k| (mist_val(px(k)[0][0]) * 65535.0 + 0.5) as u16).collect()),
             "normal" => img.rgb8 = Some((0..n).flat_map(|k| { let v = px(k)[1]; [0, 1, 2].map(|c| ((v[c] * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u8) }).collect()),
-            _ => img.rgb8 = Some((0..n).flat_map(|k| { let v = px(k)[2]; [srgb(v[0]), srgb(v[1]), srgb(v[2])] }).collect()),
+            "albedo" => img.rgb8 = Some((0..n).flat_map(|k| { let v = px(k)[2]; [srgb(v[0]), srgb(v[1]), srgb(v[2])] }).collect()),
+            "emission" => img.rgb8 = Some((0..n).flat_map(|k| { let v = px(k)[3]; [srgb(v[0]), srgb(v[1]), srgb(v[2])] }).collect()),
+            "environment" => img.rgb8 = Some((0..n).flat_map(|k| { let v = px(k)[4]; [srgb(v[0]), srgb(v[1]), srgb(v[2])] }).collect()),
+            "vector" => img.rgb8 = Some((0..n).flat_map(|k| { let v = px(k)[5]; [((v[0] * 0.05 + 0.5).clamp(0.0, 1.0) * 255.0) as u8, ((v[1] * 0.05 + 0.5).clamp(0.0, 1.0) * 255.0) as u8, 128] }).collect()),
+            _ => img.rgb8 = Some((0..n).flat_map(|k| {
+                let id = if name == "cryptomatte_object" { px(k)[0][1] } else { px(k)[0][2] }.round() as u32;
+                if id == 0 { [0, 0, 0] } else {
+                    let h = id.wrapping_mul(2654435761);
+                    [((h >> 16) & 255) as u8, ((h >> 8) & 255) as u8, (h & 255) as u8]
+                }
+            }).collect()),
         }
         out.push(img);
     }
@@ -1056,21 +1129,31 @@ mod tests {
 
     #[test]
     fn passes_codificam_profundidade_em_cm_e_ids_com_fundo_zero() {
-        // pixel 0: céu; pixel 1: objeto 4, material 2, a 3,215 m, normal +Z, albedo branco
+        // pixel 0: céu; pixel 1: objeto 4, material 2, a 3,215 m, normal +Z, albedo branco, ao 0.5, shadow 0.8, emit [2,0,0]
         let raw = vec![
-            [-1.0, 0.0, 0.0, 0.0], [0.0; 4], [0.0; 4],
-            [3.215, 5.0, 3.0, 1.0], [0.0, 0.0, 1.0, 0.0], [1.0, 1.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0, 0.0], [0.0; 4], [0.0; 4], [0.0; 4], [0.2, 0.3, 0.4, 0.0], [0.0; 4],
+            [3.215, 5.0, 3.0, 1.0], [0.0, 0.0, 1.0, 0.5], [1.0, 1.0, 1.0, 0.8], [2.0, 0.0, 0.0, 0.0], [0.0; 4], [3.5, -1.25, 0.0, 0.0],
         ];
         let want: Vec<String> = AOV_NAMES.iter().map(|s| s.to_string()).collect();
-        let imgs = aov_images(&raw, 2, 1, &want);
+        let imgs = aov_images(&raw, 2, 1, &want, [1.0, 10.0], &["a", "b", "c", "d", "e"], &["m0", "m1", "m2"]);
         let get = |n: &str| imgs.iter().find(|i| i.name == n).unwrap();
         assert_eq!(get("depth").l16.as_ref().unwrap(), &vec![65535, 322]);
         assert_eq!(get("object").l16.as_ref().unwrap(), &vec![0, 5]);
         assert_eq!(get("material").l16.as_ref().unwrap(), &vec![0, 3]);
         assert_eq!(&get("normal").rgb8.as_ref().unwrap()[3..], &[128, 128, 255]);
         assert_eq!(&get("albedo").rgb8.as_ref().unwrap()[..], &[0, 0, 0, 255, 255, 255]);
+        assert_eq!(get("ao").f, vec![0.0, 0.5]);
+        assert_eq!(get("shadow").f, vec![0.0, 0.8]);
+        assert!((get("mist").f[0] - 1.0).abs() < 1e-5 && (get("mist").f[1] - 0.2215).abs() < 1e-4);
+        assert_eq!(get("emission").f, vec![0.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
+        assert_eq!(get("environment").f, vec![0.2, 0.3, 0.4, 0.0, 0.0, 0.0]);
+        assert_eq!(get("vector").f, vec![0.0, 0.0, 3.5, -1.25]);
+        assert_eq!(get("cryptomatte_object").f[0], 0.0);
+        assert_eq!(get("cryptomatte_object").f[2], crypto_hash("e"));
+        assert_eq!(get("cryptomatte_object").f[3], 1.0);
+        assert!(crypto_hash("e").is_finite() && crypto_hash("e") != 0.0);
         // só os pedidos
-        assert_eq!(aov_images(&raw, 2, 1, &["depth".to_string()]).len(), 1);
+        assert_eq!(aov_images(&raw, 2, 1, &["depth".to_string()], [5.0, 25.0], &[], &[]).len(), 1);
     }
 
     #[test]

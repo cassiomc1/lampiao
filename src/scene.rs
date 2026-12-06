@@ -161,9 +161,12 @@ pub struct Post {
     /// path: denoiser (à-trous guiado por normal/albedo/profundidade)
     #[serde(default = "d_true")]
     pub denoise: bool,
-    /// passes gravados ao lado de cada quadro (`<quadro>.<passe>.png`): depth, normal, albedo, object, material
+    /// passes gravados ao lado de cada quadro (`<quadro>.<passe>.png` ou canais EXR): depth, normal, albedo, object, material, emission, environment, ao, shadow, mist, vector, cryptomatte_object, cryptomatte_material
     #[serde(default)]
     pub aov: Vec<String>,
+    /// faixa do passe `mist`: [início, profundidade] em metros (padrão [5, 25])
+    #[serde(default = "d_mist")]
+    pub mist: [f32; 2],
 }
 fn d_engine() -> String { "raster".into() }
 fn d_samples() -> u32 { 64 }
@@ -179,9 +182,10 @@ fn d_look() -> String { "agx_punchy".into() }
 fn d_bounce() -> f32 { 0.02 }
 fn d_fog_steps() -> u32 { 48 }
 fn d_shadow_res() -> u32 { 1024 }
+fn d_mist() -> [f32; 2] { [5.0, 25.0] }
 impl Default for Post {
     fn default() -> Self {
-        Post { bloom: d_bloom(), bloom_threshold: d_bloom_th(), look: d_look(), bounce: d_bounce(), gi: 0.0, transparent: false, fog_steps: d_fog_steps(), shadow_res: d_shadow_res(), shadow_layers: d_shadow_layers(), fog_border_dark: false, sky_probes: d_sky_probes(), motion_blur: 0.0, mb_samples: d_mb_samples(), outline: 0.0, outline_px: d_outline_px(), gravity: 1.0, outline_color: [0.0; 3], engine: d_engine(), samples: d_samples(), max_bounces: d_max_bounces(), clamp: d_clamp(), denoise: true, aov: Vec::new() }
+        Post { bloom: d_bloom(), bloom_threshold: d_bloom_th(), look: d_look(), bounce: d_bounce(), gi: 0.0, transparent: false, fog_steps: d_fog_steps(), shadow_res: d_shadow_res(), shadow_layers: d_shadow_layers(), fog_border_dark: false, sky_probes: d_sky_probes(), motion_blur: 0.0, mb_samples: d_mb_samples(), outline: 0.0, outline_px: d_outline_px(), gravity: 1.0, outline_color: [0.0; 3], engine: d_engine(), samples: d_samples(), max_bounces: d_max_bounces(), clamp: d_clamp(), denoise: true, aov: Vec::new(), mist: d_mist() }
     }
 }
 

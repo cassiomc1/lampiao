@@ -40,6 +40,8 @@ fn d_sim_res() -> u32 { 16 }
 fn d_smoke_buoy() -> f32 { 2.5 }
 fn d_smoke_thr() -> f32 { 0.2 }
 fn d_liq_count() -> u32 { 80 }
+fn d_cloth_thick() -> f32 { 0.015 }
+fn d_stitch_stiff() -> f32 { 0.8 }
 
 /// Direção do `displace` (`direction` do Blender).
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Default)]
@@ -265,7 +267,7 @@ pub enum Modifier {
         nodes: std::collections::BTreeMap<String, serde_json::Value>,
         out: String,
     },
-    /// simulação XPBD de tecido (item 4.2)
+    /// simulação XPBD de tecido (item 4.2 + bending, self-collision spatial hash, atrito C¹ e stitches)
     Cloth {
         #[serde(default = "d_sim_steps")]
         steps: u32,
@@ -278,6 +280,18 @@ pub enum Modifier {
         #[serde(default = "d_sim_stiff")]
         stiffness: f32,
         #[serde(default)]
+        bending: f32,
+        #[serde(default)]
+        self_collision: bool,
+        #[serde(default = "d_cloth_thick")]
+        thickness: f32,
+        #[serde(default)]
+        friction: f32,
+        #[serde(default)]
+        stitches: Vec<[u32; 2]>,
+        #[serde(default = "d_stitch_stiff")]
+        stitch_stiffness: f32,
+        #[serde(default)]
         pin_y_above: Option<f32>,
         #[serde(default)]
         pin_z_above: Option<f32>,
@@ -286,7 +300,7 @@ pub enum Modifier {
         #[serde(default)]
         collider_sphere: Option<[f32; 4]>,
     },
-    /// simulação XPBD de corpo macio (item 4.3)
+    /// simulação XPBD de corpo macio (item 4.3 + shape matching rotacional polar, preservação de volume e atrito C¹)
     SoftBody {
         #[serde(default = "d_sim_steps")]
         steps: u32,
@@ -298,6 +312,12 @@ pub enum Modifier {
         stiffness: f32,
         #[serde(default)]
         floor_z: f32,
+        #[serde(default)]
+        polar: bool,
+        #[serde(default)]
+        volume_preserve: f32,
+        #[serde(default)]
+        friction: f32,
     },
     /// simulação Euleriana 3D de fumaça/fogo -> isosuperfície (item 4.4)
     Smoke {
@@ -463,12 +483,34 @@ pub fn apply_with(m: &mut Mesh, mods: &[Modifier], height: Option<HeightFn>) -> 
                 *m = crate::geonodes::eval_graph(m, nodes, out)?;
                 Ok(())
             }
-            Modifier::Cloth { steps, dt, gravity, wind, stiffness, pin_y_above, pin_z_above, floor_z, collider_sphere } => {
-                *m = crate::sim::simulate_cloth(m, *steps, *dt, *gravity, Vec3::from(*wind), *stiffness, *pin_y_above, *pin_z_above, *floor_z, *collider_sphere);
+            Modifier::Cloth {
+                steps, dt, gravity, wind, stiffness, bending, self_collision, thickness, friction,
+                stitches, stitch_stiffness, pin_y_above, pin_z_above, floor_z, collider_sphere,
+            } => {
+                *m = crate::sim::simulate_cloth_opts(
+                    m,
+                    &crate::sim::ClothOpts {
+                        steps: *steps,
+                        dt: *dt,
+                        gravity: *gravity,
+                        wind: Vec3::from(*wind),
+                        stiffness: *stiffness,
+                        bending: *bending,
+                        self_collision: *self_collision,
+                        thickness: *thickness,
+                        friction: *friction,
+                        stitches: stitches.clone(),
+                        stitch_stiffness: *stitch_stiffness,
+                        pin_y_above: *pin_y_above,
+                        pin_z_above: *pin_z_above,
+                        floor_z: *floor_z,
+                        collider_sphere: *collider_sphere,
+                    },
+                );
                 Ok(())
             }
-            Modifier::SoftBody { steps, dt, gravity, stiffness, floor_z } => {
-                *m = crate::sim::simulate_soft_body(m, *steps, *dt, *gravity, *stiffness, *floor_z);
+            Modifier::SoftBody { steps, dt, gravity, stiffness, floor_z, polar, volume_preserve, friction } => {
+                *m = crate::sim::simulate_soft_body_opts(m, *steps, *dt, *gravity, *stiffness, *floor_z, *polar, *volume_preserve, *friction);
                 Ok(())
             }
             Modifier::Smoke { size, res, steps, buoyancy, threshold } => {

@@ -1,0 +1,770 @@
+//! Interface gráfica minimalista tema escuro do Lampião (`lampiao ui [scene.json]`).
+//! Construída em Rust puro com `winit 0.30` + `egui 0.30` + `egui-wgpu 0.30` sobre `wgpu 23`.
+mod dock;
+mod edit_mesh;
+mod node_editor;
+mod panels;
+mod state;
+mod theme;
+mod viewport;
+
+use crate::scene::{Cam, Frame};
+use crate::ui::dock::DockState;
+use crate::ui::edit_mesh::{MeshEditSession, SubSelMode};
+use crate::ui::panels::PanelsState;
+use crate::ui::state::SceneDoc;
+use crate::ui::viewport::{
+    compute_modal_transform, draw_gizmo, draw_grid_overlay, draw_object_markers,
+    pick_object_fallback, AxisConstraint, EditMode, ModalTransform, OrbitCam, ShadingMode,
+    TransformOp,
+};
+use glam::Vec3;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::window::{Window, WindowId};
+
+/// Ponto de entrada do subcomando `lampiao ui [scene.json]`.
+pub fn run(scene_path: Option<PathBuf>) -> anyhow::Result<()> {
+    let doc = match scene_path {
+        Some(ref p) => SceneDoc::load_file(p)?,
+        None => SceneDoc::default_scene(),
+    };
+    let event_loop = EventLoop::new()?;
+    let mut app = App::new(doc);
+    event_loop.run_app(&mut app)?;
+    Ok(())
+}
+
+struct Gfx {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    egui_ctx: egui::Context,
+    egui_state: egui_winit::State,
+    egui_renderer: egui_wgpu::Renderer,
+}
+
+struct App {
+    gfx: Option<Gfx>,
+    doc: SceneDoc,
+    world: Option<crate::world::World>,
+    loaded_version: u64,
+    cam: OrbitCam,
+    shading: ShadingMode,
+    edit_mode: EditMode,
+    gizmo_op: TransformOp,
+    selected: Vec<usize>,
+    modal: Option<ModalTransform>,
+    mesh_edit: Option<MeshEditSession>,
+    panels: PanelsState,
+    dock: DockState,
+    fullscreen_vp: bool,
+    vp_tex: Option<egui::TextureHandle>,
+    vp_size: (u32, u32),
+    vp_dirty: bool,
+    last_frame_time: Instant,
+    fps_smooth: f32,
+    last_hot_check: Instant,
+}
+
+impl App {
+    fn new(doc: SceneDoc) -> Self {
+        Self {
+            gfx: None,
+            doc,
+            world: None,
+            loaded_version: 0,
+            cam: OrbitCam::default(),
+            shading: ShadingMode::Raster,
+            edit_mode: EditMode::Object,
+            gizmo_op: TransformOp::Move,
+            selected: vec![1],
+            modal: None,
+            mesh_edit: None,
+            panels: PanelsState::default(),
+            dock: DockState::default(),
+            fullscreen_vp: false,
+            vp_tex: None,
+            vp_size: (640, 400),
+            vp_dirty: true,
+            last_frame_time: Instant::now(),
+            fps_smooth: 60.0,
+            last_hot_check: Instant::now(),
+        }
+    }
+
+    fn init_gfx(&mut self, event_loop: &ActiveEventLoop) -> anyhow::Result<()> {
+        let attrs = Window::default_attributes()
+            .with_title("Lampião — Estúdio 3D")
+            .with_inner_size(LogicalSize::new(1360.0, 840.0));
+        let window = Arc::new(event_loop.create_window(attrs)?);
+        let instance = wgpu::Instance::default();
+        let surface = instance.create_surface(window.clone())?;
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: Some(&surface),
+            force_fallback_adapter: false,
+        }))
+        .ok_or_else(|| anyhow::anyhow!("nenhum adaptador GPU compatível encontrado"))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default(), None))?;
+        let sz = window.inner_size();
+        let caps = surface.get_capabilities(&adapter);
+        let fmt = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| !f.is_srgb())
+            .unwrap_or(caps.formats[0]);
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: fmt,
+            width: sz.width.max(1),
+            height: sz.height.max(1),
+            present_mode: wgpu::PresentMode::Fifo,
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+        };
+        surface.configure(&device, &config);
+
+        let egui_ctx = egui::Context::default();
+        theme::apply(&egui_ctx);
+        let egui_state = egui_winit::State::new(
+            egui_ctx.clone(),
+            egui::ViewportId::ROOT,
+            &window,
+            Some(window.scale_factor() as f32),
+            None,
+            None,
+        );
+        let egui_renderer = egui_wgpu::Renderer::new(&device, fmt, None, 1, false);
+        self.gfx = Some(Gfx { window, surface, device, queue, config, egui_ctx, egui_state, egui_renderer });
+        Ok(())
+    }
+
+    /// Recarrega o `World` do Lampião se a cena mudou e renderiza o quadro atual do viewport.
+    fn update_viewport_render(&mut self, ctx: &egui::Context, w: u32, h: u32) {
+        let rw = w.clamp(160, 1280) & !1;
+        let rh = h.clamp(120, 800) & !1;
+        if (rw, rh) != self.vp_size {
+            self.vp_size = (rw, rh);
+            self.vp_dirty = true;
+        }
+        if self.loaded_version != self.doc.version {
+            let mut sc_val = self.doc.root.clone();
+            sc_val["width"] = serde_json::json!(rw);
+            sc_val["height"] = serde_json::json!(rh);
+            sc_val["ss"] = serde_json::json!(1);
+            if self.shading == ShadingMode::Path {
+                sc_val["post"]["engine"] = serde_json::json!("path");
+                sc_val["post"]["samples"] = serde_json::json!(8);
+            } else {
+                sc_val["post"]["engine"] = serde_json::json!("raster");
+            }
+            if self.shading == ShadingMode::Aov {
+                sc_val["post"]["aov"] = serde_json::json!([self.panels.aov_view]);
+            }
+            match serde_json::from_value::<crate::scene::Scene>(sc_val) {
+                Ok(sc) => {
+                    let f0 = Frame {
+                        f: self.dock.current_frame as i64,
+                        t: None,
+                        cam: None,
+                        env: None,
+                        set: Default::default(),
+                        mat: Default::default(),
+                        width: None,
+                        height: None,
+                        out: None,
+                        skip: false,
+                    };
+                    match crate::world::World::load(sc, &[f0], &self.doc.base_dir) {
+                        Ok(world) => {
+                            self.world = Some(world);
+                            self.loaded_version = self.doc.version;
+                            self.doc.last_error = None;
+                            self.vp_dirty = true;
+                        }
+                        Err(e) => {
+                            self.doc.last_error = Some(format!("Erro ao carregar cena na GPU: {e:#}"));
+                            self.loaded_version = self.doc.version;
+                        }
+                    }
+                }
+                Err(e) => {
+                    self.doc.last_error = Some(format!("Esquema inválido: {e}"));
+                    self.loaded_version = self.doc.version;
+                }
+            }
+        }
+
+        if !self.vp_dirty {
+            return;
+        }
+        let Some(world) = self.world.as_mut() else { return; };
+        let eye = self.cam.eye();
+        let tgt = self.cam.target;
+        let frame = Frame {
+            f: self.dock.current_frame as i64,
+            t: None,
+            cam: Some(Cam {
+                pos: [eye.x, eye.y, eye.z],
+                target: [tgt.x, tgt.y, tgt.z],
+                lens: self.cam.lens,
+                clip: [0.05, 500.0],
+                fstop: None,
+                focus: None,
+            }),
+            env: None,
+            set: Default::default(),
+            mat: Default::default(),
+            width: Some(rw),
+            height: Some(rh),
+            out: None,
+            skip: false,
+        };
+        if let Some((iw, ih, pix)) = world.frame(&frame, true) {
+            let rgba = match pix {
+                crate::gpu::Pix::U8(v) => v,
+                crate::gpu::Pix::U16(v) => v.into_iter().map(|x| (x >> 8) as u8).collect(),
+                crate::gpu::Pix::F32(v) => v.into_iter().map(|x| (x.clamp(0.0, 1.0) * 255.0) as u8).collect(),
+            };
+            let img = egui::ColorImage::from_rgba_unmultiplied([iw as usize, ih as usize], &rgba);
+            match &mut self.vp_tex {
+                Some(h) => h.set(img, egui::TextureOptions::LINEAR),
+                None => {
+                    self.vp_tex = Some(ctx.load_texture("viewport_img", img, egui::TextureOptions::LINEAR));
+                }
+            }
+            self.vp_dirty = false;
+        }
+    }
+
+    fn build_ui(&mut self, ctx: &egui::Context) {
+        let dt = self.last_frame_time.elapsed().as_secs_f32().max(1e-4);
+        self.last_frame_time = Instant::now();
+        self.fps_smooth = self.fps_smooth * 0.9 + (1.0 / dt) * 0.1;
+
+        if self.last_hot_check.elapsed().as_secs_f32() > 1.0 {
+            self.last_hot_check = Instant::now();
+            if self.doc.check_hot_reload() {
+                self.vp_dirty = true;
+            }
+        }
+        if self.dock.playing {
+            self.dock.current_frame += 1;
+            if self.dock.current_frame > self.dock.frame_end {
+                self.dock.current_frame = self.dock.frame_start;
+            }
+            self.vp_dirty = true;
+        }
+
+        self.handle_global_shortcuts(ctx);
+
+        // 1. Barra superior minimalista (32 px)
+        egui::TopBottomPanel::top("top_bar").exact_height(32.0).show(ctx, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.colored_label(theme::ACCENT, "◈ LAMPIÃO");
+                ui.separator();
+                ui.menu_button("Arquivo", |ui| {
+                    if ui.button("Nova Cena").clicked() {
+                        self.doc = SceneDoc::default_scene();
+                        self.selected = vec![1];
+                        self.vp_dirty = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Abrir scene.json...").clicked() {
+                        if let Some(p) = rfd::FileDialog::new().add_filter("Scene JSON", &["json"]).pick_file() {
+                            match SceneDoc::load_file(&p) {
+                                Ok(d) => { self.doc = d; self.selected.clear(); self.vp_dirty = true; }
+                                Err(e) => self.doc.last_error = Some(format!("{e:#}")),
+                            }
+                        }
+                        ui.close_menu();
+                    }
+                    if ui.button("Salvar (Ctrl+S)").clicked() {
+                        self.save_scene(false);
+                        ui.close_menu();
+                    }
+                    if ui.button("Salvar Como...").clicked() {
+                        self.save_scene(true);
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("Importar 3D (GLB/OBJ/PLY/STL/USDA/FBX)...").clicked() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("3D Models", &["glb", "gltf", "obj", "ply", "stl", "usda", "usd", "fbx"])
+                            .pick_file()
+                        {
+                            let idx = self.doc.add_imported_file(&p);
+                            self.selected = vec![idx];
+                            self.vp_dirty = true;
+                        }
+                        ui.close_menu();
+                    }
+                    if ui.button("Exportar 3D...").clicked() {
+                        self.dock.show_export_dialog = true;
+                        ui.close_menu();
+                    }
+                });
+
+                ui.separator();
+                if ui.selectable_label(self.edit_mode == EditMode::Object, "Objeto").clicked() {
+                    self.exit_edit_mesh();
+                    self.edit_mode = EditMode::Object;
+                }
+                if ui.selectable_label(self.edit_mode == EditMode::EditMesh, "Edição (Tab)").clicked() {
+                    self.toggle_edit_mesh();
+                }
+                if ui.selectable_label(self.edit_mode == EditMode::Pose, "Pose").clicked() {
+                    self.exit_edit_mesh();
+                    self.edit_mode = EditMode::Pose;
+                }
+
+                ui.separator();
+                for (m, lbl) in [(ShadingMode::Wireframe, "Wire"), (ShadingMode::Raster, "Raster"), (ShadingMode::Path, "Path"), (ShadingMode::Aov, "AOV")] {
+                    if ui.selectable_label(self.shading == m, lbl).clicked() {
+                        self.shading = m;
+                        self.loaded_version = 0; // força recarga do motor
+                        self.vp_dirty = true;
+                    }
+                }
+
+                ui.separator();
+                if ui.button("Render / Vídeo").clicked() { self.dock.show_render_dialog = true; }
+                if ui.button("Bake UV").clicked() { self.dock.show_bake_dialog = true; }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.colored_label(theme::TEXT_MUTED, format!("{:.0} fps", self.fps_smooth));
+                    if self.doc.dirty {
+                        ui.colored_label(theme::ACCENT, "● não salvo");
+                    }
+                    if ui.add_enabled(self.doc.can_redo(), egui::Button::new("↪")).on_hover_text("Redo").clicked() {
+                        self.doc.redo();
+                        self.vp_dirty = true;
+                    }
+                    if ui.add_enabled(self.doc.can_undo(), egui::Button::new("↩")).on_hover_text("Undo").clicked() {
+                        self.doc.undo();
+                        self.vp_dirty = true;
+                    }
+                });
+            });
+        });
+
+        // 2. Painel esquerdo retrátil (`T`): Outliner
+        if !self.fullscreen_vp && self.panels.show_outliner {
+            egui::SidePanel::left("outliner_panel")
+                .default_width(210.0)
+                .resizable(true)
+                .show(ctx, |ui| {
+                    panels::show_outliner(ui, &mut self.panels, &mut self.doc, &mut self.selected);
+                });
+        }
+
+        // 3. Painel direito retrátil (`N`): Inspector completo
+        let mut open_nodes = false;
+        if !self.fullscreen_vp && self.panels.show_inspector {
+            egui::SidePanel::right("inspector_panel")
+                .default_width(265.0)
+                .resizable(true)
+                .show(ctx, |ui| {
+                    panels::show_inspector(ui, &mut self.panels, &mut self.doc, &self.selected, &mut open_nodes);
+                });
+        }
+        if open_nodes {
+            self.panels.show_dock = true;
+            self.dock.tab = dock::DockTab::Nodes;
+        }
+
+        // 4. Dock inferior retrátil: Timeline / Nós / Sequencer / Console
+        if !self.fullscreen_vp && self.panels.show_dock {
+            egui::TopBottomPanel::bottom("dock_panel")
+                .default_height(195.0)
+                .resizable(true)
+                .show(ctx, |ui| {
+                    if self.dock.show(ui, &mut self.doc, self.selected.first().copied()) {
+                        self.vp_dirty = true;
+                    }
+                });
+        }
+
+        // 5. Viewport 3D central
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(theme::BG_VIEWPORT))
+            .show(ctx, |ui| {
+                let rect = ui.available_rect_before_wrap();
+                self.update_viewport_render(ctx, rect.width() as u32, rect.height() as u32);
+                let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+                let painter = ui.painter_at(rect);
+
+                if self.shading != ShadingMode::Wireframe {
+                    if let Some(tex) = &self.vp_tex {
+                        painter.image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                    }
+                }
+                draw_grid_overlay(&painter, &self.cam, rect);
+                draw_object_markers(&painter, &self.cam, rect, self.doc.objects(), &self.selected);
+
+                // Overlay do Modo Edição de Malha ou Gizmo de Objeto
+                if let Some(sess) = &self.mesh_edit {
+                    sess.draw_overlay(&painter, &self.cam, rect);
+                } else if let Some(&sel_idx) = self.selected.first() {
+                    if sel_idx < self.doc.objects().len() {
+                        let origin = self.doc.object_loc(sel_idx);
+                        let hover = resp.hover_pos();
+                        let hit_axis = draw_gizmo(&painter, &self.cam, rect, origin, self.gizmo_op, hover);
+                        if resp.drag_started_by(egui::PointerButton::Primary) && self.modal.is_none() {
+                            if let Some(ax) = hit_axis {
+                                self.start_modal(self.gizmo_op, ax, hover.unwrap_or(rect.center()));
+                            }
+                        }
+                    }
+                }
+
+                self.handle_viewport_input(ui, &resp, rect);
+
+                // HUD discreto no canto superior esquerdo do viewport
+                let hud = if let Some(mt) = &self.modal {
+                    format!("{:?} | {} | valor: {} (Enter confirma · Esc cancela)", mt.op, mt.axis.label(), if mt.num_input.is_empty() { "mouse" } else { &mt.num_input })
+                } else if let Some(sess) = &self.mesh_edit {
+                    format!("EDIÇÃO ({:?}) | V:{} F:{} | E extrude · I inset · Ctrl+B bevel · M weld · U unwrap · Tab sair", sess.mode, sess.mesh.pos.len(), sess.mesh.faces.len())
+                } else {
+                    "MMB orbitar · Shift+MMB pan · Scroll zoom · G/R/S transformar · Tab editar malha · Shift+A criar · Ctrl+K buscar".into()
+                };
+                painter.text(rect.left_top() + egui::vec2(10.0, 8.0), egui::Align2::LEFT_TOP, hud, egui::FontId::proportional(11.0), theme::TEXT_MUTED);
+            });
+
+        // Menus rápidos e diálogos
+        panels::show_quick_menus(ctx, &mut self.panels, &mut self.doc, &mut self.selected);
+        self.dock.show_dialogs(ctx, &mut self.doc, self.selected.first().copied());
+    }
+
+    fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.wants_keyboard_input() {
+            return;
+        }
+        ctx.input(|i| {
+            let cmd = i.modifiers.command;
+            if cmd && i.key_pressed(egui::Key::S) {
+                self.save_scene(false);
+            }
+            if cmd && i.key_pressed(egui::Key::Z) {
+                if let Some(sess) = &mut self.mesh_edit {
+                    sess.undo();
+                } else {
+                    if i.modifiers.shift { self.doc.redo(); } else { self.doc.undo(); }
+                    self.vp_dirty = true;
+                }
+            }
+            if cmd && i.key_pressed(egui::Key::K) {
+                self.panels.show_cmd_palette = !self.panels.show_cmd_palette;
+            }
+            if cmd && i.key_pressed(egui::Key::Space) {
+                self.fullscreen_vp = !self.fullscreen_vp;
+            }
+            if i.modifiers.shift && i.key_pressed(egui::Key::A) {
+                self.panels.show_add_menu = true;
+            }
+            if i.modifiers.shift && i.key_pressed(egui::Key::D) {
+                if let Some(&idx) = self.selected.first() {
+                    if let Some(ni) = self.doc.duplicate_object(idx) {
+                        self.selected = vec![ni];
+                        self.vp_dirty = true;
+                    }
+                }
+            }
+            if i.key_pressed(egui::Key::Tab) {
+                self.toggle_edit_mesh();
+            }
+            if i.key_pressed(egui::Key::T) && !cmd && self.modal.is_none() {
+                self.panels.show_outliner = !self.panels.show_outliner;
+            }
+            if i.key_pressed(egui::Key::N) && !cmd && self.modal.is_none() {
+                self.panels.show_inspector = !self.panels.show_inspector;
+            }
+            if i.key_pressed(egui::Key::Backtick) {
+                self.panels.show_dock = !self.panels.show_dock;
+            }
+            if i.key_pressed(egui::Key::F) && self.modal.is_none() {
+                if let Some(&idx) = self.selected.first() {
+                    self.cam.frame_point(self.doc.object_loc(idx));
+                    self.vp_dirty = true;
+                }
+            }
+            if i.key_pressed(egui::Key::Num1) && self.edit_mode != EditMode::EditMesh { self.cam.set_view_front(); self.vp_dirty = true; }
+            if i.key_pressed(egui::Key::Num3) && self.edit_mode != EditMode::EditMesh { self.cam.set_view_right(); self.vp_dirty = true; }
+            if i.key_pressed(egui::Key::Num7) && self.edit_mode != EditMode::EditMesh { self.cam.set_view_top(); self.vp_dirty = true; }
+            if i.key_pressed(egui::Key::Num5) && self.edit_mode != EditMode::EditMesh { self.cam.ortho = !self.cam.ortho; self.vp_dirty = true; }
+
+            // Atalhos do Modo Edição de Malha
+            if let Some(sess) = &mut self.mesh_edit {
+                if i.key_pressed(egui::Key::Num1) { sess.mode = SubSelMode::Vertex; }
+                if i.key_pressed(egui::Key::Num2) { sess.mode = SubSelMode::Edge; }
+                if i.key_pressed(egui::Key::Num3) { sess.mode = SubSelMode::Face; }
+                if i.key_pressed(egui::Key::A) { sess.select_all(); }
+                if i.key_pressed(egui::Key::E) { sess.extrude(0.25); }
+                if i.key_pressed(egui::Key::I) { sess.inset(0.2); }
+                if cmd && i.key_pressed(egui::Key::B) { sess.bevel(0.05, 2); }
+                if cmd && i.key_pressed(egui::Key::R) { sess.subdivide(); }
+                if i.key_pressed(egui::Key::M) { sess.weld(0.005); }
+                if i.key_pressed(egui::Key::U) { sess.uv_unwrap(); }
+                if i.key_pressed(egui::Key::X) || i.key_pressed(egui::Key::Delete) { sess.delete_selected_faces(); }
+                if i.key_pressed(egui::Key::ArrowUp) { sess.translate_selected(Vec3::new(0.0, 0.0, 0.1)); }
+                if i.key_pressed(egui::Key::ArrowDown) { sess.translate_selected(Vec3::new(0.0, 0.0, -0.1)); }
+            } else if self.modal.is_none() {
+                if i.key_pressed(egui::Key::X) || i.key_pressed(egui::Key::Delete) {
+                    if let Some(&idx) = self.selected.first() {
+                        self.doc.delete_object(idx);
+                        self.selected.clear();
+                        self.vp_dirty = true;
+                    }
+                }
+                if i.key_pressed(egui::Key::I) {
+                    if let Some(&idx) = self.selected.first() {
+                        let loc = self.doc.object_loc(idx);
+                        self.doc.insert_keyframe(&format!("objects.{idx}.loc"), self.dock.current_frame as f32, serde_json::json!([loc.x, loc.y, loc.z]));
+                    }
+                }
+            }
+        });
+    }
+
+    fn handle_viewport_input(&mut self, ui: &egui::Ui, resp: &egui::Response, rect: egui::Rect) {
+        let mouse = ui.input(|i| i.pointer.hover_pos()).unwrap_or(rect.center());
+
+        // Navegação orbital (MMB ou Alt+LMB), pan (Shift+MMB) e zoom (Scroll)
+        if resp.dragged_by(egui::PointerButton::Middle)
+            || (ui.input(|i| i.modifiers.alt) && resp.dragged_by(egui::PointerButton::Primary))
+        {
+            let d = resp.drag_delta();
+            if ui.input(|i| i.modifiers.shift) {
+                self.cam.pan(d.x, d.y);
+            } else {
+                self.cam.orbit(d.x, d.y);
+            }
+            self.vp_dirty = true;
+        }
+        if resp.hovered() {
+            let sc = ui.input(|i| i.smooth_scroll_delta.y);
+            if sc.abs() > 0.1 {
+                self.cam.zoom(sc);
+                self.vp_dirty = true;
+            }
+        }
+
+        // Inicia transformação modal G/R/S no Modo Objeto
+        if self.edit_mode == EditMode::Object && self.modal.is_none() && !ui.ctx().wants_keyboard_input() {
+            ui.input(|i| {
+                if i.key_pressed(egui::Key::G) { self.gizmo_op = TransformOp::Move; self.start_modal(TransformOp::Move, AxisConstraint::Free, mouse); }
+                if i.key_pressed(egui::Key::R) { self.gizmo_op = TransformOp::Rotate; self.start_modal(TransformOp::Rotate, AxisConstraint::Free, mouse); }
+                if i.key_pressed(egui::Key::S) && !i.modifiers.command { self.gizmo_op = TransformOp::Scale; self.start_modal(TransformOp::Scale, AxisConstraint::Free, mouse); }
+            });
+        }
+
+        // Atualiza / confirma / cancela transformação modal ativa
+        if let Some(mut mt) = self.modal.take() {
+            let mut confirm = false;
+            let mut cancel = false;
+            ui.input(|i| {
+                if i.key_pressed(egui::Key::X) { mt.axis = if i.modifiers.shift { AxisConstraint::PlaneYZ } else { AxisConstraint::X }; }
+                if i.key_pressed(egui::Key::Y) { mt.axis = if i.modifiers.shift { AxisConstraint::PlaneXZ } else { AxisConstraint::Y }; }
+                if i.key_pressed(egui::Key::Z) { mt.axis = if i.modifiers.shift { AxisConstraint::PlaneXY } else { AxisConstraint::Z }; }
+                for ev in &i.events {
+                    if let egui::Event::Text(t) = ev {
+                        for ch in t.chars() {
+                            if ch.is_ascii_digit() || ch == '.' || ch == '-' {
+                                mt.num_input.push(ch);
+                            }
+                        }
+                    }
+                }
+                if i.key_pressed(egui::Key::Backspace) { mt.num_input.pop(); }
+                if i.key_pressed(egui::Key::Enter) || i.pointer.primary_clicked() { confirm = true; }
+                if i.key_pressed(egui::Key::Escape) || i.pointer.secondary_clicked() { cancel = true; }
+            });
+
+            if cancel {
+                for &(idx, loc, rot, sc) in &mt.orig_transforms {
+                    self.doc.set_object_transform(idx, loc, rot, sc);
+                }
+                self.vp_dirty = true;
+            } else {
+                for &(idx, loc, rot, sc) in &mt.orig_transforms {
+                    let (nl, nr, ns) = compute_modal_transform(&mt, mouse, &self.cam, loc, rot, sc);
+                    self.doc.set_object_transform(idx, nl, nr, ns);
+                }
+                self.vp_dirty = true;
+                if !confirm {
+                    self.modal = Some(mt);
+                }
+            }
+            return;
+        }
+
+        // Seleção por clique no viewport
+        if resp.clicked_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.alt) {
+            let add = ui.input(|i| i.modifiers.shift);
+            if let Some(sess) = &mut self.mesh_edit {
+                sess.pick(&self.cam, rect, mouse, add);
+            } else if let Some(hit) = pick_object_fallback(&self.cam, rect, mouse, self.doc.objects()) {
+                if add {
+                    if !self.selected.contains(&hit) {
+                        self.selected.push(hit);
+                    }
+                } else {
+                    self.selected = vec![hit];
+                }
+            }
+        }
+    }
+
+    fn start_modal(&mut self, op: TransformOp, axis: AxisConstraint, mouse: egui::Pos2) {
+        if self.selected.is_empty() {
+            return;
+        }
+        self.doc.push_undo();
+        let orig_transforms = self
+            .selected
+            .iter()
+            .filter(|&&i| i < self.doc.objects().len())
+            .map(|&i| (i, self.doc.object_loc(i), self.doc.object_rot(i), self.doc.object_scale(i)))
+            .collect();
+        self.modal = Some(ModalTransform { op, axis, start_mouse: mouse, num_input: String::new(), orig_transforms });
+    }
+
+    fn toggle_edit_mesh(&mut self) {
+        if self.mesh_edit.is_some() {
+            self.exit_edit_mesh();
+            self.edit_mode = EditMode::Object;
+        } else if let Some(&idx) = self.selected.first() {
+            if let Some(obj) = self.doc.objects().get(idx) {
+                match MeshEditSession::from_object(idx, obj, &self.doc.base_dir) {
+                    Ok(sess) => {
+                        self.mesh_edit = Some(sess);
+                        self.edit_mode = EditMode::EditMesh;
+                        self.doc.log(format!("Entrou no Modo Edição (objeto #{idx})"));
+                    }
+                    Err(e) => self.doc.last_error = Some(format!("Não é possível editar malha: {e}")),
+                }
+            }
+        }
+    }
+
+    fn exit_edit_mesh(&mut self) {
+        if let Some(sess) = self.mesh_edit.take() {
+            let rel = format!("meshes/edit_obj_{}.bin", sess.obj_idx);
+            let full = self.doc.base_dir.join(&rel);
+            if let Err(e) = sess.save_raw(&full) {
+                self.doc.last_error = Some(format!("Erro ao salvar malha editada: {e}"));
+                return;
+            }
+            self.doc.push_undo();
+            if let Some(o) = self.doc.objects_mut().get_mut(sess.obj_idx) {
+                o["mesh"] = serde_json::json!({"prim": "raw", "path": rel});
+                self.doc.mark_changed();
+                self.vp_dirty = true;
+            }
+        }
+    }
+
+    fn save_scene(&mut self, save_as: bool) {
+        let target = if !save_as {
+            self.doc.path.clone()
+        } else {
+            None
+        }
+        .or_else(|| rfd::FileDialog::new().set_file_name("scene.json").add_filter("Scene JSON", &["json"]).save_file());
+        if let Some(p) = target {
+            if let Err(e) = self.doc.save_file(&p) {
+                self.doc.last_error = Some(format!("{e:#}"));
+            }
+        }
+    }
+
+    fn render_frame(&mut self) {
+        let Some(gfx) = self.gfx.as_mut() else { return; };
+        let raw_input = gfx.egui_state.take_egui_input(&gfx.window);
+        let ctx = gfx.egui_ctx.clone();
+        let full_output = ctx.run(raw_input, |ctx| {
+            self.build_ui(ctx);
+        });
+        let Some(gfx) = self.gfx.as_mut() else { return; };
+        gfx.egui_state.handle_platform_output(&gfx.window, full_output.platform_output);
+        let tris = gfx.egui_ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
+        for (id, delta) in &full_output.textures_delta.set {
+            gfx.egui_renderer.update_texture(&gfx.device, &gfx.queue, *id, delta);
+        }
+        let Ok(output) = gfx.surface.get_current_texture() else { return; };
+        let view = output.texture.create_view(&Default::default());
+        let mut encoder = gfx.device.create_command_encoder(&Default::default());
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [gfx.config.width, gfx.config.height],
+            pixels_per_point: full_output.pixels_per_point,
+        };
+        gfx.egui_renderer.update_buffers(&gfx.device, &gfx.queue, &mut encoder, &tris, &screen);
+        {
+            let rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("lampiao_ui_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.07, g: 0.07, b: 0.08, a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            let mut rpass = rpass.forget_lifetime();
+            gfx.egui_renderer.render(&mut rpass, &tris, &screen);
+        }
+        gfx.queue.submit(Some(encoder.finish()));
+        output.present();
+        for id in &full_output.textures_delta.free {
+            gfx.egui_renderer.free_texture(id);
+        }
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.gfx.is_none() {
+            if let Err(e) = self.init_gfx(event_loop) {
+                eprintln!("erro iniciando janela GUI: {e:#}");
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if let Some(gfx) = self.gfx.as_mut() {
+            let _ = gfx.egui_state.on_window_event(&gfx.window, &event);
+        }
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(sz) => {
+                if let Some(gfx) = self.gfx.as_mut() {
+                    gfx.config.width = sz.width.max(1);
+                    gfx.config.height = sz.height.max(1);
+                    gfx.surface.configure(&gfx.device, &gfx.config);
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                self.render_frame();
+                if let Some(gfx) = self.gfx.as_ref() {
+                    gfx.window.request_redraw();
+                }
+            }
+            _ => {}
+        }
+    }
+}

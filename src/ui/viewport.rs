@@ -1,0 +1,423 @@
+//! Viewport 3D: câmera orbital livre, projeção 3D→2D, grid e eixos, gizmos de translação/rotação/escala,
+//! transformações modais por teclado (`G`/`R`/`S` + `X`/`Y`/`Z` + entrada numérica), seleção e box select.
+use crate::ui::theme;
+use egui::{Color32, Pos2, Rect, Stroke, Vec2 as EguiVec2};
+use glam::{Mat4, Vec3, Vec4};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ShadingMode {
+    Wireframe,
+    Raster,
+    Path,
+    Aov,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EditMode {
+    Object,
+    EditMesh,
+    Pose,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TransformOp {
+    Move,
+    Rotate,
+    Scale,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AxisConstraint {
+    Free,
+    X,
+    Y,
+    Z,
+    PlaneYZ, // Shift+X
+    PlaneXZ, // Shift+Y
+    PlaneXY, // Shift+Z
+}
+
+impl AxisConstraint {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Free => "Livre",
+            Self::X => "Eixo X",
+            Self::Y => "Eixo Y",
+            Self::Z => "Eixo Z",
+            Self::PlaneYZ => "Plano YZ",
+            Self::PlaneXZ => "Plano XZ",
+            Self::PlaneXY => "Plano XY",
+        }
+    }
+
+    pub fn mask(&self) -> Vec3 {
+        match self {
+            Self::Free => Vec3::ONE,
+            Self::X => Vec3::X,
+            Self::Y => Vec3::Y,
+            Self::Z => Vec3::Z,
+            Self::PlaneYZ => Vec3::new(0.0, 1.0, 1.0),
+            Self::PlaneXZ => Vec3::new(1.0, 0.0, 1.0),
+            Self::PlaneXY => Vec3::new(1.0, 1.0, 0.0),
+        }
+    }
+}
+
+/// Estado de uma transformação modal ativa (`G`/`R`/`S` no viewport).
+#[derive(Clone, Debug)]
+pub struct ModalTransform {
+    pub op: TransformOp,
+    pub axis: AxisConstraint,
+    pub start_mouse: Pos2,
+    pub num_input: String,
+    pub orig_transforms: Vec<(usize, Vec3, Vec3, Vec3)>,
+}
+
+/// Câmera orbital livre do viewport (Z-up, igual ao Lampião e Blender).
+#[derive(Clone, Debug)]
+pub struct OrbitCam {
+    pub target: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub dist: f32,
+    pub lens: f32,
+    pub ortho: bool,
+}
+
+impl Default for OrbitCam {
+    fn default() -> Self {
+        Self {
+            target: Vec3::new(0.0, 0.0, 0.5),
+            yaw: -0.68,
+            pitch: 0.42,
+            dist: 6.2,
+            lens: 50.0,
+            ortho: false,
+        }
+    }
+}
+
+impl OrbitCam {
+    pub fn eye(&self) -> Vec3 {
+        let cp = self.pitch.cos();
+        let sp = self.pitch.sin();
+        let dir = Vec3::new(self.yaw.sin() * cp, -self.yaw.cos() * cp, sp);
+        self.target + dir * self.dist.max(0.1)
+    }
+
+    pub fn orbit(&mut self, dx: f32, dy: f32) {
+        self.yaw -= dx * 0.007;
+        self.pitch = (self.pitch + dy * 0.007).clamp(-1.52, 1.52);
+    }
+
+    pub fn pan(&mut self, dx: f32, dy: f32) {
+        let eye = self.eye();
+        let fwd = (self.target - eye).normalize_or_zero();
+        let up = if fwd.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
+        let right = fwd.cross(up).normalize_or_zero();
+        let cam_up = right.cross(fwd).normalize_or_zero();
+        let speed = self.dist * 0.0016;
+        self.target -= right * (dx * speed);
+        self.target += cam_up * (dy * speed);
+    }
+
+    pub fn zoom(&mut self, scroll_y: f32) {
+        let factor = (-scroll_y * 0.0025).exp();
+        self.dist = (self.dist * factor).clamp(0.25, 250.0);
+    }
+
+    pub fn set_view_front(&mut self) { self.yaw = 0.0; self.pitch = 0.0; }
+    pub fn set_view_right(&mut self) { self.yaw = std::f32::consts::FRAC_PI_2; self.pitch = 0.0; }
+    pub fn set_view_top(&mut self) { self.yaw = 0.0; self.pitch = 1.51; }
+    pub fn frame_point(&mut self, p: Vec3) { self.target = p; self.dist = self.dist.clamp(1.5, 10.0); }
+
+    pub fn view_proj(&self, aspect: f32) -> Mat4 {
+        let eye = self.eye();
+        let fwd = (self.target - eye).normalize_or_zero();
+        let up = if fwd.z.abs() > 0.995 { Vec3::Y } else { Vec3::Z };
+        let view = Mat4::look_at_rh(eye, self.target, up);
+        let fovy = 2.0 * (0.018 / (self.lens / 1000.0)).atan();
+        let proj = if self.ortho {
+            let h = self.dist * (fovy * 0.5).tan();
+            let w = h * aspect;
+            Mat4::orthographic_rh(-w, w, -h, h, 0.05, 500.0)
+        } else {
+            Mat4::perspective_rh(fovy, aspect.max(0.1), 0.05, 500.0)
+        };
+        proj * view
+    }
+
+    /// Projeta ponto 3D do mundo para coordenadas de tela dentro de `rect`.
+    pub fn project(&self, p: Vec3, rect: Rect) -> Option<Pos2> {
+        let aspect = (rect.width() / rect.height().max(1.0)).max(0.1);
+        let clip = self.view_proj(aspect) * Vec4::new(p.x, p.y, p.z, 1.0);
+        if clip.w <= 1e-4 {
+            return None;
+        }
+        let ndc = clip.truncate() / clip.w;
+        if ndc.z < -0.1 || ndc.z > 1.05 {
+            return None;
+        }
+        let sx = rect.left() + (ndc.x * 0.5 + 0.5) * rect.width();
+        let sy = rect.top() + (0.5 - ndc.y * 0.5) * rect.height();
+        Some(Pos2::new(sx, sy))
+    }
+
+    /// Gera raio `(origem, direção)` a partir de uma posição de mouse em `rect`.
+    #[allow(dead_code)]
+    pub fn ray(&self, mouse: Pos2, rect: Rect) -> (Vec3, Vec3) {
+        let aspect = (rect.width() / rect.height().max(1.0)).max(0.1);
+        let inv = self.view_proj(aspect).inverse();
+        let nx = ((mouse.x - rect.left()) / rect.width().max(1.0)) * 2.0 - 1.0;
+        let ny = 1.0 - ((mouse.y - rect.top()) / rect.height().max(1.0)) * 2.0;
+        let p0 = inv * Vec4::new(nx, ny, 0.0, 1.0);
+        let p1 = inv * Vec4::new(nx, ny, 1.0, 1.0);
+        let o = p0.truncate() / p0.w.max(1e-6);
+        let t = p1.truncate() / p1.w.max(1e-6);
+        (o, (t - o).normalize_or_zero())
+    }
+}
+
+/// Desenha o grid 3D infinito + eixos X/Y/Z no plano Z=0 sobre o viewport.
+pub fn draw_grid_overlay(painter: &egui::Painter, cam: &OrbitCam, rect: Rect) {
+    let half = 10i32;
+    let grid_col = Color32::from_rgba_unmultiplied(255, 255, 255, 22);
+    for i in -half..=half {
+        let f = i as f32;
+        if i != 0 {
+            if let (Some(a), Some(b)) = (cam.project(Vec3::new(f, -half as f32, 0.0), rect), cam.project(Vec3::new(f, half as f32, 0.0), rect)) {
+                painter.line_segment([a, b], Stroke::new(1.0_f32, grid_col));
+            }
+            if let (Some(a), Some(b)) = (cam.project(Vec3::new(-half as f32, f, 0.0), rect), cam.project(Vec3::new(half as f32, f, 0.0), rect)) {
+                painter.line_segment([a, b], Stroke::new(1.0_f32, grid_col));
+            }
+        }
+    }
+    // Eixos principais X (vermelho) e Y (verde) no chão, Z (azul) vertical
+    if let (Some(a), Some(b)) = (cam.project(Vec3::new(-half as f32, 0.0, 0.0), rect), cam.project(Vec3::new(half as f32, 0.0, 0.0), rect)) {
+        painter.line_segment([a, b], Stroke::new(1.5_f32, theme::AXIS_X.gamma_multiply(0.75)));
+    }
+    if let (Some(a), Some(b)) = (cam.project(Vec3::new(0.0, -half as f32, 0.0), rect), cam.project(Vec3::new(0.0, half as f32, 0.0), rect)) {
+        painter.line_segment([a, b], Stroke::new(1.5_f32, theme::AXIS_Y.gamma_multiply(0.75)));
+    }
+    if let (Some(a), Some(b)) = (cam.project(Vec3::ZERO, rect), cam.project(Vec3::new(0.0, 0.0, 2.0), rect)) {
+        painter.line_segment([a, b], Stroke::new(1.2_f32, theme::AXIS_Z.gamma_multiply(0.65)));
+    }
+}
+
+/// Desenha o gizmo 3D (Mover/Rotacionar/Escalar) no centro do objeto selecionado e devolve o eixo clicado (se houver).
+pub fn draw_gizmo(
+    painter: &egui::Painter,
+    cam: &OrbitCam,
+    rect: Rect,
+    origin: Vec3,
+    op: TransformOp,
+    hover_pos: Option<Pos2>,
+) -> Option<AxisConstraint> {
+    let o2 = cam.project(origin, rect)?;
+    let len = (cam.dist * 0.18).clamp(0.35, 3.0);
+    let axes = [
+        (Vec3::X, theme::AXIS_X, AxisConstraint::X, "X"),
+        (Vec3::Y, theme::AXIS_Y, AxisConstraint::Y, "Y"),
+        (Vec3::Z, theme::AXIS_Z, AxisConstraint::Z, "Z"),
+    ];
+    let mut hit_axis = None;
+    for (dir, col, ac, lbl) in axes {
+        if let Some(tip) = cam.project(origin + dir * len, rect) {
+            let near = hover_pos.map(|m| dist_seg(m, o2, tip) < 10.0).unwrap_or(false);
+            if near {
+                hit_axis = Some(ac);
+            }
+            let w = if near { 3.5_f32 } else { 2.2_f32 };
+            let c = if near { Color32::WHITE } else { col };
+            painter.line_segment([o2, tip], Stroke::new(w, c));
+            match op {
+                TransformOp::Move => {
+                    painter.circle_filled(tip, if near { 5.5 } else { 4.2 }, c);
+                }
+                TransformOp::Scale => {
+                    let s = if near { 5.0 } else { 4.0 };
+                    painter.rect_filled(Rect::from_center_size(tip, EguiVec2::splat(s * 2.0)), 1.0, c);
+                }
+                TransformOp::Rotate => {
+                    painter.circle_stroke(tip, if near { 6.0 } else { 4.5 }, Stroke::new(2.0_f32, c));
+                }
+            }
+            painter.text(
+                tip + EguiVec2::new(6.0, -6.0),
+                egui::Align2::LEFT_BOTTOM,
+                lbl,
+                egui::FontId::proportional(10.5),
+                c,
+            );
+        }
+    }
+    painter.circle_filled(o2, 4.0, theme::ACCENT);
+    hit_axis
+}
+
+/// Desenha marcadores leves para objetos selecionados, luzes e curvas.
+pub fn draw_object_markers(
+    painter: &egui::Painter,
+    cam: &OrbitCam,
+    rect: Rect,
+    objects: &[serde_json::Value],
+    selected: &[usize],
+) {
+    for (i, o) in objects.iter().enumerate() {
+        if o.get("hide").and_then(|v| v.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let loc = crate::ui::state::arr3(o.get("loc"), [0.0; 3]);
+        let kind = o.get("kind").and_then(|v| v.as_str()).unwrap_or("mesh");
+        let is_sel = selected.contains(&i);
+        if let Some(p) = cam.project(loc, rect) {
+            if kind == "light" {
+                let col = if is_sel { theme::ACCENT } else { Color32::from_rgb(255, 224, 130) };
+                painter.circle_stroke(p, 7.0, Stroke::new(1.5_f32, col));
+                painter.circle_filled(p, 2.5, col);
+            } else if kind == "curve" {
+                if let Some(pts) = o.get("points").and_then(|v| v.as_array()) {
+                    let mut prev: Option<Pos2> = None;
+                    for pt in pts {
+                        let q = loc + crate::ui::state::arr3(pt.get("p"), [0.0; 3]);
+                        if let Some(sp) = cam.project(q, rect) {
+                            if let Some(pr) = prev {
+                                painter.line_segment([pr, sp], Stroke::new(1.8_f32, if is_sel { theme::ACCENT } else { theme::TEXT_MUTED }));
+                            }
+                            painter.circle_filled(sp, 3.0, theme::ACCENT);
+                            prev = Some(sp);
+                        }
+                    }
+                }
+            } else if is_sel {
+                painter.circle_stroke(p, 6.0, Stroke::new(1.6_f32, theme::ACCENT));
+            }
+        }
+    }
+}
+
+/// Calcula o delta de transformação modal a partir do deslocamento do mouse ou do valor numérico digitado.
+pub fn compute_modal_transform(
+    mt: &ModalTransform,
+    mouse: Pos2,
+    cam: &OrbitCam,
+    orig_loc: Vec3,
+    orig_rot: Vec3,
+    orig_scale: Vec3,
+) -> (Vec3, Vec3, Vec3) {
+    let delta_px = mouse - mt.start_mouse;
+    let typed: Option<f32> = mt.num_input.trim().parse::<f32>().ok();
+    match mt.op {
+        TransformOp::Move => {
+            let delta = if let Some(val) = typed {
+                match mt.axis {
+                    AxisConstraint::X => Vec3::new(val, 0.0, 0.0),
+                    AxisConstraint::Y => Vec3::new(0.0, val, 0.0),
+                    AxisConstraint::Z => Vec3::new(0.0, 0.0, val),
+                    _ => Vec3::new(val, 0.0, 0.0),
+                }
+            } else {
+                let eye = cam.eye();
+                let fwd = (cam.target - eye).normalize_or_zero();
+                let up = if fwd.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
+                let right = fwd.cross(up).normalize_or_zero();
+                let cam_up = right.cross(fwd).normalize_or_zero();
+                let s = cam.dist * 0.0022;
+                let world_d = right * (delta_px.x * s) - cam_up * (delta_px.y * s);
+                world_d * mt.axis.mask()
+            };
+            (orig_loc + delta, orig_rot, orig_scale)
+        }
+        TransformOp::Rotate => {
+            let rad = if let Some(deg) = typed {
+                deg.to_radians()
+            } else {
+                delta_px.x * 0.012
+            };
+            let dr = match mt.axis {
+                AxisConstraint::X => Vec3::new(rad, 0.0, 0.0),
+                AxisConstraint::Y => Vec3::new(0.0, rad, 0.0),
+                AxisConstraint::Z | AxisConstraint::Free => Vec3::new(0.0, 0.0, rad),
+                AxisConstraint::PlaneYZ => Vec3::new(rad, 0.0, 0.0),
+                AxisConstraint::PlaneXZ => Vec3::new(0.0, rad, 0.0),
+                AxisConstraint::PlaneXY => Vec3::new(0.0, 0.0, rad),
+            };
+            (orig_loc, orig_rot + dr, orig_scale)
+        }
+        TransformOp::Scale => {
+            let fac = if let Some(val) = typed {
+                val.max(0.01)
+            } else {
+                (1.0 + delta_px.x * 0.006).max(0.05)
+            };
+            let m = mt.axis.mask();
+            let sf = Vec3::new(
+                if m.x > 0.5 { fac } else { 1.0 },
+                if m.y > 0.5 { fac } else { 1.0 },
+                if m.z > 0.5 { fac } else { 1.0 },
+            );
+            (orig_loc, orig_rot, orig_scale * sf)
+        }
+    }
+}
+
+/// Picking rápido por distância projetada + raio quando o passe `object` não está disponível.
+pub fn pick_object_fallback(
+    cam: &OrbitCam,
+    rect: Rect,
+    mouse: Pos2,
+    objects: &[serde_json::Value],
+) -> Option<usize> {
+    let mut best: Option<(usize, f32)> = None;
+    for (i, o) in objects.iter().enumerate() {
+        if o.get("hide").and_then(|v| v.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let loc = crate::ui::state::arr3(o.get("loc"), [0.0; 3]);
+        if let Some(sp) = cam.project(loc, rect) {
+            let d = sp.distance(mouse);
+            if d < 36.0 && best.map(|(_, bd)| d < bd).unwrap_or(true) {
+                best = Some((i, d));
+            }
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
+fn dist_seg(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let len2 = ab.length_sq().max(1e-6);
+    let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+    p.distance(a + ab * t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orbit_cam_projeta_origem_no_centro() {
+        let cam = OrbitCam { target: Vec3::ZERO, yaw: 0.0, pitch: 0.0, dist: 5.0, lens: 50.0, ortho: false };
+        let rect = Rect::from_min_size(Pos2::ZERO, EguiVec2::new(800.0, 600.0));
+        let p = cam.project(Vec3::ZERO, rect).expect("origem visível");
+        assert!((p.x - 400.0).abs() < 1.0);
+        assert!((p.y - 300.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn modal_transform_numerico_trava_eixo() {
+        let cam = OrbitCam::default();
+        let mt = ModalTransform {
+            op: TransformOp::Move,
+            axis: AxisConstraint::Z,
+            start_mouse: Pos2::ZERO,
+            num_input: "2.5".into(),
+            orig_transforms: vec![],
+        };
+        let (loc, rot, scale) = compute_modal_transform(&mt, Pos2::new(100.0, 50.0), &cam, Vec3::ZERO, Vec3::ZERO, Vec3::ONE);
+        assert!((loc - Vec3::new(0.0, 0.0, 2.5)).length() < 1e-5);
+        assert_eq!(rot, Vec3::ZERO);
+        assert_eq!(scale, Vec3::ONE);
+    }
+}

@@ -1,6 +1,7 @@
 # For agents
 
-Lampião has no interface: everything is input file → command → output files + JSON on stderr.
+Lampião is headless-first by default: everything is input file → command → output files + JSON on stderr (an optional
+minimalist dark-theme 3D GUI is available via `--features gui` with `lampiao ui [scene.json]` and hot-reloads changes on disk).
 
 1. `lampiao spec` prints the full format (`docs/FORMATO.md`), including the material node table.
 2. Build `scene.json` (full scene) and `frames.jsonl` (one line per frame, only what changes; changes persist).

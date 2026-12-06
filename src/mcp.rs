@@ -3,15 +3,173 @@
 //! Comandos pesados rodam este mesmo executável como subprocesso, então o stdout do servidor fica só para o protocolo.
 
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 const PROTOCOL: &str = "2024-11-05";
 const MAX_INLINE_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-const READ_ONLY_TOOLS: &[&str] = &["spec", "probe", "inspect", "check", "measure", "look", "voxel_info"];
+const READ_ONLY_TOOLS: &[&str] = &["spec", "probe", "presets", "inspect", "check", "measure", "look", "check_level", "voxel_info"];
+
+/// Snapshots transacionais O(1) em memória por caminho de cena (ação `tx`: save | rollback | diff | list).
+fn tx_store() -> &'static Mutex<HashMap<String, Vec<(String, String)>>> {
+    static STORE: OnceLock<Mutex<HashMap<String, Vec<(String, String)>>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn handle_tx(args: &Map<String, Value>, read_only: bool) -> Value {
+    let action = match str_arg(args, "action") {
+        Ok(Some(a)) => a,
+        Ok(None) => return text("tx: falta \"action\" (save|rollback|diff|list)", true),
+        Err(e) => return text(e, true),
+    };
+    let scene = match need(args, "scene") {
+        Ok(s) => s,
+        Err(e) => return text(e, true),
+    };
+    let tag = str_arg(args, "tag").ok().flatten().unwrap_or_default();
+    let mut store = tx_store().lock().unwrap();
+    match action.as_str() {
+        "save" => {
+            let content = match std::fs::read_to_string(&scene) {
+                Ok(c) => c,
+                Err(e) => return text(format!("tx save: lendo {scene}: {e}"), true),
+            };
+            let list = store.entry(scene.clone()).or_default();
+            let name = if tag.is_empty() { format!("s{}", list.len() + 1) } else { tag };
+            list.push((name.clone(), content));
+            text(json!({"ev": "tx_saved", "scene": scene, "tag": name, "depth": list.len()}).to_string(), false)
+        }
+        "list" => {
+            let tags: Vec<&str> = store.get(&scene).map(|v| v.iter().map(|(k, _)| k.as_str()).collect()).unwrap_or_default();
+            text(json!({"ev": "tx_list", "scene": scene, "snapshots": tags}).to_string(), false)
+        }
+        "rollback" => {
+            if read_only {
+                return text("tx rollback bloqueado em --read-only", true);
+            }
+            let Some(list) = store.get_mut(&scene) else {
+                return text("tx rollback: nenhum snapshot salvo para esta cena", true);
+            };
+            let snap = if tag.is_empty() {
+                list.pop()
+            } else if let Some(pos) = list.iter().rposition(|(k, _)| k == &tag) {
+                let s = list[pos].clone();
+                list.truncate(pos + 1);
+                Some(s)
+            } else {
+                None
+            };
+            let Some((name, content)) = snap else {
+                return text(format!("tx rollback: snapshot \"{tag}\" não encontrado"), true);
+            };
+            match std::fs::write(&scene, content.as_bytes()) {
+                Ok(()) => text(json!({"ev": "tx_rollback", "scene": scene, "tag": name, "remaining": list.len()}).to_string(), false),
+                Err(e) => text(format!("tx rollback: gravando {scene}: {e}"), true),
+            }
+        }
+        "diff" => {
+            let Some(list) = store.get(&scene) else {
+                return text("tx diff: nenhum snapshot salvo", true);
+            };
+            let snap = if tag.is_empty() { list.last() } else { list.iter().rev().find(|(k, _)| k == &tag) };
+            let Some((name, before_txt)) = snap else {
+                return text(format!("tx diff: snapshot \"{tag}\" não encontrado"), true);
+            };
+            let after_txt = match std::fs::read_to_string(&scene) {
+                Ok(c) => c,
+                Err(e) => return text(format!("tx diff: lendo {scene}: {e}"), true),
+            };
+            let before_v: Value = serde_json::from_str(before_txt).unwrap_or(Value::Null);
+            let after_v: Value = serde_json::from_str(&after_txt).unwrap_or(Value::Null);
+            let diff = crate::inspect::diff_scene_json(&before_v, &after_v);
+            text(json!({"ev": "tx_diff", "scene": scene, "tag": name, "diff": diff}).to_string(), false)
+        }
+        other => text(format!("tx: ação inválida \"{other}\" (use save|rollback|diff|list)"), true),
+    }
+}
+
+/// Esquema MCP compacto (6 ferramentas, < 900 tokens) ativado por `lampiao mcp --compact`.
+fn compact_tools() -> Value {
+    json!([
+        {
+            "name": "inspect",
+            "description": "Inspeciona cena (resumo, check de malha/contatos, bounds/overlaps, check_level ou presets PBR).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mode": {"type": "string", "description": "inspect|check|measure|check_level|presets"},
+                    "scene": {"type": "string"},
+                    "frames": {"type": "string"},
+                    "profile": {"type": "string"},
+                    "action": {"type": "string"},
+                    "object": {"type": "string"}
+                },
+                "required": ["mode"]
+            }
+        },
+        {
+            "name": "edit_scene",
+            "description": "Aplica JSON Merge Patch (RFC 7396) em scene.json, valida e devolve diff.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"scene": {"type": "string"}, "patch": {"type": "string"}, "out": {"type": "string"}},
+                "required": ["scene", "patch"]
+            }
+        },
+        {
+            "name": "tx",
+            "description": "Snapshots transacionais O(1) de scene.json em memória (save|rollback|diff|list).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"action": {"type": "string"}, "scene": {"type": "string"}, "tag": {"type": "string"}},
+                "required": ["action", "scene"]
+            }
+        },
+        {
+            "name": "render",
+            "description": "Renderiza contact sheet visual inline (mode=look) ou quadros/vídeo (mode=render), com --strict opcional.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mode": {"type": "string", "description": "look|render"},
+                    "scene": {"type": "string"},
+                    "frames": {"type": "string"},
+                    "out": {"type": "string"},
+                    "views": {"type": "string"},
+                    "frames_list": {"type": "string"},
+                    "strict": {"type": "boolean"}
+                },
+                "required": ["scene"]
+            }
+        },
+        {
+            "name": "export",
+            "description": "Exporta malha (.glb/.3mf/.usdz/.obj/.stl), blueprint SVG (draw), bake UV/ORM ou condition.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mode": {"type": "string", "description": "export|draw|condition|bake|trace"},
+                    "scene": {"type": "string"},
+                    "out": {"type": "string"},
+                    "quantize": {"type": "boolean"},
+                    "object": {"type": "string"},
+                    "pass": {"type": "string"}
+                },
+                "required": ["scene", "out"]
+            }
+        },
+        {
+            "name": "spec",
+            "description": "Imprime formato scene.json/frames.jsonl ou probe de GPU.",
+            "inputSchema": {"type": "object", "properties": {}}
+        }
+    ])
+}
 
 fn tools() -> Value {
     json!([
@@ -324,6 +482,84 @@ fn tools() -> Value {
                 "required": ["bbmodel", "out"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "presets",
+            "description": "Lista os 32 materiais PBR calibrados embutidos (preset:<nome>).",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        },
+        {
+            "name": "tx",
+            "description": "Snapshots transacionais O(1) de scene.json em memória (save|rollback|diff|list).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "save | rollback | diff | list"},
+                    "scene": {"type": "string", "description": "caminho do scene.json"},
+                    "tag": {"type": "string", "description": "nome opcional do snapshot"}
+                },
+                "required": ["action", "scene"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "draw",
+            "description": "Gera blueprint técnico SVG cotado em 4 vistas ortográficas (TOP, FRONT, RIGHT, ISO).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scene": {"type": "string"},
+                    "frames": {"type": "string"},
+                    "frame": {"type": "integer"},
+                    "out": {"type": "string", "description": "caminho do .svg de saída"},
+                    "objects": {"type": "string"}
+                },
+                "required": ["scene", "out"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "trace",
+            "description": "Traça imagem PNG para curvas 2D Bézier (kind: curve) em Rust puro.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "image": {"type": "string", "description": "caminho da imagem PNG"},
+                    "out": {"type": "string", "description": "caminho do JSON de saída"}
+                },
+                "required": ["image", "out"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "condition",
+            "description": "Condiciona malha (weld, LODs QEM, cascos convexos CoACD, inércia exata e estabilidade).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scene": {"type": "string"},
+                    "out": {"type": "string"},
+                    "lods": {"type": "string", "description": "ex: 0.5,0.25"},
+                    "hulls": {"type": "integer"},
+                    "quantize": {"type": "boolean"}
+                },
+                "required": ["scene"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "check_level",
+            "description": "Verifica vazamentos (leak flood-fill 3D), navmesh voxel, A* e linha de visão (LOS).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scene": {"type": "string"},
+                    "reach": {"type": "string", "description": "objA:objB"},
+                    "seed": {"type": "string", "description": "x,y,z"}
+                },
+                "required": ["scene"],
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -482,11 +718,13 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             if let Some(f) = str_arg(a, "frames")? { v.push(f); }
             if let Some(o) = str_arg(a, "out")? { v.extend(["--out".into(), o]); }
             if let Some(n) = i64_arg(a, "frame")? { v.extend(["--frame".into(), n.to_string()]); }
+            if let Some(fl) = csv_arg(a, "frames_list")? { v.extend(["--frames".into(), fl]); }
             if let Some(vs) = csv_arg(a, "views")? { v.extend(["--views".into(), vs]); }
             if let Some(o) = csv_arg(a, "objects")? { v.extend(["--objects".into(), o]); }
             if let Some(n) = int_arg(a, "size")? { v.extend(["--size".into(), n.to_string()]); }
             if let Some(n) = int_arg(a, "max_side")? { v.extend(["--max-side".into(), n.to_string()]); }
             if let Some(n) = int_arg(a, "quality")? { v.extend(["--quality".into(), n.to_string()]); }
+            if bool_arg(a, "strict", false)? { v.push("--strict".into()); }
         }
         "stage" => {
             v.extend(["stage".into(), need(a, "scene")?]);
@@ -503,6 +741,7 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             if bool_arg(a, "skip_existing", false)? { v.push("--skip-existing".into()); }
             if let Some(n) = int_arg(a, "threads")? { v.extend(["--threads".into(), n.to_string()]); }
             if let Some(vp) = str_arg(a, "video")? { v.extend(["--video".into(), vp]); }
+            if bool_arg(a, "strict", false)? { v.push("--strict".into()); }
         }
         "snapshot" => {
             v.extend(["snapshot".into(), need(a, "scene")?, "--out".into(), need(a, "out")?]);
@@ -516,6 +755,7 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             if let Some(f) = str_arg(a, "frames")? { v.push(f); }
             v.extend(["--out".into(), need(a, "out")?]);
             if let Some(n) = i64_arg(a, "frame")? { v.extend(["--frame".into(), n.to_string()]); }
+            if bool_arg(a, "quantize", false)? { v.push("--quantize".into()); }
         }
         "bake" => {
             v.extend(["bake".into(), need(a, "scene")?, "--object".into(), need(a, "object")?, "--out".into(), need(a, "out")?]);
@@ -559,6 +799,28 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
         "voxel_import_bbmodel" => {
             v.extend(["voxel".into(), "import-bbmodel".into(), need(a, "bbmodel")?, "--out".into(), need(a, "out")?]);
         }
+        "draw" => {
+            v.extend(["draw".into(), need(a, "scene")?]);
+            if let Some(f) = str_arg(a, "frames")? { v.push(f); }
+            v.extend(["--out".into(), need(a, "out")?]);
+            if let Some(n) = i64_arg(a, "frame")? { v.extend(["--frame".into(), n.to_string()]); }
+            if let Some(o) = csv_arg(a, "objects")? { v.extend(["--objects".into(), o]); }
+        }
+        "trace" => {
+            v.extend(["trace".into(), need(a, "image")?, "--out".into(), need(a, "out")?]);
+        }
+        "condition" => {
+            v.extend(["condition".into(), need(a, "scene")?]);
+            if let Some(o) = str_arg(a, "out")? { v.extend(["--out".into(), o]); }
+            if let Some(l) = str_arg(a, "lods")? { v.extend(["--lods".into(), l]); }
+            if let Some(h) = int_arg(a, "hulls")? { v.extend(["--hulls".into(), h.to_string()]); }
+            if bool_arg(a, "quantize", false)? { v.push("--quantize".into()); }
+        }
+        "check_level" => {
+            v.extend(["check-level".into(), need(a, "scene")?]);
+            if let Some(r) = str_arg(a, "reach")? { v.extend(["--reach".into(), r]); }
+            if let Some(s) = str_arg(a, "seed")? { v.extend(["--seed".into(), s]); }
+        }
         _ => return Err(format!("ferramenta sem subprocesso: {name}")),
     }
     if let Some(k) = a.keys().find(|k| !tool_keys(name).contains(&k.as_str())) {
@@ -572,11 +834,15 @@ fn tool_keys(name: &str) -> &'static [&'static str] {
         "inspect" => &["scene", "frames", "frame", "object"],
         "check" => &["scene", "frames", "frame", "profile", "max_tris", "objects"],
         "measure" => &["scene", "frames", "frame", "action", "objects"],
-        "look" => &["scene", "frames", "frame", "out", "views", "objects", "size", "max_side", "quality"],
+        "look" => &["scene", "frames", "frame", "frames_list", "out", "views", "objects", "size", "max_side", "quality", "strict"],
         "stage" => &["scene", "out", "frames_out", "view", "preset", "objects"],
-        "render" => &["scene", "frames", "out", "only", "every", "skip_existing", "threads", "video"],
+        "render" => &["scene", "frames", "out", "only", "every", "skip_existing", "threads", "video", "strict"],
         "snapshot" => &["scene", "out", "width", "height", "samples", "quality", "return_image"],
-        "export" => &["scene", "frames", "out", "frame"],
+        "export" => &["scene", "frames", "out", "frame", "quantize"],
+        "draw" => &["scene", "frames", "frame", "out", "objects"],
+        "trace" => &["image", "out"],
+        "condition" => &["scene", "out", "lods", "hulls", "quantize"],
+        "check_level" => &["scene", "reach", "seed"],
         "bake" => &["scene", "object", "pass", "size", "out"],
         "bake_sim" => &["scene", "frames", "out"],
         "edit" => &["spec", "out"],
@@ -681,8 +947,66 @@ fn call_tool(name: &str, args: &Map<String, Value>, read_only: bool) -> Value {
                 Err(e) => text(e, true),
             }
         }
-        "inspect" | "check" | "measure" | "stage" | "render" | "export" | "bake" | "bake_sim" | "edit"
-        | "edit_scene" | "voxel_init" | "voxel_info" | "voxel_equip" | "voxel_add_cube" | "voxel_add_accessory"
+        "presets" => text(serde_json::to_string_pretty(&crate::presets::list_presets_json()).unwrap_or_default(), false),
+        "tx" => handle_tx(args, read_only),
+        "inspect" => {
+            if let Some(mode) = args.get("mode").and_then(|v| v.as_str()) {
+                return match mode {
+                    "presets" => call_tool("presets", args, read_only),
+                    "check" => call_tool("check", args, read_only),
+                    "measure" => call_tool("measure", args, read_only),
+                    "check_level" => call_tool("check_level", args, read_only),
+                    _ => {
+                        let mut a = args.clone();
+                        a.remove("mode");
+                        call_tool("inspect", &a, read_only)
+                    }
+                };
+            }
+            match (need(args, "scene"), str_arg(args, "frames"), i64_arg(args, "frame"), str_arg(args, "object")) {
+                (Ok(sp), Ok(fp), Ok(fr), Ok(obj)) => {
+                    match crate::inspect::run_inspect(&sp, fp.as_deref(), fr, obj.as_deref()) {
+                        Ok(v) => text(serde_json::to_string_pretty(&v).unwrap_or_default(), false),
+                        Err(e) => text(format!("{e:#}"), true),
+                    }
+                }
+                _ => match command_args(name, args) {
+                    Ok(a) => run_self(&a),
+                    Err(e) => text(e, true),
+                },
+            }
+        }
+        "render" => {
+            if let Some(mode) = args.get("mode").and_then(|v| v.as_str()) {
+                let mut a = args.clone();
+                a.remove("mode");
+                if mode == "look" {
+                    return call_tool("look", &a, read_only);
+                }
+                return call_tool("render", &a, read_only);
+            }
+            match command_args(name, args) {
+                Ok(a) => run_self(&a),
+                Err(e) => text(e, true),
+            }
+        }
+        "export" => {
+            if let Some(mode) = args.get("mode").and_then(|v| v.as_str()) {
+                let mut a = args.clone();
+                a.remove("mode");
+                return match mode {
+                    "draw" | "condition" | "bake" | "trace" => call_tool(mode, &a, read_only),
+                    _ => call_tool("export", &a, read_only),
+                };
+            }
+            match command_args(name, args) {
+                Ok(a) => run_self(&a),
+                Err(e) => text(e, true),
+            }
+        }
+        "check" | "measure" | "stage" | "bake" | "bake_sim" | "edit"
+        | "edit_scene" | "draw" | "trace" | "condition" | "check_level"
+        | "voxel_init" | "voxel_info" | "voxel_equip" | "voxel_add_cube" | "voxel_add_accessory"
         | "voxel_paint" | "voxel_export" | "voxel_import_bbmodel" => match command_args(name, args) {
             Ok(a) => run_self(&a),
             Err(e) => text(e, true),
@@ -699,7 +1023,12 @@ fn error(id: Value, code: i64, msg: impl Into<String>) -> Value {
 }
 
 /// Uma mensagem já decodificada → resposta. Notificações (sem `id`) não têm resposta.
+#[allow(dead_code)]
 fn handle(req: &Value, read_only: bool) -> Option<Value> {
+    handle_opts(req, read_only, false)
+}
+
+fn handle_opts(req: &Value, read_only: bool, compact: bool) -> Option<Value> {
     let Some(obj) = req.as_object() else { return Some(error(Value::Null, -32600, "requisição inválida")) };
     let id = obj.get("id").cloned();
     let Some(method) = obj.get("method").and_then(|m| m.as_str()) else {
@@ -718,7 +1047,7 @@ fn handle(req: &Value, read_only: bool) -> Option<Value> {
             }),
         ),
         "ping" => reply(id, json!({})),
-        "tools/list" => reply(id, json!({"tools": tools()})),
+        "tools/list" => reply(id, json!({"tools": if compact { compact_tools() } else { tools() }})),
         "tools/call" => {
             let Some(name) = params.get("name").and_then(|n| n.as_str()) else {
                 return Some(error(id, -32602, "tools/call sem \"name\""));
@@ -796,23 +1125,33 @@ fn handle(req: &Value, read_only: bool) -> Option<Value> {
 }
 
 /// Uma linha do stdin → resposta (ou nada).
+#[allow(dead_code)]
 fn handle_line(line: &str, read_only: bool) -> Option<Value> {
+    handle_line_opts(line, read_only, false)
+}
+
+fn handle_line_opts(line: &str, read_only: bool, compact: bool) -> Option<Value> {
     if line.trim().is_empty() {
         return None;
     }
     match serde_json::from_str::<Value>(line) {
         Ok(Value::Array(_)) => Some(error(Value::Null, -32600, "lotes JSON-RPC não são aceitos")),
-        Ok(v) => handle(&v, read_only),
+        Ok(v) => handle_opts(&v, read_only, compact),
         Err(e) => Some(error(Value::Null, -32700, format!("JSON inválido: {e}"))),
     }
 }
 
 /// Laço do servidor: lê mensagens do stdin até fechar, responde no stdout.
+#[allow(dead_code)]
 pub fn run(read_only: bool) -> anyhow::Result<()> {
+    run_opts(read_only, false)
+}
+
+pub fn run_opts(read_only: bool, compact: bool) -> anyhow::Result<()> {
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
     for line in stdin.lock().lines() {
-        if let Some(r) = handle_line(&line?, read_only) {
+        if let Some(r) = handle_line_opts(&line?, read_only, compact) {
             writeln!(out, "{r}")?;
             out.flush()?;
         }
@@ -930,5 +1269,33 @@ mod tests {
         assert!(command_args("render", &a(r#"{"scene":"s","frames":"f","quality":3}"#)).unwrap_err().contains("quality"));
         let r = handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"render","arguments":{}}}"#, false).unwrap();
         assert_eq!(r["result"]["isError"], true);
+    }
+
+    #[test]
+    fn mcp_compact_tx_e_presets() {
+        let comp = handle_line_opts(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, false, true).unwrap();
+        assert_eq!(comp["result"]["tools"].as_array().unwrap().len(), 6);
+
+        let pr = handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"presets","arguments":{}}}"#, true).unwrap();
+        assert_eq!(pr["result"]["isError"], false);
+        assert!(pr["result"]["content"][0]["text"].as_str().unwrap().contains("brushed_steel"));
+
+        // Transações O(1) save -> edit -> diff -> rollback
+        let tmp = std::env::temp_dir().join(format!("lampiao_tx_test_{}.json", std::process::id()));
+        let orig = r#"{"width":64,"height":64,"objects":[]}"#;
+        std::fs::write(&tmp, orig).unwrap();
+        let p = tmp.to_string_lossy().to_string();
+
+        let s1 = handle_line(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"tx","arguments":{"action":"save","scene":p,"tag":"v0"}}}).to_string(), false).unwrap();
+        assert_eq!(s1["result"]["isError"], false);
+        std::fs::write(&tmp, r#"{"width":128,"height":64,"objects":[]}"#).unwrap();
+
+        let df = handle_line(&json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"tx","arguments":{"action":"diff","scene":p,"tag":"v0"}}}).to_string(), false).unwrap();
+        assert_eq!(df["result"]["isError"], false);
+
+        let rb = handle_line(&json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"tx","arguments":{"action":"rollback","scene":p,"tag":"v0"}}}).to_string(), false).unwrap();
+        assert_eq!(rb["result"]["isError"], false);
+        assert_eq!(std::fs::read_to_string(&tmp).unwrap(), orig);
+        let _ = std::fs::remove_file(&tmp);
     }
 }

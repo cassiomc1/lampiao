@@ -61,14 +61,22 @@ pub struct Stats {
 
 /// Formato pela extensão do destino.
 pub fn write(path: &str, sc: &ExpScene) -> Result<(Vec<(String, Vec<u8>)>, Stats)> {
+    write_opts(path, sc, false)
+}
+
+/// Formato pela extensão do destino, com opção `quantize` (`KHR_mesh_quantization` em `.glb`).
+pub fn write_opts(path: &str, sc: &ExpScene, quantize: bool) -> Result<(Vec<(String, Vec<u8>)>, Stats)> {
     anyhow::ensure!(sc.objs.iter().any(|o| o.parts.iter().any(|(m, _)| !m.i.is_empty())), "export: nenhuma malha para gravar");
     let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     match ext.as_str() {
-        "glb" => glb(sc).map(|(b, s)| (vec![(path.to_string(), b)], s)),
+        "glb" => glb_opts(sc, quantize).map(|(b, s)| (vec![(path.to_string(), b)], s)),
         "obj" => obj(path, sc),
         "ply" => ply(sc).map(|(b, s)| (vec![(path.to_string(), b)], s)),
         "stl" => stl(sc).map(|(b, s)| (vec![(path.to_string(), b)], s)),
-        _ => bail!("export: extensão \"{ext}\" (use .glb, .obj, .ply ou .stl)"),
+        "3mf" => threemf(sc).map(|(b, s)| (vec![(path.to_string(), b)], s)),
+        "usdz" => usdz(sc).map(|(b, s)| (vec![(path.to_string(), b)], s)),
+        "usda" => usda(sc).map(|(b, s)| (vec![(path.to_string(), b)], s)),
+        _ => bail!("export: extensão \"{ext}\" (use .glb, .obj, .ply, .stl, .3mf, .usda ou .usdz)"),
     }
 }
 
@@ -122,17 +130,20 @@ fn baked(sc: &ExpScene, mut each: impl FnMut(&str, usize, &[Vertex], &[[u32; 3]]
 
 // ------------------------------------------------------------------ GLB
 
-fn glb(sc: &ExpScene) -> Result<(Vec<u8>, Stats)> {
+fn glb_opts(sc: &ExpScene, quantize: bool) -> Result<(Vec<u8>, Stats)> {
     let mut bin: Vec<u8> = Vec::new();
     let mut views: Vec<Value> = Vec::new();
     let mut acc: Vec<Value> = Vec::new();
-    let mut view = |bin: &mut Vec<u8>, data: &[u8], target: Option<u32>| -> usize {
+    let mut view_stride = |bin: &mut Vec<u8>, data: &[u8], target: Option<u32>, stride: Option<u32>| -> usize {
         while bin.len() % 4 != 0 {
             bin.push(0);
         }
         let mut v = json!({"buffer": 0, "byteOffset": bin.len(), "byteLength": data.len()});
         if let Some(t) = target {
             v["target"] = json!(t);
+        }
+        if let Some(s) = stride {
+            v["byteStride"] = json!(s);
         }
         bin.extend_from_slice(data);
         views.push(v);
@@ -158,17 +169,41 @@ fn glb(sc: &ExpScene) -> Result<(Vec<u8>, Stats)> {
                     }
                     used_mats[*mat] = true;
                     let (lo, hi) = md.bounds();
-                    let pos: Vec<u8> = md.v.iter().flat_map(|v| bytemuck::cast_slice::<f32, u8>(&v.pos).to_vec()).collect();
-                    let nrm: Vec<u8> = md.v.iter().flat_map(|v| bytemuck::cast_slice::<f32, u8>(&v.nrm).to_vec()).collect();
-                    let uv: Vec<u8> = md.v.iter().flat_map(|v| bytemuck::cast_slice::<f32, u8>(&v.uv).to_vec()).collect();
-                    let a_pos = view(&mut bin, &pos, Some(34962));
-                    let a_nrm = view(&mut bin, &nrm, Some(34962));
-                    let a_uv = view(&mut bin, &uv, Some(34962));
-                    let a_ix = view(&mut bin, bytemuck::cast_slice(&md.i), Some(34963));
                     let n = md.v.len();
+                    let pos: Vec<u8> = md.v.iter().flat_map(|v| bytemuck::cast_slice::<f32, u8>(&v.pos).to_vec()).collect();
+                    let a_pos = view_stride(&mut bin, &pos, Some(34962), None);
+                    let (a_nrm, nrm_ct, nrm_norm) = if quantize {
+                        let mut nbytes = Vec::with_capacity(n * 4);
+                        for v in &md.v {
+                            let q = |x: f32| (x.clamp(-1.0, 1.0) * 127.0).round() as i8 as u8;
+                            nbytes.extend_from_slice(&[q(v.nrm[0]), q(v.nrm[1]), q(v.nrm[2]), 0]);
+                        }
+                        let vi = view_stride(&mut bin, &nbytes, Some(34962), Some(4));
+                        (vi, 5120u32, true)
+                    } else {
+                        let nrm: Vec<u8> = md.v.iter().flat_map(|v| bytemuck::cast_slice::<f32, u8>(&v.nrm).to_vec()).collect();
+                        (view_stride(&mut bin, &nrm, Some(34962), None), 5126u32, false)
+                    };
+                    let (a_uv, uv_ct, uv_norm) = if quantize {
+                        let mut ubytes = Vec::with_capacity(n * 4);
+                        for v in &md.v {
+                            let q = |x: f32| (x.clamp(0.0, 1.0) * 65535.0).round() as u16;
+                            ubytes.extend_from_slice(&q(v.uv[0]).to_le_bytes());
+                            ubytes.extend_from_slice(&q(v.uv[1]).to_le_bytes());
+                        }
+                        (view_stride(&mut bin, &ubytes, Some(34962), None), 5123u32, true)
+                    } else {
+                        let uv: Vec<u8> = md.v.iter().flat_map(|v| bytemuck::cast_slice::<f32, u8>(&v.uv).to_vec()).collect();
+                        (view_stride(&mut bin, &uv, Some(34962), None), 5126u32, false)
+                    };
+                    let a_ix = view_stride(&mut bin, bytemuck::cast_slice(&md.i), Some(34963), None);
                     acc.push(json!({"bufferView": a_pos, "componentType": 5126, "count": n, "type": "VEC3", "min": lo.to_array(), "max": hi.to_array()}));
-                    acc.push(json!({"bufferView": a_nrm, "componentType": 5126, "count": n, "type": "VEC3"}));
-                    acc.push(json!({"bufferView": a_uv, "componentType": 5126, "count": n, "type": "VEC2"}));
+                    let mut nrm_acc = json!({"bufferView": a_nrm, "componentType": nrm_ct, "count": n, "type": "VEC3"});
+                    if nrm_norm { nrm_acc["normalized"] = json!(true); }
+                    acc.push(nrm_acc);
+                    let mut uv_acc = json!({"bufferView": a_uv, "componentType": uv_ct, "count": n, "type": "VEC2"});
+                    if uv_norm { uv_acc["normalized"] = json!(true); }
+                    acc.push(uv_acc);
                     acc.push(json!({"bufferView": a_ix, "componentType": 5125, "count": md.i.len(), "type": "SCALAR"}));
                     let b = acc.len() - 4;
                     prims.push(json!({"attributes": {"POSITION": b, "NORMAL": b + 1, "TEXCOORD_0": b + 2}, "indices": b + 3, "material": mat}));
@@ -199,6 +234,9 @@ fn glb(sc: &ExpScene) -> Result<(Vec<u8>, Stats)> {
     let mut img_of: HashMap<usize, usize> = HashMap::new();
     let mut any_nearest = false;
     let mut ext_used: Vec<&str> = Vec::new();
+    if quantize {
+        ext_used.push("KHR_mesh_quantization");
+    }
     let mut materials = Vec::new();
     for (k, m) in sc.mats.iter().enumerate() {
         let samp_ix = if m.nearest { 1usize } else { 0usize };
@@ -214,7 +252,7 @@ fn glb(sc: &ExpScene) -> Result<(Vec<u8>, Stats)> {
                 ix
             } else {
                 let (b, mime) = img_bytes(&sc.imgs[i])?;
-                let v = view(bin, &b, None);
+                let v = view_stride(bin, &b, None, None);
                 images.push(json!({"bufferView": v, "mimeType": mime}));
                 let ix = images.len() - 1;
                 img_of.insert(i, ix);
@@ -459,6 +497,190 @@ fn stl(sc: &ExpScene) -> Result<(Vec<u8>, Stats)> {
     Ok((out, st))
 }
 
+// ------------------------------------------------------------------ ZIP (Store, sem dependências, alinhamento 64B para USDZ)
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+fn zip_store(entries: &[(&str, &[u8])], align64: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for &(name, data) in entries {
+        let name_b = name.as_bytes();
+        let crc = crc32(data);
+        let len = data.len() as u32;
+        let local_off = out.len() as u32;
+
+        // Para USDZ, o início dos bytes do arquivo deve ser múltiplo de 64 bytes (usando campo extra)
+        let extra_len = if align64 {
+            let data_start = out.len() + 30 + name_b.len();
+            let rem = data_start % 64;
+            if rem == 0 { 0 } else { 64 - rem }
+        } else {
+            0
+        };
+        let extra = vec![0u8; extra_len];
+
+        // Local file header
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes()); // version
+        out.extend_from_slice(&0u16.to_le_bytes());  // flags
+        out.extend_from_slice(&0u16.to_le_bytes());  // method = STORE
+        out.extend_from_slice(&0u16.to_le_bytes());  // mod time
+        out.extend_from_slice(&0u16.to_le_bytes());  // mod date
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(extra.len() as u16).to_le_bytes());
+        out.extend_from_slice(name_b);
+        out.extend_from_slice(&extra);
+        out.extend_from_slice(data);
+
+        // Central directory header
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&len.to_le_bytes());
+        central.extend_from_slice(&len.to_le_bytes());
+        central.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&local_off.to_le_bytes());
+        central.extend_from_slice(name_b);
+    }
+    let cd_off = out.len() as u32;
+    let cd_sz = central.len() as u32;
+    out.extend_from_slice(&central);
+    // End of central directory
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_sz.to_le_bytes());
+    out.extend_from_slice(&cd_off.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+// ------------------------------------------------------------------ 3MF (Impressão 3D com unidades em milímetros)
+
+fn threemf(sc: &ExpScene) -> Result<(Vec<u8>, Stats)> {
+    use std::fmt::Write;
+    let mut xml = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="1" type="model">
+      <mesh>
+        <vertices>
+"#,
+    );
+    let mut tris_xml = String::new();
+    let mut base_v = 0u32;
+    let st = baked(sc, |_, _, v, t| {
+        for x in v {
+            // Lampião usa metros -> 3MF em milímetros (× 1000)
+            let _ = writeln!(
+                xml,
+                "          <vertex x=\"{:.4}\" y=\"{:.4}\" z=\"{:.4}\"/>",
+                x.pos[0] * 1000.0,
+                x.pos[1] * 1000.0,
+                x.pos[2] * 1000.0
+            );
+        }
+        for &[a, b, c] in t {
+            let _ = writeln!(
+                tris_xml,
+                "          <triangle v1=\"{}\" v2=\"{}\" v3=\"{}\"/>",
+                base_v + a,
+                base_v + b,
+                base_v + c
+            );
+        }
+        base_v += v.len() as u32;
+    });
+    xml.push_str("        </vertices>\n        <triangles>\n");
+    xml.push_str(&tris_xml);
+    xml.push_str("        </triangles>\n      </mesh>\n    </object>\n  </resources>\n  <build>\n    <item objectid=\"1\"/>\n  </build>\n</model>\n");
+
+    let content_types = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>
+</Types>
+"#;
+    let rels = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>
+</Relationships>
+"#;
+    let zip = zip_store(
+        &[
+            ("[Content_Types].xml", content_types.as_bytes()),
+            ("_rels/.rels", rels.as_bytes()),
+            ("3D/3dmodel.model", xml.as_bytes()),
+        ],
+        false,
+    );
+    Ok((zip, st))
+}
+
+// ------------------------------------------------------------------ USDA / USDZ (OpenUSD + 64-byte aligned ZIP)
+
+fn usda(sc: &ExpScene) -> Result<(Vec<u8>, Stats)> {
+    use std::fmt::Write;
+    let mut s = String::from("#usda 1.0\n(\n    defaultPrim = \"Scene\"\n    metersPerUnit = 1\n    upAxis = \"Z\"\n)\n\ndef Xform \"Scene\"\n{\n");
+    let mut idx = 0usize;
+    let st = baked(sc, |name, _mi, v, t| {
+        idx += 1;
+        let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        let _ = writeln!(s, "    def Mesh \"{safe}_{idx}\"\n    {{");
+        let _ = write!(s, "        int[] faceVertexCounts = [");
+        for (i, _) in t.iter().enumerate() {
+            if i > 0 { s.push_str(", "); }
+            s.push('3');
+        }
+        s.push_str("]\n        int[] faceVertexIndices = [");
+        for (i, &[a, b, c]) in t.iter().enumerate() {
+            if i > 0 { s.push_str(", "); }
+            let _ = write!(s, "{a}, {b}, {c}");
+        }
+        s.push_str("]\n        point3f[] points = [");
+        for (i, x) in v.iter().enumerate() {
+            if i > 0 { s.push_str(", "); }
+            let _ = write!(s, "({:.5}, {:.5}, {:.5})", x.pos[0], x.pos[1], x.pos[2]);
+        }
+        s.push_str("]\n    }\n");
+    });
+    s.push_str("}\n");
+    Ok((s.into_bytes(), st))
+}
+
+fn usdz(sc: &ExpScene) -> Result<(Vec<u8>, Stats)> {
+    let (usda_bytes, st) = usda(sc)?;
+    let zip = zip_store(&[("scene.usda", &usda_bytes)], true);
+    Ok((zip, st))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -622,5 +844,34 @@ mod tests {
         for e in ["glb", "obj", "ply", "stl"] {
             assert!(write(&format!("x.{e}"), &vazio).is_err(), "{e}");
         }
+    }
+
+    #[test]
+    fn exporta_3mf_usdz_alinhado_64b_e_glb_quantizado() {
+        let sc = cena();
+        // 1. 3MF contém cabeçalho ZIP e XML de modelo em milímetros
+        let (f3, st3) = write("out.3mf", &sc).unwrap();
+        assert!(st3.triangles > 0);
+        assert!(f3[0].1.starts_with(b"PK\x03\x04"));
+        let as_str = String::from_utf8_lossy(&f3[0].1);
+        assert!(as_str.contains("unit=\"millimeter\""));
+
+        // 2. USDZ é ZIP STORE com início de dados de `scene.usda` alinhado a 64 bytes
+        let (fu, stu) = write("out.usdz", &sc).unwrap();
+        assert!(stu.triangles > 0);
+        let z = &fu[0].1;
+        assert!(z.starts_with(b"PK\x03\x04"));
+        let name_len = u16::from_le_bytes([z[26], z[27]]) as usize;
+        let extra_len = u16::from_le_bytes([z[28], z[29]]) as usize;
+        let data_start = 30 + name_len + extra_len;
+        assert_eq!(data_start % 64, 0, "USDZ data_start={data_start} não é múltiplo de 64");
+        assert!(z[data_start..].starts_with(b"#usda 1.0"));
+
+        // 3. GLB quantizado (KHR_mesh_quantization) menor que o padrão e contém extensão declarada
+        let (fq, _) = write_opts("out_q.glb", &sc, true).unwrap();
+        let (fnorm, _) = write_opts("out_n.glb", &sc, false).unwrap();
+        assert!(fq[0].1.len() < fnorm[0].1.len(), "GLB quantizado deve ser menor");
+        let glb_txt = String::from_utf8_lossy(&fq[0].1);
+        assert!(glb_txt.contains("KHR_mesh_quantization"));
     }
 }

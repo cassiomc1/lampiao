@@ -130,6 +130,15 @@ pub struct Post {
     /// iluminação global de um rebatimento por tela (SSGI, como o "bounce" do Cycles): força 0..1 (0 = desliga)
     #[serde(default)]
     pub gi: f32,
+    /// modo de GI no raster: "ssgi" (padrão) ou "sdf" (multi-bounce SDF/SHaRC aproximado)
+    #[serde(default = "d_gi_mode")]
+    pub gi_mode: String,
+    /// path: reconstrução rápida edge-preserving para poucos samples (1–8 spp)
+    #[serde(default)]
+    pub reconstruct: bool,
+    /// path: upscaling espacial 2x guiado por bordas
+    #[serde(default)]
+    pub upscale: bool,
     /// film transparente (Cycles: Film > Transparent): o fundo do PNG sai com alfa 0
     #[serde(default)]
     pub transparent: bool,
@@ -206,9 +215,10 @@ fn d_bounce() -> f32 { 0.02 }
 fn d_fog_steps() -> u32 { 48 }
 fn d_shadow_res() -> u32 { 1024 }
 fn d_mist() -> [f32; 2] { [5.0, 25.0] }
+fn d_gi_mode() -> String { "ssgi".into() }
 impl Default for Post {
     fn default() -> Self {
-        Post { bloom: d_bloom(), bloom_threshold: d_bloom_th(), look: d_look(), bounce: d_bounce(), gi: 0.0, transparent: false, fog_steps: d_fog_steps(), shadow_res: d_shadow_res(), shadow_layers: d_shadow_layers(), fog_border_dark: false, sky_probes: d_sky_probes(), motion_blur: 0.0, mb_samples: d_mb_samples(), outline: 0.0, outline_px: d_outline_px(), gravity: 1.0, outline_color: [0.0; 3], engine: d_engine(), samples: d_samples(), max_bounces: d_max_bounces(), clamp: d_clamp(), denoise: true, aov: Vec::new(), mist: d_mist(), caustics: false, denoise_passes: d_dn_passes(), noise_threshold: 0.0, time_limit: 0.0 }
+        Post { bloom: d_bloom(), bloom_threshold: d_bloom_th(), look: d_look(), bounce: d_bounce(), gi: 0.0, gi_mode: d_gi_mode(), reconstruct: false, upscale: false, transparent: false, fog_steps: d_fog_steps(), shadow_res: d_shadow_res(), shadow_layers: d_shadow_layers(), fog_border_dark: false, sky_probes: d_sky_probes(), motion_blur: 0.0, mb_samples: d_mb_samples(), outline: 0.0, outline_px: d_outline_px(), gravity: 1.0, outline_color: [0.0; 3], engine: d_engine(), samples: d_samples(), max_bounces: d_max_bounces(), clamp: d_clamp(), denoise: true, aov: Vec::new(), mist: d_mist(), caustics: false, denoise_passes: d_dn_passes(), noise_threshold: 0.0, time_limit: 0.0 }
     }
 }
 
@@ -289,6 +299,12 @@ pub struct Material {
     pub aniso: f32,
     #[serde(default)]
     pub thin_film: f32,
+    /// preset PBR calibrado (ex.: "brushed_steel", "oak_wood", "glass_clear") — `lampiao presets` lista todos
+    #[serde(default)]
+    pub preset: Option<String>,
+    /// expressão compacta de shader inline (ex.: "g=noise(pos*6); rough=0.1+g*0.5") compilada para `nodes` + `out`
+    #[serde(default)]
+    pub shader: Option<String>,
 }
 fn d_bump_dist() -> f32 { 0.01 }
 fn d_ior() -> f32 { 1.45 }
@@ -372,6 +388,9 @@ pub enum Kind {
         /// retarget: transfere uma animação de outro GLB para este esqueleto
         #[serde(default)]
         retarget: Option<crate::anim::RetargetSpec>,
+        /// modo de skinning: "lbs" (padrão) ou "cor" (Center-of-Rotation, evita colapso candy-wrapper)
+        #[serde(default = "d_skinning")]
+        skinning: String,
     },
     Text {
         body: String,
@@ -452,7 +471,24 @@ pub enum Kind {
         #[serde(default)]
         seed: u32,
     },
+    /// 3D Gaussian Splatting (.ply 3DGS ou splats inline; estilo "gaussian" ou "brush" pictórico)
+    Splat {
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        splats: Vec<crate::splat::SplatItem>,
+        #[serde(default = "d_splat_style")]
+        style: String,
+        #[serde(default = "d_one")]
+        scale_mult: f32,
+        #[serde(default = "d_max_splats")]
+        max_splats: usize,
+        mat: Option<String>,
+    },
 }
+fn d_skinning() -> String { "lbs".into() }
+fn d_splat_style() -> String { "gaussian".into() }
+fn d_max_splats() -> usize { 10_000 }
 fn d_hair_segs() -> u32 { 5 }
 fn yes() -> bool { true }
 fn d_curve_res() -> u32 { 24 }
@@ -479,6 +515,17 @@ pub enum Prim {
         r: f32,
         #[serde(default = "d_segs")]
         segs: u32,
+    },
+    /// rocha procedural SDF com rede de fraturas (joint-set fracture, inspirado em loverocks)
+    Rock {
+        #[serde(default = "d_rock_r")]
+        radius: f32,
+        #[serde(default)]
+        seed: u32,
+        #[serde(default = "d_rock_detail")]
+        detail: u32,
+        #[serde(default = "d_rock_frac")]
+        fractures: u32,
     },
     /// malha bruta (ponte do Blender): u32 nv, u32 ni, nv×(pos3, nrm3, uv2) f32, ni×u32 — little-endian
     Raw { path: String },
@@ -513,6 +560,9 @@ pub enum Prim {
 }
 
 fn d_up_y() -> crate::import::Up { crate::import::Up::Y }
+fn d_rock_r() -> f32 { 0.6 }
+fn d_rock_detail() -> u32 { 2 }
+fn d_rock_frac() -> u32 { 3 }
 
 impl Prim {
     /// Arquivo importado (caminho, formato, eixo para cima).
@@ -554,6 +604,9 @@ pub struct Object {
     /// restrições (constraints) avaliadas após o parentesco em ordem topológica
     #[serde(default)]
     pub constraints: Vec<crate::constraints::Constraint>,
+    /// posicionamento relacional (ex.: {"on": "floor", "align": {"x": "center"}})
+    #[serde(default)]
+    pub place: Option<crate::place::PlaceSpec>,
     #[serde(flatten)]
     pub kind: Kind,
 }
@@ -613,7 +666,13 @@ pub struct Body {
     pub vel: [f32; 3],
     #[serde(default)]
     pub spin: [f32; 3],
+    /// forma avançada de colisor: "convex_hulls" (decomposição convexa estilo CoACD) ou padrão
+    #[serde(default)]
+    pub shape: Option<String>,
+    #[serde(default = "d_max_hulls")]
+    pub max_hulls: usize,
 }
+fn d_max_hulls() -> usize { 8 }
 fn d_active() -> String { "active".into() }
 fn d_bounce_b() -> f32 { 0.35 }
 fn d_friction() -> f32 { 0.5 }

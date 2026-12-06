@@ -547,3 +547,16 @@ project point that uses another program — a new scene goes straight into `scen
 
 `bpy.ops.render.render` becomes an exporter of the evaluated frame state: transforms (F-Curves, constraints, parenting), visibility, camera (lens, DOF), lights, materials (Principled/Emission/cel; textures), world (HDRI, Light Path "Is Camera Ray"), AgX look, bone pose of any armature (including code-built ones) and shape key weights. Common meshes become `prim: raw`; armatures (with child meshes) and meshes with shape keys become rest-pose GLB + `bones`/`morph` per frame. `add_ink` outline shells become post outline (`post.outline`). The path requested by the script gets a temporary 1×1 JPEG (the script can check the file); `--no-lugar` makes lampião write real frames there.
 Limits: animated modifiers other than armature/shape keys come out frozen; arbitrary material nodes (noise, procedural wood) become average color; per-frame 3D text change is not tracked.
+
+## Agent Extensions (Presets, Shader Shorthand, Placement, Conditioning & Verification)
+
+- **Calibrated PBR Presets (`preset:<name>`):** Any object can set `"mat": "preset:brushed_steel"` directly, or a material can inherit from `"preset": "ceramic_glazed"` and override fields. Run `lampiao presets` to list all 32 built-in materials.
+- **Inline Shader Shorthand (`Material.shader`):** Compact expressions compiled automatically to `nodes` + `out` (works in both `raster` and `path`), e.g.:
+  `"shader": "g=noise(pos*6, detail=4); base=mix(base, rgb(0.1,0.3,0.8), g); rough=clamp(0.1+g*0.5, 0.05, 0.95)"`.
+- **Relational Placement (`Object.place`):** `"place": {"on": "floor", "align": {"x": "center", "y": "min"}, "gap": 0.0, "offset": [0,0,0]}` (also supports `"under"` and `"target"`). Resolved topologically before rendering/export.
+- **Semantic Selectors (`bevel` / `crease`):** Optional `"selector"` (`all`, `top`, `bottom`, `sides`, `vertical`, `top_rim`, `bottom_rim`, `outer_rim`) selects edges geometrically without fragile vertex indices.
+- **Procedural SDF Rock (`prim: "rock"` / Geometry Node `rock`):** `{"prim": "rock", "radius": 0.6, "seed": 7, "detail": 2, "fractures": 3}`.
+- **3D Gaussian Splatting (`kind: "splat"`):** `{"kind": "splat", "path": "scene.ply", "style": "gaussian"|"brush", "scale_mult": 1.0, "max_splats": 10000}` (or inline `splats`).
+- **CoR Skinning & CoACD Colliders:** Set `"skinning": "cor"` on `kind: "glb"` for Center-of-Rotation skinning (avoids LBS candy-wrapper collapse), and `"shape": "convex_hulls", "max_hulls": 8` on `rigid` for CoACD-style compound colliders.
+- **Post-Processing Extensions:** `post.gi_mode: "ssgi"|"sdf"`, `post.reconstruct: true` (low-spp guided denoising), `post.upscale: true` (2× spatial upscaling in `path`).
+- **CLI & MCP Tools:** `render --strict` / `look --frames 1,8,16 --strict` (mathematical render oracle), `export --quantize` (`KHR_mesh_quantization` `.glb`, `.3mf`, `.usda`, 64-byte aligned `.usdz`), `bake --pass orm`, `condition` (weld + LODs + CoACD hulls + Blow & Binstock inertia + stability), `draw` (4-view dimensioned SVG), `trace` (PNG→Bezier 2D curves), `check-level` (voxel leak flood-fill, navmesh + A\*, LOS), `worker` (persistent JSON-lines), and `mcp --compact` (6-tool schema < 900 tokens + O(1) `tx` snapshots).

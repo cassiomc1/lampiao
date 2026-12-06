@@ -1,0 +1,312 @@
+//! Inspeção visual multi-ângulo (`lampiao look`): renderiza a cena (ou objetos filtrados)
+//! a partir de ângulos nomeados (`iso`, `front`, `right`, `top`, `back`, `left`, `bottom`,
+//! `iso_back`, `camera`) e compõe um contact sheet JPEG com rótulos embutidos — sem ffmpeg.
+
+use crate::inspect::{angle_dir, eval_scene, frame_camera, obj_world_aabb, select_exp_objects, Aabb};
+use crate::{curves, gpu, scene, world};
+use anyhow::{bail, Context, Result};
+use glam::Vec3;
+use image::{imageops::FilterType, DynamicImage, Rgb, RgbImage};
+use serde_json::{json, Value};
+use std::path::Path;
+
+/// Fonte bitmap 5x7 (1 byte por linha, 5 bits mais significativos da esquerda para a direita).
+const GLYPHS: &[(char, [u8; 7])] = &[
+    ('A', [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11]),
+    ('B', [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E]),
+    ('C', [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E]),
+    ('D', [0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E]),
+    ('E', [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F]),
+    ('F', [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10]),
+    ('G', [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F]),
+    ('H', [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11]),
+    ('I', [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E]),
+    ('J', [0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C]),
+    ('K', [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11]),
+    ('L', [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F]),
+    ('M', [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11]),
+    ('N', [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11]),
+    ('O', [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E]),
+    ('P', [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10]),
+    ('Q', [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D]),
+    ('R', [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11]),
+    ('S', [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E]),
+    ('T', [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04]),
+    ('U', [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E]),
+    ('V', [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04]),
+    ('W', [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11]),
+    ('X', [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11]),
+    ('Y', [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04]),
+    ('Z', [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F]),
+    ('0', [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E]),
+    ('1', [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E]),
+    ('2', [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F]),
+    ('3', [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E]),
+    ('4', [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02]),
+    ('5', [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E]),
+    ('6', [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E]),
+    ('7', [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08]),
+    ('8', [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E]),
+    ('9', [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C]),
+    ('-', [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00]),
+    ('_', [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F]),
+    ('.', [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C]),
+    (':', [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00]),
+    ('/', [0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10]),
+    ('+', [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00]),
+];
+
+const FONT_SCALE: u32 = 2;
+const BAR_H: u32 = 7 * FONT_SCALE + 8;
+
+fn draw_label(img: &mut RgbImage, x0: u32, y0: u32, text: &str, color: Rgb<u8>) {
+    let mut x = x0;
+    for ch in text.to_ascii_uppercase().chars() {
+        if let Some((_, rows)) = GLYPHS.iter().find(|(c, _)| *c == ch) {
+            for (ry, row) in rows.iter().enumerate() {
+                for cx in 0..5u32 {
+                    if row & (0x10 >> cx) != 0 {
+                        for dy in 0..FONT_SCALE {
+                            for dx in 0..FONT_SCALE {
+                                let (px, py) = (x + cx * FONT_SCALE + dx, y0 + ry as u32 * FONT_SCALE + dy);
+                                if px < img.width() && py < img.height() {
+                                    img.put_pixel(px, py, color);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        x += 6 * FONT_SCALE;
+    }
+}
+
+/// Compõe uma grade quase quadrada de tiles rotulados e devolve a imagem RGB final.
+pub fn compose_contact_sheet(tiles: &[(String, RgbImage)], max_side: u32) -> Result<RgbImage> {
+    anyhow::ensure!(!tiles.is_empty(), "look: nenhuma vista para compor");
+    let n = tiles.len() as u32;
+    let cols = (n as f64).sqrt().ceil() as u32;
+    let rows = n.div_ceil(cols);
+    let tw = tiles.iter().map(|(_, im)| im.width()).max().unwrap_or(1);
+    let th = tiles.iter().map(|(_, im)| im.height()).max().unwrap_or(1);
+    let pad = 2u32;
+    let cell_w = tw + pad;
+    let cell_h = th + BAR_H + pad;
+    let mut sheet = RgbImage::from_pixel(cols * cell_w + pad, rows * cell_h + pad, Rgb([20, 22, 26]));
+
+    for (idx, (label, img)) in tiles.iter().enumerate() {
+        let c = (idx as u32) % cols;
+        let r = (idx as u32) / cols;
+        let ox = pad + c * cell_w;
+        let oy = pad + r * cell_h;
+
+        // Barra superior escura do rótulo
+        for y in oy..(oy + BAR_H).min(sheet.height()) {
+            for x in ox..(ox + tw).min(sheet.width()) {
+                sheet.put_pixel(x, y, Rgb([30, 34, 42]));
+            }
+        }
+        draw_label(&mut sheet, ox + 6, oy + 4, label, Rgb([235, 240, 248]));
+
+        // Copia o tile abaixo da barra
+        let iy0 = oy + BAR_H;
+        for y in 0..img.height() {
+            for x in 0..img.width() {
+                let (dx, dy) = (ox + x, iy0 + y);
+                if dx < sheet.width() && dy < sheet.height() {
+                    sheet.put_pixel(dx, dy, *img.get_pixel(x, y));
+                }
+            }
+        }
+    }
+
+    let longest = sheet.width().max(sheet.height());
+    if max_side > 0 && longest > max_side {
+        let k = max_side as f32 / longest as f32;
+        let nw = ((sheet.width() as f32 * k).round() as u32).max(1);
+        let nh = ((sheet.height() as f32 * k).round() as u32).max(1);
+        sheet = DynamicImage::ImageRgb8(sheet).resize_exact(nw, nh, FilterType::Triangle).to_rgb8();
+    }
+    Ok(sheet)
+}
+
+fn rgba_to_rgb(w: u32, h: u32, rgba: &[u8]) -> RgbImage {
+    RgbImage::from_fn(w, h, |x, y| {
+        let i = ((y * w + x) * 4) as usize;
+        Rgb([rgba[i], rgba[i + 1], rgba[i + 2]])
+    })
+}
+
+pub struct LookOpts<'a> {
+    pub scene_path: &'a str,
+    pub frames_path: Option<&'a str>,
+    pub frame: Option<i64>,
+    pub out_path: &'a str,
+    pub views: Vec<String>,
+    pub objects: Vec<String>,
+    pub tile_size: u32,
+    pub max_side: u32,
+    pub quality: u8,
+}
+
+pub fn run_look(opts: LookOpts<'_>) -> Result<Value> {
+    let t0 = std::time::Instant::now();
+    let views = if opts.views.is_empty() {
+        vec!["iso".into(), "front".into(), "right".into(), "top".into()]
+    } else {
+        opts.views
+    };
+    for v in &views {
+        if v != "camera" && angle_dir(v).is_none() {
+            bail!("vista inválida \"{v}\". Use: iso, iso_back, front, back, right, left, top, bottom ou camera");
+        }
+    }
+
+    // 1. Avalia bounds sem GPU para enquadramento perfeito
+    let ctx = eval_scene(opts.scene_path, opts.frames_path, opts.frame)?;
+    let targets = select_exp_objects(&ctx.exp, &opts.objects, true)?;
+    let mut bounds = Aabb::empty();
+    for o in &targets {
+        bounds.merge(obj_world_aabb(o));
+    }
+    if !bounds.is_valid() {
+        bounds = Aabb { min: Vec3::splat(-1.0), max: Vec3::splat(1.0) };
+    }
+
+    // 2. Carrega cena para rasterização rápida dos tiles
+    let mut sc = ctx.scene.clone();
+    sc.width = opts.tile_size.clamp(64, 1024);
+    sc.height = opts.tile_size.clamp(64, 1024);
+    sc.ss = 1;
+    sc.post.engine = "raster".into();
+    sc.post.fog_steps = sc.post.fog_steps.min(20);
+    sc.post.shadow_layers = sc.post.shadow_layers.min(8);
+    // Se a cena não tiver mundo nem luzes, garante um fundo claro o suficiente para enxergar a silhueta
+    let has_light = sc.objects.iter().any(|o| matches!(o.kind, scene::Kind::Light { .. }));
+    if !has_light && sc.world.hdr.is_none() && sc.world.sky.is_none() && sc.world.color.is_none() {
+        sc.world.color = Some([0.35, 0.38, 0.44]);
+    }
+
+    let mut base_frames = match opts.frames_path {
+        Some(fp) => scene::load_frames(fp)?,
+        None => vec![serde_json::from_str::<scene::Frame>(r#"{"f": 1}"#)?],
+    };
+    curves::apply(&sc, &mut base_frames)?;
+    let n = match opts.frame {
+        Some(w) => base_frames
+            .iter()
+            .position(|f| f.f == w)
+            .ok_or_else(|| anyhow::anyhow!("--frame {w}: quadro não existe em frames.jsonl"))?,
+        None => 0,
+    };
+
+    // Encontra a última câmera definida até o quadro n (para a vista "camera")
+    let existing_cam = base_frames[..=n].iter().rev().find_map(|f| f.cam.clone());
+    let base_dir = Path::new(opts.scene_path).parent().unwrap_or(Path::new(".")).to_path_buf();
+
+    // Monta sequência de quadros: pré-avança até o quadro n e depois renderiza cada vista
+    let mut render_frames = base_frames[..=n].to_vec();
+    let last_frame = render_frames.last().cloned().unwrap_or_default();
+    let mut view_frames = Vec::with_capacity(views.len());
+    for (idx, v) in views.iter().enumerate() {
+        let mut vf = scene::Frame {
+            f: last_frame.f + 1 + idx as i64,
+            t: last_frame.t,
+            width: Some(sc.width),
+            height: Some(sc.height),
+            ..Default::default()
+        };
+        if v == "camera" {
+            if let Some(c) = &existing_cam {
+                vf.cam = Some(c.clone());
+            } else {
+                let (pos, target) = frame_camera(bounds, angle_dir("iso").unwrap(), 50.0, 1.3);
+                vf.cam = Some(scene::Cam { pos, target, lens: 50.0, clip: [0.02, 500.0], fstop: None, focus: None });
+            }
+        } else {
+            let dir = angle_dir(v).unwrap();
+            let (pos, target) = frame_camera(bounds, dir, 50.0, 1.3);
+            let max_dim = bounds.size().length().max(1.0);
+            vf.cam = Some(scene::Cam {
+                pos,
+                target,
+                lens: 50.0,
+                clip: [(max_dim * 0.001).clamp(0.005, 0.2), (max_dim * 50.0).max(400.0)],
+                fstop: None,
+                focus: None,
+            });
+        }
+        view_frames.push((v.clone(), vf.clone()));
+        render_frames.push(vf);
+    }
+
+    let mut w = world::World::load(sc, &render_frames, &base_dir)?;
+    for f in &base_frames[..=n] {
+        w.frame(f, false);
+    }
+
+    let mut tiles = Vec::with_capacity(view_frames.len());
+    for (label, vf) in &view_frames {
+        let Some((fw, fh, pix)) = w.frame(vf, true) else {
+            bail!("look: falha ao renderizar vista \"{label}\"");
+        };
+        let rgb = match pix {
+            gpu::Pix::U8(raw) => rgba_to_rgb(fw, fh, &raw),
+            gpu::Pix::U16(raw) => {
+                let u8s: Vec<u8> = raw.iter().map(|&v| (v >> 8) as u8).collect();
+                rgba_to_rgb(fw, fh, &u8s)
+            }
+            gpu::Pix::F32(raw) => {
+                let u8s: Vec<u8> = raw.iter().map(|&v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
+                rgba_to_rgb(fw, fh, &u8s)
+            }
+        };
+        tiles.push((label.clone(), rgb));
+    }
+
+    let sheet = compose_contact_sheet(&tiles, opts.max_side)?;
+    let (sw, sh) = sheet.dimensions();
+    let mut jpg_bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg_bytes, opts.quality.clamp(40, 100))
+        .encode_image(&sheet)
+        .context("codificando JPEG do contact sheet")?;
+
+    if let Some(parent) = Path::new(opts.out_path).parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    std::fs::write(opts.out_path, &jpg_bytes).with_context(|| format!("gravando {}", opts.out_path))?;
+
+    Ok(json!({
+        "ev": "look",
+        "out": opts.out_path,
+        "views": views,
+        "width": sw,
+        "height": sh,
+        "bytes": jpg_bytes.len(),
+        "frame": ctx.frame_num,
+        "ms": t0.elapsed().as_millis() as u64,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contact_sheet_grid_and_scaling() {
+        let a = RgbImage::from_pixel(120, 120, Rgb([200, 40, 40]));
+        let b = RgbImage::from_pixel(120, 120, Rgb([40, 200, 40]));
+        let c = RgbImage::from_pixel(120, 120, Rgb([40, 40, 200]));
+        let d = RgbImage::from_pixel(120, 120, Rgb([200, 200, 40]));
+        let sheet = compose_contact_sheet(
+            &[("iso".into(), a), ("front".into(), b), ("right".into(), c), ("top".into(), d)],
+            200,
+        )
+        .unwrap();
+        assert!(sheet.width() <= 200 && sheet.height() <= 200);
+        assert!(sheet.width() > 0 && sheet.height() > 0);
+    }
+}

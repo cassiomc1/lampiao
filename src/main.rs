@@ -22,6 +22,8 @@ mod sim;
 mod subdiv;
 mod heighteval;
 mod import;
+mod inspect;
+mod look;
 mod export;
 mod mcp;
 mod gpu;
@@ -66,8 +68,18 @@ uso:
                       grava fNNNN.jpg, ou .png/.exr conforme \"format\" no scene.json (jpg, png, png16, exr, exr32)
   lampiao edit <edit.json> --out <pasta>
                       monta clipes, transições, legendas SRT, áudio WAV e vídeo sem ffmpeg
-  lampiao edit-scene <scene.json> --patch <patch.json> --out <out.json>
-                      aplica RFC 7396 JSON Merge Patch em scene.json e valida o resultado
+  lampiao edit-scene <scene.json> --patch <patch.json|JSON> [--out <out.json>]
+                      aplica RFC 7396 JSON Merge Patch (arquivo ou JSON inline), valida e mostra o diff
+  lampiao look <scene.json> [frames.jsonl] --out <sheet.jpg> [--views iso,front,right,top] [--objects a,b] [--size 384] [--max-side 1280] [--frame N]
+                      renderiza múltiplas vistas com rótulos em um contact sheet JPEG (sem ffmpeg)
+  lampiao check <scene.json> [frames.jsonl] [--profile general|game|print] [--max-tris N] [--objects a,b] [--frame N]
+                      auditoria geométrica (non-manifold, normais, watertight, UVs, orçamento de triângulos)
+  lampiao measure <scene.json> [frames.jsonl] --action bounds|distance|overlaps [--objects a,b] [--frame N]
+                      mede bounding boxes, distâncias entre superfícies e sobreposições em world-space
+  lampiao inspect <scene.json> [frames.jsonl] [--object <nome>] [--frame N]
+                      resumo compacto da cena ou detalhes de um objeto sem despejar o JSON inteiro
+  lampiao stage <scene.json> [--out <out.json>] [--frames-out <frames.jsonl>] [--view iso|front|...] [--preset studio|dark|bright] [--objects a,b]
+                      configura câmera, iluminação 3-pontos, chão e mundo proporcionais ao assunto
   lampiao voxel <init|info|equip|add-cube|add-accessory|paint|export|import-bbmodel> ...
                       modelador modular voxel/pixel-art estilo Blockbench (acessórios trocáveis, .bbmodel, .glb, --studio)
   lampiao snapshot <snapshot.json|-> --out <img.jpg|img.png> [--width N] [--height N] [--samples N] [--quality N]
@@ -80,7 +92,8 @@ uso:
                       pré-simula partículas para arquivos de cache binário (.lptc)
   lampiao spec        imprime o formato de entrada (para o agente ler)
   lampiao probe       mostra a GPU encontrada (JSON)
-  lampiao mcp         servidor MCP por stdio (ferramentas spec, probe, render, snapshot, export)
+  lampiao mcp [--read-only]
+                      servidor MCP por stdio (tools, prompts, resources e retorno de imagem inline)
   lampiao ui [scene.json]
                       abre a interface gráfica minimalista tema escuro (compilar com --features gui)
 
@@ -105,6 +118,11 @@ fn main() {
         Some("bake-sim") => bake_sim_cli(&a),
         Some("edit") => edit_cli(&a),
         Some("edit-scene") => edit_scene_cli(&a),
+        Some("look") => look_cli(&a),
+        Some("check") => check_cli(&a),
+        Some("measure") => measure_cli(&a),
+        Some("inspect") => inspect_cli(&a),
+        Some("stage") => stage_cli(&a),
         Some("voxel") => voxel::cli(&a),
         Some("spec") => {
             println!("{}", include_str!("../docs/FORMATO.md"));
@@ -114,7 +132,7 @@ fn main() {
             let adapters = gpu::list_adapters();
             println!("{}", serde_json::json!({"gpu": g.info, "adapters": adapters}));
         }),
-        Some("mcp") => mcp::run(),
+        Some("mcp") => mcp::run(a.iter().any(|x| x == "--read-only")),
         Some("ui") => {
             #[cfg(feature = "gui")]
             {
@@ -206,18 +224,101 @@ fn json_merge_patch(target: &mut serde_json::Value, patch: &serde_json::Value) {
 }
 
 fn edit_scene_cli(args: &[String]) -> anyhow::Result<()> {
-    anyhow::ensure!(args.len() >= 3, "uso: lampiao edit-scene <scene.json> --patch <patch.json> --out <out.json>");
+    anyhow::ensure!(args.len() >= 3, "uso: lampiao edit-scene <scene.json> --patch <patch.json|JSON> [--out <out.json>]");
     let sp = &args[2];
-    let patch_p = arg(args, "--patch").ok_or_else(|| anyhow::anyhow!("edit-scene: falta --patch <patch.json>"))?;
+    let patch_arg = arg(args, "--patch").ok_or_else(|| anyhow::anyhow!("edit-scene: falta --patch <patch.json|JSON>"))?;
     let out_p = arg(args, "--out").unwrap_or_else(|| sp.clone());
-    let mut base: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(sp)?)?;
-    let patch: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&patch_p)?)?;
+    let before: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(sp)?)?;
+    let mut base = before.clone();
+    let patch_str = if patch_arg.trim_start().starts_with('{') {
+        patch_arg
+    } else {
+        std::fs::read_to_string(&patch_arg).with_context(|| format!("lendo patch {patch_arg}"))?
+    };
+    let patch: serde_json::Value = serde_json::from_str(&patch_str).context("edit-scene: JSON de patch inválido")?;
     json_merge_patch(&mut base, &patch);
     // valida o JSON resultante contra Scene antes de gravar
     let _: scene::Scene = serde_json::from_value(base.clone()).context("edit-scene: cena resultante inválida")?;
+    let diff = inspect::diff_scene_json(&before, &base);
     let txt = serde_json::to_string_pretty(&base)?;
     atomic_write(&out_p, "edit-scene", |w| Ok(w.write_all(txt.as_bytes())?))?;
-    eprintln!("{}", serde_json::json!({"ev": "edited_scene", "out": out_p}));
+    eprintln!("{}", serde_json::json!({"ev": "edited_scene", "out": out_p, "diff": diff}));
+    Ok(())
+}
+
+fn parse_csv_arg(a: &[String], flag: &str) -> Vec<String> {
+    arg(a, flag)
+        .map(|s| s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
+        .unwrap_or_default()
+}
+
+fn check_cli(a: &[String]) -> anyhow::Result<()> {
+    let sp = a.get(2).filter(|x| !x.starts_with("--")).ok_or_else(|| anyhow::anyhow!("check: falta scene.json"))?;
+    let fp = a.get(3).filter(|x| !x.starts_with("--")).map(|s| s.as_str());
+    let frame = arg(a, "--frame").map(|s| s.parse::<i64>().context("--frame")).transpose()?;
+    let profile = arg(a, "--profile").unwrap_or_else(|| "general".into());
+    let max_tris = arg(a, "--max-tris").map(|s| s.parse::<usize>().context("--max-tris")).transpose()?;
+    let objects = parse_csv_arg(a, "--objects");
+    let res = inspect::run_check(sp, fp, frame, &profile, max_tris, &objects)?;
+    println!("{}", serde_json::to_string_pretty(&res)?);
+    Ok(())
+}
+
+fn measure_cli(a: &[String]) -> anyhow::Result<()> {
+    let sp = a.get(2).filter(|x| !x.starts_with("--")).ok_or_else(|| anyhow::anyhow!("measure: falta scene.json"))?;
+    let fp = a.get(3).filter(|x| !x.starts_with("--")).map(|s| s.as_str());
+    let frame = arg(a, "--frame").map(|s| s.parse::<i64>().context("--frame")).transpose()?;
+    let action = arg(a, "--action").unwrap_or_else(|| "bounds".into());
+    let objects = parse_csv_arg(a, "--objects");
+    let res = inspect::run_measure(sp, fp, frame, &action, &objects)?;
+    println!("{}", serde_json::to_string_pretty(&res)?);
+    Ok(())
+}
+
+fn inspect_cli(a: &[String]) -> anyhow::Result<()> {
+    let sp = a.get(2).filter(|x| !x.starts_with("--")).ok_or_else(|| anyhow::anyhow!("inspect: falta scene.json"))?;
+    let fp = a.get(3).filter(|x| !x.starts_with("--")).map(|s| s.as_str());
+    let frame = arg(a, "--frame").map(|s| s.parse::<i64>().context("--frame")).transpose()?;
+    let object = arg(a, "--object");
+    let res = inspect::run_inspect(sp, fp, frame, object.as_deref())?;
+    println!("{}", serde_json::to_string_pretty(&res)?);
+    Ok(())
+}
+
+fn stage_cli(a: &[String]) -> anyhow::Result<()> {
+    let sp = a.get(2).filter(|x| !x.starts_with("--")).ok_or_else(|| anyhow::anyhow!("stage: falta scene.json"))?;
+    let out = arg(a, "--out");
+    let frames_out = arg(a, "--frames-out");
+    let view = arg(a, "--view").unwrap_or_else(|| "iso".into());
+    let preset = arg(a, "--preset").unwrap_or_else(|| "studio".into());
+    let objects = parse_csv_arg(a, "--objects");
+    let res = inspect::run_stage(sp, out.as_deref(), frames_out.as_deref(), &view, &preset, &objects)?;
+    eprintln!("{}", res);
+    Ok(())
+}
+
+fn look_cli(a: &[String]) -> anyhow::Result<()> {
+    let sp = a.get(2).filter(|x| !x.starts_with("--")).ok_or_else(|| anyhow::anyhow!("look: falta scene.json"))?;
+    let fp = a.get(3).filter(|x| !x.starts_with("--")).map(|s| s.as_str());
+    let out = arg(a, "--out").ok_or_else(|| anyhow::anyhow!("look: falta --out <sheet.jpg>"))?;
+    let frame = arg(a, "--frame").map(|s| s.parse::<i64>().context("--frame")).transpose()?;
+    let views = parse_csv_arg(a, "--views");
+    let objects = parse_csv_arg(a, "--objects");
+    let tile_size = arg(a, "--size").and_then(|s| s.parse().ok()).unwrap_or(384u32);
+    let max_side = arg(a, "--max-side").and_then(|s| s.parse().ok()).unwrap_or(1280u32);
+    let quality = arg(a, "--quality").and_then(|s| s.parse().ok()).unwrap_or(85u8);
+    let res = look::run_look(look::LookOpts {
+        scene_path: sp,
+        frames_path: fp,
+        frame,
+        out_path: &out,
+        views,
+        objects,
+        tile_size,
+        max_side,
+        quality,
+    })?;
+    eprintln!("{}", res);
     Ok(())
 }
 

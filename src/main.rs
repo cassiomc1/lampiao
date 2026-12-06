@@ -30,6 +30,7 @@ mod snapshot;
 mod tex;
 mod uv_bake;
 mod video;
+mod voxel;
 mod world;
 #[cfg(feature = "gui")]
 mod ui;
@@ -67,6 +68,8 @@ uso:
                       monta clipes, transições, legendas SRT, áudio WAV e vídeo sem ffmpeg
   lampiao edit-scene <scene.json> --patch <patch.json> --out <out.json>
                       aplica RFC 7396 JSON Merge Patch em scene.json e valida o resultado
+  lampiao voxel <init|info|equip|add-cube|add-accessory|paint|export|import-bbmodel> ...
+                      modelador modular voxel/pixel-art estilo Blockbench (acessórios trocáveis, .bbmodel, .glb, --studio)
   lampiao snapshot <snapshot.json|-> --out <img.jpg|img.png> [--width N] [--height N] [--samples N] [--quality N]
                       renderiza um RemoteSceneSnapshot do DuMalEngine (substitui o backend blender_cycles)
   lampiao export <scene.json> [frames.jsonl] --out <x.glb|x.obj|x.ply|x.stl> [--frame N]
@@ -102,6 +105,7 @@ fn main() {
         Some("bake-sim") => bake_sim_cli(&a),
         Some("edit") => edit_cli(&a),
         Some("edit-scene") => edit_scene_cli(&a),
+        Some("voxel") => voxel::cli(&a),
         Some("spec") => {
             println!("{}", include_str!("../docs/FORMATO.md"));
             Ok(())

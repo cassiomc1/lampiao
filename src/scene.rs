@@ -249,6 +249,9 @@ pub struct Material {
     pub plaster: Option<[f32; 3]>,
     #[serde(default)]
     pub alpha_test: bool,
+    /// amostragem nearest-neighbor (pixel-art / estilo Minecraft sem borrão)
+    #[serde(default)]
+    pub nearest: bool,
     /// cel/toon: nº de faixas de luz (0 = sombreado normal)
     #[serde(default)]
     pub toon: u32,

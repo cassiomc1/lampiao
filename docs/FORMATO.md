@@ -177,6 +177,7 @@ Useful for checking framing and occlusion by number: "how many pixels does objec
 | `wet` | 0 | wet ground: smooth dark puddles (0..1) |
 | `plaster` | — | procedural plaster with patches in this color |
 | `alpha_test` | false | alpha cutout from texture (2D cards, letters); **shadow is also cut out** (leaky shadow) |
+| `nearest` | false | nearest-neighbor texture sampling (crisp pixel-art / Minecraft-style textures without bilinear blur; also preserved in GLB `GL_NEAREST` samplers) |
 | `toon` | 0 | cel/toon: number of light bands (2–4); 0 = normal shading. In `path` the bands apply to direct light (light × shadow, like raster); bounced light stays smooth, so bands look softer where indirect light is strong |
 | `unlit` | false | emission only: no light or reflection |
 | `sss`, `sss_radius` | 0, 0.01 | subsurface: `sss` = weight 0..1 (light entering skin/wax and coming out mottled), `sss_radius` = diffusion radius in meters (skin ~0.01, wax ~0.02) |

@@ -127,6 +127,112 @@ fn tools() -> Value {
                 "required": ["scene", "patch"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "voxel_init",
+            "description": "Cria um personagem modular voxel/pixel-art estilo Minecraft/Blockbench (.voxel.json) com corpo base (Box-UV 64x64) e biblioteca de acessórios trocáveis (hair, outfit, backpack, accessory).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "model": {"type": "string", "description": "caminho do .voxel.json a criar"},
+                    "name": {"type": "string", "description": "nome do personagem"}
+                },
+                "required": ["model"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "voxel_info",
+            "description": "Lista grupos, slots, acessórios equipados e disponíveis de um .voxel.json.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "model": {"type": "string", "description": "caminho do .voxel.json"}
+                },
+                "required": ["model"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "voxel_equip",
+            "description": "Equipa, troca ou remove ('none') um acessório em um slot (hair, outfit, backpack, accessory, etc.).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "model": {"type": "string", "description": "caminho do .voxel.json"},
+                    "slot": {"type": "string", "description": "slot modular (ex.: hair, outfit, backpack, accessory)"},
+                    "item": {"type": "string", "description": "nome do acessório ou 'none' para desequipar"}
+                },
+                "required": ["model", "slot", "item"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "voxel_add_cube",
+            "description": "Adiciona ou atualiza um cuboide estilo Blockbench (from/to/inflate/origin/rot/uv/color) no modelo base.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "model": {"type": "string", "description": "caminho do .voxel.json"},
+                    "spec": {"type": "string", "description": "JSON inline do VoxelCube ou caminho de arquivo JSON"}
+                },
+                "required": ["model", "spec"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "voxel_add_accessory",
+            "description": "Adiciona ou atualiza um acessório modular customizado (cabelo, roupa, mochila, arma, etc.) em qualquer slot.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "model": {"type": "string", "description": "caminho do .voxel.json"},
+                    "spec": {"type": "string", "description": "JSON inline do Accessory ou caminho de arquivo JSON"},
+                    "equip": {"type": "boolean", "description": "equipa automaticamente após adicionar"}
+                },
+                "required": ["model", "spec"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "voxel_paint",
+            "description": "Aplica operações de pintura pixel-art (pixel, rect, checker, fill_face) no atlas do .voxel.json.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "model": {"type": "string", "description": "caminho do .voxel.json"},
+                    "ops": {"type": "string", "description": "JSON inline (array de PixelOp) ou caminho de arquivo JSON"}
+                },
+                "required": ["model", "ops"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "voxel_export",
+            "description": "Exporta o personagem voxel modular para .glb (nós nomeados por peça + textura nearest), .bbmodel (Blockbench 4.x), .png (atlas), ou pasta --studio pronta para `render` (scene.json + frames.jsonl + glb + texture.png).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "model": {"type": "string", "description": "caminho do .voxel.json"},
+                    "out": {"type": "string", "description": "arquivo (.glb, .bbmodel, .png, .obj) ou pasta (com studio: true)"},
+                    "studio": {"type": "boolean", "description": "gera pasta completa de estúdio (scene.json + frames.jsonl + .glb + texture.png)"}
+                },
+                "required": ["model", "out"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "voxel_import_bbmodel",
+            "description": "Importa um arquivo .bbmodel do Blockbench (incluindo textura base64 embutida) para .voxel.json.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "bbmodel": {"type": "string", "description": "caminho do arquivo .bbmodel"},
+                    "out": {"type": "string", "description": "caminho do .voxel.json de saída"}
+                },
+                "required": ["bbmodel", "out"],
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -210,6 +316,41 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             v.extend(["edit-scene".into(), need(a, "scene")?, "--patch".into(), need(a, "patch")?]);
             if let Some(o) = str_arg(a, "out")? { v.extend(["--out".into(), o]); }
         }
+        "voxel_init" => {
+            v.extend(["voxel".into(), "init".into(), need(a, "model")?]);
+            if let Some(n) = str_arg(a, "name")? { v.extend(["--name".into(), n]); }
+        }
+        "voxel_info" => {
+            v.extend(["voxel".into(), "info".into(), need(a, "model")?]);
+        }
+        "voxel_equip" => {
+            v.extend(["voxel".into(), "equip".into(), need(a, "model")?, "--slot".into(), need(a, "slot")?, "--item".into(), need(a, "item")?]);
+        }
+        "voxel_add_cube" => {
+            v.extend(["voxel".into(), "add-cube".into(), need(a, "model")?, "--spec".into(), need(a, "spec")?]);
+        }
+        "voxel_add_accessory" => {
+            v.extend(["voxel".into(), "add-accessory".into(), need(a, "model")?, "--spec".into(), need(a, "spec")?]);
+            match a.get("equip") {
+                None | Some(Value::Null) | Some(Value::Bool(false)) => {}
+                Some(Value::Bool(true)) => v.push("--equip".into()),
+                Some(_) => return Err("\"equip\" precisa ser true/false".into()),
+            }
+        }
+        "voxel_paint" => {
+            v.extend(["voxel".into(), "paint".into(), need(a, "model")?, "--ops".into(), need(a, "ops")?]);
+        }
+        "voxel_export" => {
+            v.extend(["voxel".into(), "export".into(), need(a, "model")?, "--out".into(), need(a, "out")?]);
+            match a.get("studio") {
+                None | Some(Value::Null) | Some(Value::Bool(false)) => {}
+                Some(Value::Bool(true)) => v.push("--studio".into()),
+                Some(_) => return Err("\"studio\" precisa ser true/false".into()),
+            }
+        }
+        "voxel_import_bbmodel" => {
+            v.extend(["voxel".into(), "import-bbmodel".into(), need(a, "bbmodel")?, "--out".into(), need(a, "out")?]);
+        }
         _ => return Err(format!("ferramenta sem subprocesso: {name}")),
     }
     if let Some(k) = a.keys().find(|k| !tool_keys(name).contains(&k.as_str())) {
@@ -227,6 +368,14 @@ fn tool_keys(name: &str) -> &'static [&'static str] {
         "bake_sim" => &["scene", "frames", "out"],
         "edit" => &["spec", "out"],
         "edit_scene" => &["scene", "patch", "out"],
+        "voxel_init" => &["model", "name"],
+        "voxel_info" => &["model"],
+        "voxel_equip" => &["model", "slot", "item"],
+        "voxel_add_cube" => &["model", "spec"],
+        "voxel_add_accessory" => &["model", "spec", "equip"],
+        "voxel_paint" => &["model", "ops"],
+        "voxel_export" => &["model", "out", "studio"],
+        "voxel_import_bbmodel" => &["bbmodel", "out"],
         _ => &[],
     }
 }
@@ -258,7 +407,9 @@ fn call_tool(name: &str, args: &Map<String, Value>) -> Value {
     match name {
         "spec" => text(include_str!("../docs/FORMATO.md"), false),
         "probe" => run_self(&["probe".into()]),
-        "render" | "snapshot" | "export" | "bake" | "bake_sim" | "edit" | "edit_scene" => match command_args(name, args) {
+        "render" | "snapshot" | "export" | "bake" | "bake_sim" | "edit" | "edit_scene"
+        | "voxel_init" | "voxel_info" | "voxel_equip" | "voxel_add_cube" | "voxel_add_accessory"
+        | "voxel_paint" | "voxel_export" | "voxel_import_bbmodel" => match command_args(name, args) {
             Ok(a) => run_self(&a),
             Err(e) => text(e, true),
         },
@@ -357,7 +508,14 @@ mod tests {
         assert_eq!(r["result"]["protocolVersion"], PROTOCOL);
         let r = handle_line(r#"{"jsonrpc":"2.0","id":"a","method":"tools/list"}"#).unwrap();
         let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["spec", "probe", "render", "snapshot", "export", "bake", "bake_sim", "edit", "edit_scene"]);
+        assert_eq!(
+            names,
+            [
+                "spec", "probe", "render", "snapshot", "export", "bake", "bake_sim", "edit", "edit_scene",
+                "voxel_init", "voxel_info", "voxel_equip", "voxel_add_cube", "voxel_add_accessory",
+                "voxel_paint", "voxel_export", "voxel_import_bbmodel",
+            ]
+        );
     }
 
     #[test]
@@ -384,6 +542,14 @@ mod tests {
         assert_eq!(
             command_args("edit_scene", &a(r#"{"scene":"s.json","patch":"p.json","out":"o.json"}"#)).unwrap(),
             ["edit-scene", "s.json", "--patch", "p.json", "--out", "o.json"]
+        );
+        assert_eq!(
+            command_args("voxel_equip", &a(r#"{"model":"h.voxel.json","slot":"hair","item":"spiky_hair"}"#)).unwrap(),
+            ["voxel", "equip", "h.voxel.json", "--slot", "hair", "--item", "spiky_hair"]
+        );
+        assert_eq!(
+            command_args("voxel_export", &a(r#"{"model":"h.voxel.json","out":"studio","studio":true}"#)).unwrap(),
+            ["voxel", "export", "h.voxel.json", "--out", "studio", "--studio"]
         );
         assert!(command_args("export", &a(r#"{"scene":"s.json"}"#)).unwrap_err().contains("out"));
         assert!(command_args("render", &a(r#"{"scene":"s","frames":"f","every":0}"#)).is_err());

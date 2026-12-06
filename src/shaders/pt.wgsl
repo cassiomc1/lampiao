@@ -37,6 +37,7 @@ struct Lay { l: vec4i, s: vec4i };   // l: camada da cor, extra (emissão ou met
 struct Light { pos: vec4f, dir: vec4f, col: vec4f, spot: vec4f, u_axis: vec4f, v_axis: vec4f };
 struct Mat {
     base: vec4f, emit: vec4f, p0: vec4f, p1: vec4f, tint: vec4f, plaster: vec4f, f: vec4f, flame: vec4f, g: vec4f, x: vec4f,
+    p2: vec4f, p3: vec4f, p4: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -228,6 +229,8 @@ struct Surf {
     p: vec3f, n: vec3f, ng: vec3f,
     albedo: vec3f, alpha: f32, rough: f32, metal: f32, transm: f32, sss: f32,
     emission: vec3f, unlit: bool, cut: bool, front: bool, mat: u32, obj: f32,
+    ior: f32, coat: f32, coat_rough: f32, sheen: f32, sheen_tint: vec3f, spec_tint: vec3f, aniso: f32, thin_film: f32,
+    t_dir: vec3f, b_dir: vec3f,
 };
 
 // altura (0..1) na coordenada baricêntrica (b1, b2) do triângulo: textura por UV, projeção caixa ou reboco
@@ -435,6 +438,16 @@ fn surface(h: Hit, ro: vec3f, rd: vec3f, shade: bool) -> Surf {
     s.transm = m.p0.z;
     s.sss = m.g.w;
     s.unlit = m.g.z > 0.5;
+    s.ior = m.p2.x;
+    s.coat = m.p2.y;
+    s.coat_rough = m.p2.z;
+    s.sheen = m.p2.w;
+    s.sheen_tint = m.p3.xyz;
+    s.aniso = m.p3.w;
+    s.spec_tint = m.p4.xyz;
+    s.thin_film = m.p4.w;
+    let fr_an = frame_of(n);
+    s.t_dir = fr_an[0]; s.b_dir = fr_an[1];
     var texc = vec3f(1.0);
     if (m.tint.w > 0.5 && ly.l.x >= 0) {
         var t: vec4f;
@@ -578,7 +591,49 @@ fn vndf(vl: vec3f, a: f32) -> vec3f {
     return normalize(vec3f(a * nh.x, a * nh.y, max(1e-6, nh.z)));
 }
 
-// avaliação para a luz direta: difusa + especular GGX (vidro só reflete)
+// interferência de película fina (Airy RGB para 650/550/450 nm)
+fn thin_film_fresnel(cos_t: f32, f0: vec3f, thick_nm: f32) -> vec3f {
+    let base_f = schlick(f0, cos_t);
+    if (thick_nm <= 0.0) { return base_f; }
+    let n_film = 1.38;
+    let sin2_t = max(1.0 - cos_t * cos_t, 0.0) / (n_film * n_film);
+    let cos_f = sqrt(max(1.0 - sin2_t, 0.0));
+    let opd = 2.0 * n_film * thick_nm * cos_f;
+    let phase = (2.0 * PI * opd) / vec3f(650.0, 550.0, 450.0) + PI;
+    let irid = 0.5 + 0.5 * cos(phase);
+    return mix(base_f, clamp(base_f + irid * 0.45 * (1.0 - base_f), vec3f(0.0), vec3f(1.0)), 0.75);
+}
+fn surf_f0(s: Surf) -> vec3f {
+    if (abs(s.ior - 1.45) > 1e-4 || any(s.spec_tint != vec3f(1.0))) {
+        let r0 = (s.ior - 1.0) / max(s.ior + 1.0, 1e-4);
+        return mix(vec3f(r0 * r0) * s.spec_tint, s.albedo, s.metal);
+    }
+    return mix(vec3f(0.04), s.albedo, s.metal);
+}
+fn ggx_d_aniso(hl: vec3f, ax: f32, ay: f32) -> f32 {
+    let x = hl.x / ax; let y = hl.y / ay;
+    let d = x * x + y * y + hl.z * hl.z;
+    return 1.0 / max(PI * ax * ay * d * d, 1e-8);
+}
+fn smith_g1_aniso(vl: vec3f, ax: f32, ay: f32) -> f32 {
+    let l2 = (ax * vl.x) * (ax * vl.x) + (ay * vl.y) * (ay * vl.y);
+    return 2.0 * vl.z / (vl.z + sqrt(l2 + vl.z * vl.z));
+}
+fn vndf_aniso(vl: vec3f, ax: f32, ay: f32) -> vec3f {
+    let vh = normalize(vec3f(ax * vl.x, ay * vl.y, vl.z));
+    let l2 = vh.x * vh.x + vh.y * vh.y;
+    let t1 = select(vec3f(1.0, 0.0, 0.0), vec3f(-vh.y, vh.x, 0.0) * inverseSqrt(l2), l2 > 0.0);
+    let t2 = cross(vh, t1);
+    let r = sqrt(rnd()); let ph = 2.0 * PI * rnd();
+    let q1 = r * cos(ph);
+    var q2 = r * sin(ph);
+    let sh = 0.5 * (1.0 + vh.z);
+    q2 = (1.0 - sh) * sqrt(max(1.0 - q1 * q1, 0.0)) + sh * q2;
+    let nh = q1 * t1 + q2 * t2 + sqrt(max(0.0, 1.0 - q1 * q1 - q2 * q2)) * vh;
+    return normalize(vec3f(ax * nh.x, ay * nh.y, max(1e-6, nh.z)));
+}
+
+// avaliação para a luz direta: Principled (difusa + sheen + especular GGX/aniso + clearcoat + thin film)
 fn bsdf_eval(s: Surf, v: vec3f, l: vec3f) -> vec3f {
     let nl = dot(s.n, l);
     let nv = max(dot(s.n, v), 1e-4);
@@ -587,13 +642,41 @@ fn bsdf_eval(s: Surf, v: vec3f, l: vec3f) -> vec3f {
     if (nl > 0.0) {
         let a = s.rough * s.rough; let a2 = max(a * a, 1e-6);
         let hh = normalize(v + l);
-        let f0 = mix(vec3f(0.04), s.albedo, s.metal);
-        let F = schlick(f0, dot(hh, v));
-        let D = ggx_d(max(dot(s.n, hh), 0.0), a2);
-        let G = smith_g1(nv, a2) * smith_g1(nl, a2);
-        let spec = D * G * F / (4.0 * nv * nl);
-        let dif = s.albedo * (1.0 - s.metal) * (1.0 - tw) * (1.0 - s.sss * 0.5) / PI;
-        f = (dif + spec) * nl;
+        let f0 = surf_f0(s);
+        let hv = dot(hh, v);
+        var F = schlick(f0, hv);
+        if (s.thin_film > 0.0) { F = thin_film_fresnel(hv, f0, s.thin_film); }
+        var spec: vec3f;
+        if (s.aniso > 1e-4) {
+            let asp = sqrt(1.0 - 0.9 * s.aniso);
+            let ax = max(a / asp, 1e-3); let ay = max(a * asp, 1e-3);
+            let fr = mat3x3f(s.t_dir, s.b_dir, s.n);
+            let hl = transpose(fr) * hh; let vl = transpose(fr) * v; let ll = transpose(fr) * l;
+            let D = ggx_d_aniso(hl, ax, ay);
+            let G = smith_g1_aniso(vl, ax, ay) * smith_g1_aniso(ll, ax, ay);
+            spec = D * G * F / (4.0 * nv * nl);
+        } else {
+            let D = ggx_d(max(dot(s.n, hh), 0.0), a2);
+            let G = smith_g1(nv, a2) * smith_g1(nl, a2);
+            spec = D * G * F / (4.0 * nv * nl);
+        }
+        var dif = s.albedo * (1.0 - s.metal) * (1.0 - tw) * (1.0 - s.sss * 0.5) / PI;
+        if (s.sheen > 0.0) {
+            let sh = pow(1.0 - clamp(dot(hh, l), 0.0, 1.0), 5.0);
+            dif += s.sheen * s.sheen_tint * sh * (1.0 - s.metal) * (1.0 - tw) / PI;
+        }
+        var base_f = dif + spec;
+        if (s.coat > 0.0) {
+            let ca = max(s.coat_rough * s.coat_rough, 0.002);
+            let ca2 = ca * ca;
+            let Fc = schlick(vec3f(0.04), hv);
+            let Dc = ggx_d(max(dot(s.n, hh), 0.0), ca2);
+            let Gc = smith_g1(nv, ca2) * smith_g1(nl, ca2);
+            let coat_spec = s.coat * Dc * Gc * Fc / (4.0 * nv * nl);
+            let att = 1.0 - s.coat * schlick(vec3f(0.04), nv).x;
+            base_f = base_f * att + coat_spec;
+        }
+        f = base_f * nl;
     } else if (s.sss > 0.0) {   // subsurface: parte da luz atravessa e sai difusa do outro lado
         f = s.albedo * (1.0 - s.metal) * s.sss * 0.5 / PI * (-nl);
     }
@@ -604,7 +687,7 @@ fn bsdf_pdf(s: Surf, v: vec3f, l: vec3f) -> f32 {
     let tw = s.transm * (1.0 - s.metal);
     let nl = dot(s.n, l);
     let nv = max(dot(s.n, v), 1e-4);
-    let f0 = mix(vec3f(0.04), s.albedo, s.metal);
+    let f0 = surf_f0(s);
     let Fv = schlick(f0, nv);
     let psp = clamp(mix(lum(Fv) * 2.0, 1.0, s.metal), 0.08, 0.95);
     var pdf_spec = 0.0;
@@ -619,7 +702,16 @@ fn bsdf_pdf(s: Surf, v: vec3f, l: vec3f) -> f32 {
     } else if (s.sss > 0.0) {
         pdf_dif = (-nl) / PI * (s.sss * 0.5);
     }
-    return (1.0 - tw) * (psp * pdf_spec + (1.0 - psp) * pdf_dif);
+    var p_base = (1.0 - tw) * (psp * pdf_spec + (1.0 - psp) * pdf_dif);
+    if (s.coat > 0.0 && nl > 0.0) {
+        let pc = clamp(s.coat * schlick(vec3f(0.04), nv).x * 2.5, 0.05, 0.75);
+        let ca = max(s.coat_rough * s.coat_rough, 0.002);
+        let ca2 = ca * ca;
+        let hh = normalize(v + l);
+        let pdf_c = ggx_d(max(dot(s.n, hh), 0.0), ca2) * smith_g1(nv, ca2) / max(4.0 * nv, 1e-6);
+        p_base = pc * pdf_c + (1.0 - pc) * p_base;
+    }
+    return p_base;
 }
 
 struct Smp { d: vec3f, w: vec3f, pdf: f32, spec: bool, ok: bool };
@@ -628,16 +720,35 @@ fn bsdf_sample(s: Surf, v: vec3f) -> Smp {
     o.ok = true;
     o.pdf = 0.0;
     let n = s.n;
-    let fr = frame_of(n);
+    var fr = frame_of(n);
+    if (s.aniso > 1e-4) { fr = mat3x3f(s.t_dir, s.b_dir, n); }
     let vl = transpose(fr) * v;
     let a = max(s.rough * s.rough, 1e-3);
     let a2 = a * a;
+    var coat_att = 1.0;
+    if (s.coat > 0.0) {
+        let nv = max(dot(n, v), 1e-4);
+        let pc = clamp(s.coat * schlick(vec3f(0.04), nv).x * 2.5, 0.05, 0.75);
+        if (rnd() < pc) {
+            let ca = max(s.coat_rough * s.coat_rough, 0.002);
+            let hl = vndf(vl, ca);
+            let ll = reflect(-vl, hl);
+            if (ll.z <= 0.0) { o.ok = false; return o; }
+            let Fc = schlick(vec3f(0.04), dot(vl, hl));
+            o.d = normalize(fr * ll);
+            o.w = s.coat * Fc * smith_g1(ll.z, ca * ca) / pc;
+            o.pdf = bsdf_pdf(s, v, o.d);
+            o.spec = true;
+            return o;
+        }
+        coat_att = (1.0 - s.coat * schlick(vec3f(0.04), nv).x) / (1.0 - pc);
+    }
     let tw = s.transm * (1.0 - s.metal);
-    if (tw > 0.0 && rnd() < tw) {   // vidro (Fresnel dielétrico, IOR 1,45, áspero = embaçado)
+    if (tw > 0.0 && rnd() < tw) {   // vidro (Fresnel dielétrico, IOR real, áspero = embaçado)
         let hl = vndf(vl, a);
         let h = fr * hl;
-        var eta = 1.0 / 1.45;
-        if (!s.front) { eta = 1.45; }
+        var eta = 1.0 / s.ior;
+        if (!s.front) { eta = s.ior; }
         let c = dot(v, h);
         let k = 1.0 - eta * eta * (1.0 - c * c);
         var F = 1.0;
@@ -654,30 +765,56 @@ fn bsdf_sample(s: Surf, v: vec3f) -> Smp {
             o.d = normalize(eta * -v + (eta * c - sqrt(max(k, 0.0))) * h);
             o.w = s.albedo;
         }
+        if (s.coat > 0.0) { o.w *= coat_att; }
         o.spec = true;
         return o;
     }
-    let f0 = mix(vec3f(0.04), s.albedo, s.metal);
+    let f0 = surf_f0(s);
     let Fv = schlick(f0, max(dot(n, v), 0.0));
     let psp = clamp(mix(lum(Fv) * 2.0, 1.0, s.metal), 0.08, 0.95);
     if (rnd() < psp) {
+        if (s.aniso > 1e-4) {
+            let asp = sqrt(1.0 - 0.9 * s.aniso);
+            let ax = max(a / asp, 1e-3); let ay = max(a * asp, 1e-3);
+            let hl = vndf_aniso(vl, ax, ay);
+            let ll = reflect(-vl, hl);
+            if (ll.z <= 0.0) { o.ok = false; return o; }
+            let g1_l = smith_g1_aniso(ll, ax, ay);
+            let hv = dot(vl, hl);
+            var F = schlick(f0, hv);
+            if (s.thin_film > 0.0) { F = thin_film_fresnel(hv, f0, s.thin_film); }
+            o.d = normalize(fr * ll);
+            o.w = F * g1_l / psp;
+            if (s.coat > 0.0) { o.w *= coat_att; }
+            o.pdf = bsdf_pdf(s, v, o.d);
+            o.spec = true;
+            return o;
+        }
         let hl = vndf(vl, a);
         let ll = reflect(-vl, hl);
         if (ll.z <= 0.0) { o.ok = false; return o; }
-        let F = schlick(f0, dot(vl, hl));
+        let hv = dot(vl, hl);
+        var F = schlick(f0, hv);
+        if (s.thin_film > 0.0) { F = thin_film_fresnel(hv, f0, s.thin_film); }
         o.d = normalize(fr * ll);
         o.w = F * smith_g1(ll.z, a2) / psp;   // o ramo não-vidro já foi sorteado com prob. 1 - tw
+        if (s.coat > 0.0) { o.w *= coat_att; }
         o.pdf = bsdf_pdf(s, v, o.d);
         o.spec = true;
         return o;
     }
-    let dif = s.albedo * (1.0 - s.metal) / (1.0 - psp);
+    var dif = s.albedo * (1.0 - s.metal) / (1.0 - psp);
+    if (s.sheen > 0.0) {
+        let sh = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 4.0);
+        dif += s.sheen * s.sheen_tint * sh * (1.0 - s.metal) / (1.0 - psp);
+    }
     if (s.sss > 0.0 && rnd() < s.sss * 0.5) {
         o.d = cos_dir(-s.ng);   // translucidez: atravessa a casca
     } else {
         o.d = cos_dir(n);
     }
     o.w = dif;
+    if (s.coat > 0.0) { o.w *= coat_att; }
     o.pdf = bsdf_pdf(s, v, o.d);
     o.spec = false;
     return o;

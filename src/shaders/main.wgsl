@@ -243,7 +243,15 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
     let vb = u32(i.prm.w + 0.5);
     let vdf = select(1.0, 0.0, (vb & 1u) != 0u);
     let vgl = select(1.0, 0.0, (vb & 2u) != 0u);
-    let f0 = mix(vec3f(0.04), albedo, metal);
+    var f0 = mix(vec3f(0.04), albedo, metal);
+    if (abs(m.p2.x - 1.45) > 1e-4 || any(m.p4.xyz != vec3f(1.0))) {
+        let r0 = (m.p2.x - 1.0) / max(m.p2.x + 1.0, 1e-4);
+        f0 = mix(vec3f(r0 * r0) * m.p4.xyz, albedo, metal);
+    }
+    let coat = m.p2.y;
+    let coat_r = max(m.p2.z, 0.03);
+    let sheen = m.p2.w;
+    let sheen_t = m.p3.xyz;
     let dif = albedo * (1.0 - metal) * (1.0 - transm);
     var col = vec3f(0.0);
     var nl_ = u32(fr.res.w);
@@ -275,6 +283,12 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
             continue;
         }
         col += (dif * vdf / PI + spec * vgl) * e * lit;
+        if (coat > 0.0 && ndl > 0.0) {
+            col += coat * ggx(n, v, ld, coat_r, vec3f(0.04)) * vgl * e * lit;
+        }
+        if (sheen > 0.0 && ndl > 0.0) {
+            col += sheen * sheen_t * pow(1.0 - max(dot(n, v), 0.0), 4.0) * (1.0 - metal) * (1.0 - transm) * vdf / PI * e * lit;
+        }
         if (sss > 0.0) {   // subsurface: parte da luz sai pelo lado de trás (aproximação do SSS do Cycles)
             let back = pow(clamp(dot(-ld, v), 0.0, 1.0), mix(8.0, 2.0, sss));
             col += dif * vdf / PI * e * sh * back * sss * 0.5;

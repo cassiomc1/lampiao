@@ -245,8 +245,28 @@ pub struct Material {
     /// relevo do grafo (saída height): metros de deslocamento por unidade de altura
     #[serde(default = "d_bump_dist")]
     pub bump_dist: f32,
+    /// Principled BSDF: índice de refração (padrão 1.45), verniz (coat + coat_rough), veludo (sheen + sheen_tint),
+    /// tint especular (spec_tint), anisotropia (0..1) e interferência de película fina (thin_film em nm, 0 = desliga)
+    #[serde(default = "d_ior")]
+    pub ior: f32,
+    #[serde(default)]
+    pub coat: f32,
+    #[serde(default = "d_coat_rough")]
+    pub coat_rough: f32,
+    #[serde(default)]
+    pub sheen: f32,
+    #[serde(default = "ones3")]
+    pub sheen_tint: [f32; 3],
+    #[serde(default = "ones3")]
+    pub spec_tint: [f32; 3],
+    #[serde(default)]
+    pub aniso: f32,
+    #[serde(default)]
+    pub thin_film: f32,
 }
 fn d_bump_dist() -> f32 { 0.01 }
+fn d_ior() -> f32 { 1.45 }
+fn d_coat_rough() -> f32 { 0.03 }
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(tag = "kind", rename_all = "lowercase")]

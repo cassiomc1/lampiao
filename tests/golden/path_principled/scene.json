@@ -1,0 +1,36 @@
+{
+  "width": 320,
+  "height": 180,
+  "ss": 1,
+  "post": {
+    "engine": "path",
+    "samples": 64,
+    "max_bounces": 6,
+    "denoise": true
+  },
+  "world": {
+    "sky": {
+      "sun_elevation": 0.42,
+      "sun_rotation": 0.7,
+      "sun_size": 0.02,
+      "air": 1.0,
+      "dust": 1.0
+    }
+  },
+  "materials": {
+    "floor": {"base": [0.45, 0.45, 0.48], "rough": 0.75},
+    "carpaint": {"base": [0.75, 0.05, 0.06], "rough": 0.45, "metal": 0.4, "coat": 1.0, "coat_rough": 0.02},
+    "velvet": {"base": [0.22, 0.08, 0.38], "rough": 0.9, "sheen": 1.0, "sheen_tint": [0.95, 0.75, 1.0]},
+    "brushed": {"base": [0.88, 0.85, 0.8], "rough": 0.35, "metal": 1.0, "aniso": 0.9},
+    "irid": {"base": [0.15, 0.18, 0.25], "rough": 0.08, "metal": 0.1, "ior": 1.6, "thin_film": 480.0},
+    "crystal": {"base": [0.95, 0.98, 1.0], "rough": 0.02, "transm": 1.0, "ior": 2.2}
+  },
+  "objects": [
+    {"name": "floor", "kind": "mesh", "mesh": {"prim": "plane", "size": [20, 20]}, "mat": "floor"},
+    {"name": "s1", "kind": "mesh", "mesh": {"prim": "sphere", "r": 0.45}, "loc": [-1.9, 0.4, 0.45], "mat": "carpaint"},
+    {"name": "s2", "kind": "mesh", "mesh": {"prim": "sphere", "r": 0.45}, "loc": [-0.95, 0.4, 0.45], "mat": "velvet"},
+    {"name": "s3", "kind": "mesh", "mesh": {"prim": "sphere", "r": 0.45}, "loc": [0.0, 0.4, 0.45], "mat": "brushed"},
+    {"name": "s4", "kind": "mesh", "mesh": {"prim": "sphere", "r": 0.45}, "loc": [0.95, 0.4, 0.45], "mat": "irid"},
+    {"name": "s5", "kind": "mesh", "mesh": {"prim": "sphere", "r": 0.45}, "loc": [1.9, 0.4, 0.45], "mat": "crystal"}
+  ]
+}

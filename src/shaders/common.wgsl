@@ -37,6 +37,9 @@ struct Mat {
     flame: vec4f, // máscara da chama: brilho 0..1, altura 0..1
     g: vec4f,     // x alpha test
     x: vec4f,     // x id do grafo de nós + 1, y relevo do grafo (m)
+    p2: vec4f,    // Principled: ior, coat, coat_rough, sheen
+    p3: vec4f,    // Principled: sheen_tint.rgb, aniso
+    p4: vec4f,    // Principled: spec_tint.rgb, thin_film (nm)
 };
 
 @group(0) @binding(0) var<uniform> fr: Frame;

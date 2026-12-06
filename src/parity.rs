@@ -24,7 +24,7 @@ pub const FEATURES: &[Feat] = &[
     Feat { key: "materials", what: "PBR materials (base, rough, metal, emission, alpha)", raster: Yes, path: Yes },
     Feat { key: "nodes", what: "material node graphs (`nodes` + `out`)", raster: Yes, path: Yes },
     Feat { key: "graph_alpha_shadow", what: "node-graph `alpha` cutting shadows", raster: No, path: Yes },
-    Feat { key: "textures", what: "textures, box mapping, normal map, height bump, plaster, wet floor", raster: Yes, path: Approx("1024² per texture, no mipmaps") },
+    Feat { key: "textures", what: "textures, box mapping, normal map, height bump, plaster, wet floor", raster: Yes, path: Yes },
     Feat { key: "glass", what: "glass (`transm`)", raster: Approx("alpha blend with Fresnel, no refraction"), path: Yes },
     Feat { key: "sss", what: "subsurface (`sss`)", raster: Approx("wrap lighting + back light"), path: Approx("diffuse transmission, not random walk") },
     Feat { key: "toon", what: "cel/toon (`toon`)", raster: Yes, path: No },

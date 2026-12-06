@@ -11,6 +11,30 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 1.8 import** (branch `importar`):
+  - ✅ 1.8 `prim: "obj" | "ply" | "stl"` with `path` (and `up`: `"y"` default for OBJ, `"z"` for PLY/STL). Own parsers
+    in `src/import.rs` (no `tobj`): they build the polygon mesh directly, so the file's quads and n-gons reach
+    `subdivision` and the other modifiers untouched. Behaviour taken from Blender 5.3's importers by exporting and
+    re-importing test meshes: OBJ Y-up → Z-up (Blender puts it in the object rotation, here it is baked in the mesh),
+    file vertex indexing, any `vn` → file normals (sharp where they differ, missing corners take the face normal) or
+    `s` groups without them, `usemtl` per face, `mtllib` as the whole line (spaces) first; MTL base `Kd` (0.8), roughness `Pr` or 1 − √(Ns/1000) (no `Ns`: 0 with `illum 2`, else 1), metal `Pm` or
+    `illum` 3–8, alpha `d` (`Tr` ignored, as Blender), emission `Ke`, `map_Kd` and `map_Bump` (as a normal map, paths
+    relative to the MTL), missing names → 0.8 gray, roughness 1;
+    PLY ascii/binary LE/BE, not welded, `nx ny nz` → smooth with file normals; STL ascii/binary, welded by exact
+    position, flat. The object's `mat` overrides the whole mesh; without it MTL materials are registered like GLB ones
+    (shared code), faces without `usemtl` take the default. Missing/corrupt geometry is a load error (OBJ with line
+    number); missing MTL/texture and unsupported maps are warnings.
+    Checks: 12 unit tests — Blender-exported OBJ/PLY (ascii+binary)/STL (ascii+binary) give Blender's vertex/face
+    counts, positions, face sizes, materials, UVs and normals; 22 MTL cases against Blender's Principled values;
+    `s` groups; PLY normals; CRLF, `\` continuation, negative indices, `v//vn`; 9 broken files give errors without
+    panics (bad/zero index, huge PLY count, truncated list, wrong-size binary STL); golden assets' counts and bounds
+    against Blender; MTL materials survive `subdivision` (per-material split); NaN/inf positions rejected. The GLB
+    material code was moved into a shared closure: a GLB scene (textures, alpha blend, `flame`) renders byte-identical
+    to `main` in both engines, `aov_ids.json` included. Golden scene `importar` (textured two-material OBJ, quad OBJ + subdivision, smooth PLY, flat
+    STL); also rendered in `path`.
+    Not yet: vertex colors (PLY/OBJ), `map_Ks/Ns/Pr/Pm/Ke/d` and texture options (`-s`, `-o`), OBJ curves/lines and
+    multiple objects as separate objects (they merge into one mesh), physics collider from the file mesh.
+
 - **2026-12-06 — 1.4 displace** (branch `displace`):
   - ✅ 1.4 `displace` modifier (`material`, `strength`, `midlevel`, `direction` normal/x/y/z): the `height` output of a
     material's node graph, sampled once per welded vertex (first-corner UV, angle-weighted normal), object-space
@@ -162,7 +186,7 @@ stack.
 | 1.5 | `decimate` (ratio, planar) | Quadric error metric collapse with attribute-aware costs. | L |
 | 1.6 | `boolean` (union/difference/intersect, exact) | Robust mesh arrangement with exact predicates (`robust` crate), winding-number classification; fall back to an error event on non-manifold input. Research risk. | XL |
 | 1.7 | `shrinkwrap`, `lattice`, `curve` deform, `screw`, `skin`, `remesh` (voxel) | After 1.1–1.6; voxel remesh shares the grid code of phase 4. | L |
-| 1.8 | **Import** OBJ+MTL, PLY, STL | Small parsers (`tobj`, own PLY/STL). | S |
+| 1.8 ✅ | **Import** OBJ+MTL, PLY, STL | Own small parsers (OBJ/MTL, PLY ascii/binary, STL ascii/binary) straight into the polygon mesh, matching Blender's importers. | S |
 | 1.9 | **Import** USD (`.usda` text subset: meshes, xforms, materials, cameras, lights) | Own parser for the text form; `.usdc` (binary crate format) later. | L |
 | 1.10 | **Import** FBX | Binary FBX with `fbxcel-dom` (pure Rust): meshes, skinning, animation stacks. Format quirks make it XL. | XL |
 | 1.11 | **Export** glTF/GLB, OBJ, STL, PLY (`lampiao export scene.json --frame N --out x.glb`) | Evaluated mesh (modifiers applied) + materials as glTF PBR (graph materials baked, 1.13). | M |

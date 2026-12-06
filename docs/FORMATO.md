@@ -322,7 +322,27 @@ motion blur and physics treat it the same. For the same field, **the curve wins*
   `tests/curves/blender.json`, from `tools/gerar_curvas_blender.py`, to within 0.0001).
 - The camera keeps its last value between frames: a curve on `camera.lens` changes only the lens of the camera set
   in frames.jsonl (or the default camera).
-- Material node graph inputs are not animatable yet (use the `time` node).
+
+### drivers
+
+`"drivers"` in `scene.json` evaluates safe mathematical expressions per frame (no I/O) after frame deltas and physics,
+and before constraints:
+
+```json
+"drivers": [
+  {"path": "objects.orb.loc.z", "expr": "0.35 + max(0, x) * 0.5", "vars": {"x": "objects.ctrl.loc.x"}},
+  {"path": "objects.face.morph.smile", "expr": "clamp(sin(t * pi), 0, 1)"},
+  {"path": "materials.orb.emit_k", "expr": "z > 0.5 ? 3.0 : 0.0", "vars": {"z": "objects.orb.loc.z"}}
+]
+```
+
+- `path`: `objects.<name|idx>.{loc,rot,scale}.{x,y,z}`, `objects.<name|idx>.{energy,emit_k,path_offset,hide}`,
+  `objects.<name|idx>.morph.<key>` (shape-key drivers), `objects.<name|idx>.bones.<bone>.{rot,loc}.{x,y,z}`,
+  `materials.<name>.{rough,alpha,emit_k}`, `materials.<name>.base.{r,g,b}`.
+- `vars`: map of identifier → readable property path (same paths plus `t`/`time` and `f`/`frame`).
+- `expr`: arithmetic (`+ - * / % ^`), comparisons (`< <= > >= == !=`), ternary (`c ? a : b`), constants (`pi`, `tau`, `e`, `t`, `frame`),
+  and functions (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `abs`, `sqrt`, `pow`, `exp`, `log`, `floor`, `ceil`,
+  `round`, `fract`, `sign`, `min`, `max`, `clamp`, `mix`/`lerp`, `step`, `smoothstep`, `rad`, `deg`).
 
 ### object
 

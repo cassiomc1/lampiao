@@ -50,6 +50,9 @@ pub struct Scene {
     /// curvas de animação (F-Curves): alvo + chaves no tempo, avaliadas antes do render (src/curves.rs)
     #[serde(default)]
     pub anim: Vec<crate::curves::CurveSpec>,
+    /// drivers: expressões matemáticas avaliadas por quadro (src/drivers.rs)
+    #[serde(default)]
+    pub drivers: Vec<crate::drivers::DriverSpec>,
 }
 
 #[derive(Deserialize, Clone, Debug)]

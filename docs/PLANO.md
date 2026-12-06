@@ -11,8 +11,8 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
-- **2026-12-06 — 3.1 Mipmaps in path** (branch `mipmaps-path`):
-  - 🟡 3.1 The path tracer's texture array now has a full mip chain (11 levels for 1024²), built on the CPU with a
+- **2026-12-06 — 3.1 Mipmaps in path** (branches `mipmaps-path`, `texturas-grandes`):
+  - ✅ 3.1 The path tracer's texture array now has a full mip chain (11 levels for 1024²), built on the CPU with a
     2×2 box filter (sRGB layers decoded, averaged and re-encoded; alpha averaged linearly), sampled trilinearly.
     sRGB layers are read through an `Rgba8UnormSrgb` view so filtering happens in linear light (blending the raw
     bytes made distant texture 3–6% too dark). The level comes from a ray cone: zero width at the camera, spread
@@ -22,7 +22,12 @@ Newest first. Each entry names the plan items it moves; tables below carry a ✅
     wall at 4 spp against a 1024-spp level-0 reference: 0.8–1.2 dB less error on the far floor, 4.2 dB on the wall,
     near field unchanged. All goldens unchanged (also with `LAMPIAO_MESH_ROUNDTRIP=1`; the path goldens have no
     textures).
-  - Not yet: the 1024² cap (one texture array per size class).
+  - ✅ 3.1 The 1024² cap is gone (branch `texturas-grandes`): one texture array per size class (1024, 2048,
+    4096, 8192, up to the device limit), each with its own mip chain and sRGB view; the layer index carries the
+    class in its high bits and the cone LOD adds one level per class. Smaller images still stretch to 1024²;
+    a 3 GiB budget (with mips) demotes the largest images with a warning. An 8192² grid seen up close is now
+    sharp where it was a 1024² blur; four planes with 1k/2k/4k/8k textures in one scene each read their own
+    class. Goldens unchanged (also with `LAMPIAO_MESH_ROUNDTRIP=1`); parity table: textures now `yes` in path.
 
 - **2026-12-06 — 2.1 F-Curves** (branch `fcurves`):
   - ✅ 2.1 `"anim"` curves now evaluate like Blender 5.3. Each component is its own channel of bezier keys with
@@ -291,7 +296,7 @@ following a path with track-to, renders from JSON only.
 
 | # | item | approach | size |
 |---|---|---|---|
-| 3.1 🟡 | **Mipmaps in path** | Ray cones for texture LOD; texture array with mip levels (needs bindless-style layout: keep one array per size class). Also lifts the 1024² cap. | M |
+| 3.1 ✅ | **Mipmaps in path** | Ray cones for texture LOD; texture array with mip levels (needs bindless-style layout: keep one array per size class). Also lifts the 1024² cap. | M |
 | 3.2 | **Motion blur in path** | Time per sample; per-instance transform at shutter open/close (TLAS refit per time or two-level BVH with motion bounds); skinned meshes: vertex positions at two times, interpolated. | L |
 | 3.3 | **Volumes in path**: homogeneous (absorption, scattering, emission, HG anisotropy) in boxes/meshes, then heterogeneous from 3D textures/grids (phase 4 smoke) | Delta/ratio tracking, null scattering; NEE through volumes. Replaces the raster fog box semantics with the same parameters. | L |
 | 3.4 | **Light shapes and importance**: rectangle/disc/ellipse area lights (visible to camera, spread), emissive meshes as lights (light tree over emissive triangles), MIS for all lights, IES profiles, portals | Light tree (Conty/Kulla style) built on the CPU next to the BVH. | L |

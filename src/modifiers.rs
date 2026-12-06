@@ -246,6 +246,11 @@ pub enum Modifier {
         #[serde(default = "d_uv_margin")]
         margin: f32,
     },
+    /// grafo de Geometry Nodes avaliado na CPU (Fase 5)
+    Nodes {
+        nodes: std::collections::BTreeMap<String, serde_json::Value>,
+        out: String,
+    },
 }
 
 /// Distância da soldagem automática antes da pilha: fecha as costuras e polos das primitivas (que diferem no último
@@ -363,6 +368,10 @@ pub fn apply_with(m: &mut Mesh, mods: &[Modifier], height: Option<HeightFn>) -> 
             }
             Modifier::UvUnwrap { angle, margin } => {
                 crate::uv_bake::uv_unwrap(m, *angle, *margin);
+                Ok(())
+            }
+            Modifier::Nodes { nodes, out } => {
+                *m = crate::geonodes::eval_graph(m, nodes, out)?;
                 Ok(())
             }
         };

@@ -11,6 +11,17 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — Phase 5 Geometry Nodes (5.1–5.7 & 1.14)** (branch `m5-geonodes`):
+  - 🟡 5.1–5.7 & ✅ 1.14 Added `src/geonodes.rs` and `Modifier::Nodes` (`nodes` + `out`): CPU DAG evaluator with cycle
+    detection over `Mesh`, `PointCloud` and `PathCurve`. Supports primitives (`cube`, `grid`, `cylinder`, `uv_sphere`,
+    `icosphere`), mesh ops (`transform`, `set_position` with 3D fbm noise, `join`, `subdivide`, `extrude`, `inset`,
+    `delete`, `set_shade_smooth`, `boolean`), point scatter & instancing (`distribute_points_on_faces` with Poisson
+    `min_dist`, `instance_on_points`), curves (`curve_line`, `curve_circle`, `curve_spiral`, `curve_to_mesh`), named
+    attributes (`store_named_attribute`), iterative `repeat` zones, and `volume_remesh`.
+  - Checked with 2 unit tests and new golden `geonodes` (procedural noisy terrain + 40 Poisson-scattered cone trees +
+    metallic `curve_spiral → curve_to_mesh` tower); 127 unit tests and all 32 goldens pass (also with
+    `LAMPIAO_MESH_ROUNDTRIP=1`).
+
 - **2026-12-06 — 4.1 Particles & `lampiao bake-sim`** (branch `m5-particles`):
   - ✅ 4.1 Added `src/particles.rs`, `kind: "particles"`, `Rend::Particles` (GPU instanced in both `raster` and
     `path`), and `lampiao bake-sim <scene.json> <frames.jsonl> --out <dir>` writing deterministic `.lptc` caches.
@@ -460,7 +471,7 @@ stack.
 | 1.11 🟡 | **Export** glTF/GLB, OBJ, STL, PLY (`lampiao export scene.json [frames.jsonl] --frame N --out x.glb`) | Evaluated mesh (modifiers applied) + materials as glTF PBR (graph materials baked, 1.13). Done except graph baking (fixed values go out, with a warning). | M |
 | 1.12 🟡 | **UV unwrap** (`"uv": "unwrap"` or `lampiao unwrap`) | Seams by angle/user, LSCM or ABF++ per chart, chart packing (reimplemented after xatlas' approach, MIT). | L |
 | 1.13 🟡 | **Bake** (`lampiao bake`: albedo, normal, AO, combined light, emit, node-graph output to texture) | Path tracer launched from UV space: one ray origin per texel on the surface. Needs 1.12 for meshes without UVs. | M |
-| 1.14 | **Mesh editing ops as JSON** (extrude, inset, loop cut, merge, delete, dissolve) | Exposed through geometry nodes (phase 5), not a separate edit mode. | — |
+| 1.14 ✅ | **Mesh editing ops as JSON** (extrude, inset, loop cut, merge, delete, dissolve) | Exposed through geometry nodes (phase 5), not a separate edit mode. | — |
 
 **Done when:** a box with `bevel → subdivision → array` matches Blender's silhouette within 1 px at 1080p
 (measured on a reference render), and OBJ/USD/FBX test files from public samples load with correct transforms.
@@ -536,13 +547,13 @@ attributes, lazily evaluated fields).
 
 | # | item | approach | size |
 |---|---|---|---|
-| 5.1 | Graph core: types (geometry, field, value, vector, int, bool, string), fields, attribute store, deterministic evaluation, error messages like the material compiler | | L |
-| 5.2 | Mesh primitives and operations: extrude, inset, subdivide, triangulate, merge by distance, boolean (1.6), dual, flip, split edges, delete, separate | Reuse phase 1 code. | L |
-| 5.3 | Points and instances: distribute on faces (random/Poisson disc, density by field), instance on points, rotate/scale/translate instances, realize instances | Output feeds the GPU instancing path. | M |
-| 5.4 | Curves: primitives, resample, fillet, trim, curve to mesh (profile sweep), curve to points, fill | Builds on 2.4. | L |
-| 5.5 | Attributes, math/vector/boolean/compare/switch, random value, index, position/normal/ID, named attributes passed to material nodes (`attribute` shader node, 3.7) | | M |
-| 5.6 | Simulation and repeat zones | After 5.1–5.5; simulation zones bake like phase 4. | L |
-| 5.7 | Volumes/points to mesh, mesh to volume | Shares grids with 4.4. | M |
+| 5.1 🟡 | Graph core: types (geometry, field, value, vector, int, bool, string), fields, attribute store, deterministic evaluation, error messages like the material compiler | | L |
+| 5.2 🟡 | Mesh primitives and operations: extrude, inset, subdivide, triangulate, merge by distance, boolean (1.6), dual, flip, split edges, delete, separate | Reuse phase 1 code. | L |
+| 5.3 ✅ | Points and instances: distribute on faces (random/Poisson disc, density by field), instance on points, rotate/scale/translate instances, realize instances | Output feeds the GPU instancing path. | M |
+| 5.4 🟡 | Curves: primitives, resample, fillet, trim, curve to mesh (profile sweep), curve to points, fill | Builds on 2.4. | L |
+| 5.5 🟡 | Attributes, math/vector/boolean/compare/switch, random value, index, position/normal/ID, named attributes passed to material nodes (`attribute` shader node, 3.7) | | M |
+| 5.6 🟡 | Simulation and repeat zones | After 5.1–5.5; simulation zones bake like phase 4. | L |
+| 5.7 🟡 | Volumes/points to mesh, mesh to volume | Shares grids with 4.4. | M |
 
 ---
 

@@ -1,0 +1,237 @@
+{
+ "width": 480,
+ "height": 270,
+ "ss": 2,
+ "world": {
+  "color": [
+   0.05,
+   0.07,
+   0.1
+  ]
+ },
+ "materials": {
+  "chao": {
+   "base": [
+    0.7,
+    0.7,
+    0.7
+   ],
+   "rough": 0.7
+  },
+  "verm": {
+   "base": [
+    0.8,
+    0.12,
+    0.08
+   ],
+   "rough": 0.35
+  },
+  "azul": {
+   "base": [
+    0.12,
+    0.3,
+    0.85
+   ],
+   "rough": 0.5
+  },
+  "ouro": {
+   "base": [
+    1,
+    0.76,
+    0.33
+   ],
+   "rough": 0.3,
+   "metal": 1
+  },
+  "verde": {
+   "base": [
+    0.15,
+    0.6,
+    0.2
+   ],
+   "rough": 0.5
+  }
+ },
+ "objects": [
+  {
+   "name": "chao",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "plane",
+    "size": [
+     20,
+     20
+    ]
+   },
+   "mat": "chao"
+  },
+  {
+   "name": "sol",
+   "kind": "light",
+   "type": "SUN",
+   "energy": 3.5,
+   "size": 0.05,
+   "rot": [
+    0.9,
+    0.2,
+    0.6
+   ]
+  },
+  {
+   "name": "escada",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "box",
+    "size": [
+     0.5,
+     1.2,
+     0.25
+    ]
+   },
+   "loc": [
+    -3,
+    0,
+    0.125
+   ],
+   "mat": "verm",
+   "modifiers": [
+    {
+     "type": "array",
+     "count": 5,
+     "relative": [
+      1,
+      0,
+      0
+     ],
+     "constant": [
+      0,
+      0,
+      0.25
+     ]
+    }
+   ]
+  },
+  {
+   "name": "folha",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "plane",
+    "size": [
+     0.8,
+     1.4
+    ]
+   },
+   "loc": [
+    2.6,
+    -0.4,
+    0.6
+   ],
+   "rot": [
+    1.2,
+    0,
+    0.4
+   ],
+   "mat": "verde",
+   "modifiers": [
+    {
+     "type": "solidify",
+     "thickness": 0.12,
+     "offset": 0
+    }
+   ]
+  },
+  {
+   "name": "caixote",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "raw",
+    "path": "meia_caixa.bin"
+   },
+   "loc": [
+    0.2,
+    0.6,
+    0.0
+   ],
+   "rot": [
+    0,
+    0,
+    0.35
+   ],
+   "mat": "azul",
+   "modifiers": [
+    {
+     "type": "mirror"
+    },
+    {
+     "type": "solidify",
+     "thickness": 0.06,
+     "offset": 1
+    },
+    {
+     "type": "smooth_by_angle"
+    }
+   ]
+  },
+  {
+   "name": "tubo",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "cyl",
+    "r": 0.35,
+    "h": 1.0,
+    "v": 24
+   },
+   "loc": [
+    -1.0,
+    -1.6,
+    0.5
+   ],
+   "mat": "ouro",
+   "modifiers": [
+    {
+     "type": "solidify",
+     "thickness": 0.05,
+     "offset": 1
+    },
+    {
+     "type": "smooth_by_angle"
+    }
+   ]
+  },
+  {
+   "name": "colunas",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "cyl",
+    "r": 0.15,
+    "h": 1.6,
+    "v": 12
+   },
+   "loc": [
+    1.2,
+    2.4,
+    0.8
+   ],
+   "mat": "ouro",
+   "modifiers": [
+    {
+     "type": "array",
+     "count": 4,
+     "relative": [
+      0,
+      0,
+      0
+     ],
+     "constant": [
+      0.6,
+      0,
+      0
+     ]
+    },
+    {
+     "type": "smooth_by_angle"
+    }
+   ]
+  }
+ ]
+}

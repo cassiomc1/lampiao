@@ -11,6 +11,14 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 4.6 Rigid body kinematic bodies & joints** (branch `m4-fisica-joints`):
+  - 🟡 4.6 Added `"type": "kinematic"` rigid bodies (interpolated per substep from animated `frames.jsonl`/`anim`
+    transforms, pushing active bodies) and top-level `Scene.joints` (`fixed`, `revolute`, `spherical`, `prismatic`
+    with `anchor_a`, `anchor_b`, `axis`, optional `limits`, and pair self-collision disabled). Checked with 2 unit
+    tests (pendulum & kinematic pusher) and new golden `fisica_juntas` (swinging revolute pendulum + kinematic block
+    pushing a sphere); 112 unit tests and all 29 goldens pass (also with `LAMPIAO_MESH_ROUNDTRIP=1`).
+  - Not yet: spring joints, compound shapes.
+
 - **2026-12-06 — 2.3 Drivers & 2.8 Shape-key drivers** (branch `m4-drivers`):
   - ✅ 2.3 & 🟡 2.8 Added `src/drivers.rs` and `Scene.drivers`: safe recursive-descent expression compiler & evaluator
     (arithmetic, comparisons, ternary, constants `pi`/`tau`/`e`/`t`/`frame`, 25+ math functions, zero I/O) reading
@@ -472,7 +480,7 @@ Fixed timestep, fixed seeds, single-threaded reductions (or deterministic GPU or
 | 4.3 | **Soft body** | XPBD volume/shape matching, shares 4.2. | L |
 | 4.4 | **Smoke and fire** (Eulerian grid, advection, vorticity, temperature/fuel, emitters/colliders) | GPU grid; output density/temperature/flame grids consumed by 3.3 volumes (and the raster fog). | XL |
 | 4.5 | **Liquids** (FLIP/APIC, obstacles, mesh surface via marching cubes) | GPU; surface mesh per frame. | XL |
-| 4.6 | **Rigid body** extras: constraints (hinge, fixed, spring), compound shapes, animated (kinematic) bodies | Already on rapier3d; mostly format work. | M |
+| 4.6 🟡 | **Rigid body** extras: constraints (hinge, fixed, spring), compound shapes, animated (kinematic) bodies | Already on rapier3d; mostly format work. | M |
 
 ---
 

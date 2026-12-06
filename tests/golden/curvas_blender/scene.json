@@ -1,0 +1,258 @@
+{
+ "width": 320,
+ "height": 180,
+ "ss": 1,
+ "fps": 24,
+ "world": {
+  "color": [
+   0.2,
+   0.22,
+   0.26
+  ]
+ },
+ "materials": {
+  "chao": {
+   "base": [
+    0.6,
+    0.6,
+    0.6
+   ],
+   "rough": 0.7
+  },
+  "cor": {
+   "base": [
+    0.8,
+    0.1,
+    0.1
+   ],
+   "rough": 0.4
+  }
+ },
+ "objects": [
+  {
+   "name": "chao",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "plane",
+    "size": [
+     14,
+     14
+    ]
+   },
+   "mat": "chao"
+  },
+  {
+   "name": "sol",
+   "kind": "light",
+   "type": "SUN",
+   "energy": 3,
+   "size": 0.05,
+   "rot": [
+    0.9,
+    0.2,
+    0.6
+   ]
+  },
+  {
+   "name": "caixa",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "box",
+    "size": [
+     0.8,
+     0.8,
+     0.8
+    ]
+   },
+   "loc": [
+    -2,
+    0,
+    0.4
+   ],
+   "mat": "cor"
+  },
+  {
+   "name": "bola",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "sphere",
+    "r": 0.4
+   },
+   "loc": [
+    1.5,
+    0,
+    2
+   ],
+   "mat": "cor"
+  }
+ ],
+ "anim": [
+  {
+   "path": "objects.caixa.loc",
+   "keys": [
+    [
+     1,
+     [
+      -2,
+      0,
+      0.4
+     ]
+    ],
+    [
+     9,
+     [
+      -0.5,
+      1.2,
+      0.4
+     ]
+    ],
+    [
+     12,
+     [
+      0,
+      1,
+      0.4
+     ]
+    ],
+    [
+     24,
+     [
+      2,
+      0,
+      0.4
+     ]
+    ]
+   ]
+  },
+  {
+   "path": "objects.caixa.rot",
+   "keys": [
+    {
+     "f": 1,
+     "v": [
+      0,
+      0,
+      0
+     ],
+     "handles": "free",
+     "right": [
+      6,
+      [
+       0,
+       0,
+       2
+      ]
+     ]
+    },
+    {
+     "f": 24,
+     "v": [
+      0,
+      0,
+      3.14
+     ],
+     "handles": "vector"
+    }
+   ]
+  },
+  {
+   "path": "objects.bola.loc",
+   "keys": [
+    [
+     1,
+     [
+      1.5,
+      0,
+      2.2
+     ]
+    ],
+    [
+     5,
+     [
+      1.5,
+      0,
+      0.4
+     ],
+     "elastic_out"
+    ],
+    [
+     12,
+     [
+      1.5,
+      0,
+      1.2
+     ]
+    ]
+   ],
+   "mods": [
+    {
+     "type": "cycles",
+     "before": "repeat",
+     "after": "mirror"
+    }
+   ]
+  },
+  {
+   "path": "materials.cor.base",
+   "keys": [
+    [
+     1,
+     [
+      0.8,
+      0.1,
+      0.1
+     ]
+    ],
+    [
+     24,
+     [
+      0.1,
+      0.3,
+      0.9
+     ]
+    ]
+   ],
+   "interp": "sine"
+  },
+  {
+   "path": "camera.lens",
+   "keys": [
+    [
+     1,
+     30
+    ],
+    [
+     24,
+     40
+    ]
+   ],
+   "interp": "back_in_out",
+   "mods": [
+    {
+     "type": "noise",
+     "scale": 3,
+     "strength": 2
+    }
+   ]
+  },
+  {
+   "path": "objects.sol.energy",
+   "keys": [
+    [
+     1,
+     2
+    ],
+    [
+     8,
+     4
+    ],
+    [
+     24,
+     3
+    ]
+   ],
+   "extrap": "linear",
+   "smoothing": "none"
+  }
+ ]
+}

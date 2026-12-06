@@ -251,6 +251,8 @@ motion blur and physics treat it the same. For the same field, **the curve wins*
   {"path": "objects.caixa.loc", "keys": [[1, [-2, 0, 0.4]], [12, [0, 1, 0.4]], [24, [2, 0, 0.4]]]},
   {"path": "objects.bola.loc", "keys": [[1, [1.5, 0, 2.5]], [24, [1.5, 0, 0.4]]], "interp": "bounce_out"},
   {"path": "objects.sol.energy", "keys": [[1, 1], [8, 4, "constant"], [24, 2]], "extrap": "linear"},
+  {"path": "objects.bola.rot", "keys": [{"f": 1, "v": [0, 0, 0], "handles": "free", "right": [6, [0, 0, 2]]}, [24, [0, 0, 6.28]]]},
+  {"path": "env.exposure", "keys": [[1, 0]], "mods": [{"type": "noise", "scale": 6, "strength": 0.4}]},
   {"path": "camera.lens", "keys": [[1, 28], [24, 40]], "interp": "sine"}
 ]
 ```
@@ -259,14 +261,33 @@ motion blur and physics treat it the same. For the same field, **the curve wins*
   `materials.<name>.{base,rough,alpha,emit_k}`, `camera.{pos,target,lens,fstop,focus}`,
   `env.{world,exposure,dawn,env_rot,cam_color}`. Vectors take `[x, y, z]`; `hide` takes true/false (or ≥ 0.5).
   Object names may contain dots; an unknown target is a load error.
-- `keys`: `[frame, value]` or `[frame, value, "interp"]`; frames may be fractional; the key's interpolation lasts until
-  the next key.
-- `interp` (default for keys without their own): `bezier` (default; automatic clamped handles: flat at the ends and at
-  local peaks, no overshoot), `linear`, `constant`, or an easing `sine`, `quad`, `cubic`, `quart`, `quint`, `expo`,
-  `circ`, `back`, `bounce`, `elastic` with `_in`, `_out` or `_in_out` (no suffix: `_out` for back/bounce/elastic,
-  `_in_out` for the others, like Blender's automatic easing).
-- `extrap`: before the first and after the last key — `constant` (default), `linear` (continues the end segment) or
-  `cycle` (repeats the key range).
+- `keys`: `[frame, value]`, `[frame, value, "interp"]` or an object
+  `{"f": frame, "v": value, "interp", "handles", "left", "right", "back", "amplitude", "period"}` (unknown fields are
+  an error); frames may be fractional; the key's interpolation lasts until the next key.
+- `interp` (default for keys without their own): `bezier` (default), `linear`, `constant`, or an easing `sine`,
+  `quad`, `cubic`, `quart`, `quint`, `expo`, `circ`, `back`, `bounce`, `elastic` with `_in`, `_out` or `_in_out`
+  (no suffix: Blender's automatic easing, `_out` for back/bounce/elastic and `_in` for the others). Easing parameters
+  per key, Blender's defaults: `back` 1.70158 (overshoot), `amplitude` 0.8 and `period` 4.1 (frames) for elastic.
+- `handles` (curve default `auto_clamped`, or per key, one type or `[left, right]`): `auto_clamped` (no overshoot:
+  flat at local peaks, never past a neighbour's value), `auto`, `vector` (points at the neighbour), `aligned`, `free`.
+  Free/aligned take `"left": [frame, value]` / `"right": [frame, value]` (value `[x, y, z]` for vectors; left before
+  the key, right after); an aligned handle is turned onto the line of the other one, keeping its length.
+- `smoothing`: how automatic handles are placed — `cont_accel` (default, Blender 5's "Continuous Acceleration": the
+  curve's acceleration is continuous across keys), `none` (Blender's classic per-key handles) or `legacy` (lampião's
+  previous Hermite curves and easing defaults, for scenes made before; automatic handles only).
+- `extrap`: before the first and after the last key — `constant` (default), `linear` (continues the end handle's slope,
+  or the end segment for non-bezier keys) or `cycle` (same as a default `cycles` modifier).
+- `mods`: modifiers in order, as in Blender:
+  - `{"type": "cycles", "before": "repeat", "after": "repeat", "count_before": 0, "count_after": 0}` repeats the key
+    range; modes `none`, `repeat`, `repeat_offset` (each repetition continues from where the last ended), `mirror`;
+    count 0 = forever, past the count the curve's own extrapolation applies. A first `cycles` that repeats forever
+    also makes automatic handles cyclic (the seam is smooth).
+  - `{"type": "noise", "scale": 1, "strength": 1, "phase": 1, "offset": 0, "depth": 0, "blend": "replace"}` adds smooth
+    noise over time (frames / `scale`; `phase` picks another noise; `depth` adds finer octaves); `blend` `replace`
+    adds (noise − 0.5) × strength, `add`/`subtract` ± noise × strength, `multiply` value × noise × strength. Its own
+    noise function: same parameters as Blender's, not the same values.
+- Bezier, handles, easings, extrapolation and `cycles` match Blender 5.3 (210 sampled F-Curves in
+  `tests/curves/blender.json`, from `tools/gerar_curvas_blender.py`, to within 0.0001).
 - The camera keeps its last value between frames: a curve on `camera.lens` changes only the lens of the camera set
   in frames.jsonl (or the default camera).
 - Material node graph inputs are not animatable yet (use the `time` node).

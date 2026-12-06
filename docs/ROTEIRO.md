@@ -32,7 +32,7 @@ one enters by option.
 | primitives, GLB/glTF, raw mesh, text, instances, grass, rain | done |
 | skeleton, shape keys, node animation, rigid body physics | done |
 | material nodes as JSON graph (noise, Voronoi, wave, ramp, mix, math) | **done** |
-| modifiers: bevel, subdivision, solidify, array, mirror, boolean, displace, decimate | **partial** (`mirror`, `array`, `solidify`, `weld`, `triangulate`, `smooth_by_angle`, `subdivision`, `displace`, `crease` done; `bevel`, `boolean`, `decimate` to do) |
+| modifiers: bevel, subdivision, solidify, array, mirror, boolean, displace, decimate | **partial** (`mirror`, `array`, `solidify`, `weld`, `triangulate`, `smooth_by_angle`, `subdivision`, `displace`, `crease`, `bevel` done; `boolean`, `decimate` to do) |
 | geometry nodes in JSON (scatter, instantiate, curves, mesh ops) | to do |
 | F-Curves with interpolation/easing, constraints (track-to, follow path, child-of), drivers | **partial** (Blender-matching F-Curves with handles/easings/cycles/noise and animated node inputs done; constraints and drivers to do) |
 | IK, retarget, action blending (NLA) | to do |
@@ -49,7 +49,7 @@ The detailed implementation plan (format, approach, size and milestones for ever
 
 1. ~~AOVs to file + relief/normal map in `path`~~ (done).
 2. ~~Material node graph in JSON (unlocks procedural textures that today become average color in the bridge).~~ (done).
-3. Basic modifiers (~~array, mirror, solidify, subdivision, displace~~; bevel and boolean to do).
+3. Basic modifiers (~~array, mirror, solidify, subdivision, displace, bevel~~; boolean to do).
 4. ~~Volumes in `path` (boxes), motion blur, mipmaps, toon/outline, HDRI importance, Nishita sky, area shapes and emissive NEE + MIS~~ (done).
 5. Constraints/drivers (~~F-Curves with easing~~ done); IK.
 6. Physics beyond rigid body; geometry nodes; compositor; video editor.

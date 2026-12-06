@@ -11,6 +11,24 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-05 — 1.1 modifiers** (branch `modificadores`):
+  - ✅ 1.1 `src/modifiers.rs`: `"modifiers"` stack on `mesh` objects, applied in order on the polygon core at load:
+    `mirror` (axes X→Y→Z, merge on the plane), `array` (count, relative × bbox, constant, merge), `solidify`
+    (thickness, offset, even thickness, rim), `weld` (merge by distance with a hash grid; drops collapsed and
+    duplicated faces), `triangulate`, `smooth_by_angle` (sharp edges by dihedral angle, keeps existing ones). Before the
+    stack the mesh is welded at 1e-5 m — this closes 0.2's open sphere/cylinder seams and poles, so a stack on a
+    round primitive behaves like Blender's closed primitives. Unknown modifier fields are an error. Cached per
+    primitive + stack.
+    Checked against Blender 5 (`blender -b`): modifier defaults match, and the unit test `bate_com_o_blender` pins
+    Blender's vertex count, face count and bounds for 8 stacks (array with/without merge, solidify on plane, box with
+    even thickness, sphere, trifan cylinder, mirror of an open half box, triangulate). Other tests: closed manifolds
+    and Euler characteristic, solidify volume and orientation, round primitives closed after solidify alone, seamless
+    normals after smooth_by_angle. Golden scene `modificadores` (array stairs, mirrored + solidified open raw box,
+    solidified tube, array columns, two-sided leaf), also rendered once in `path` (same geometry); earlier scenes
+    unchanged.
+    Differences from Blender (in FORMATO): `array` merge welds the whole result, not only adjacent copies; generated
+    coordinates follow the source vertices; static only (no animated parameters); the physics collider ignores them.
+
 - **2026-12-05 — 0.4 float output** (branch `exr`):
   - 🟡 0.4 `"format"` in scene.json: `jpg` (default), `png`, `png16` (16-bit display, tonemap rendered into an
     `rgba32float` target), `exr`/`exr32` (scene-linear float from a new `fs_lin` post pass into `rgba32float`:
@@ -105,7 +123,7 @@ stack.
 
 | # | item | approach | size |
 |---|---|---|---|
-| 1.1 | `mirror`, `array` (count/offset/relative/merge), `solidify` (offset, even thickness, rim), `weld`, `triangulate`, `smooth_by_angle` | Direct half-edge operations. | M |
+| 1.1 ✅ | `mirror`, `array` (count/offset/relative/merge), `solidify` (offset, even thickness, rim), `weld`, `triangulate`, `smooth_by_angle` | Direct half-edge operations. | M |
 | 1.2 | `subdivision` (Catmull-Clark, levels, creases, UV smoothing) | Classic CC on the half-edge mesh; crease weights from 0.2. Limit-surface normals. | L |
 | 1.3 | `bevel` (width, segments, profile, by angle or weight, clamp overlap) | Vertex/edge bevel with offset polygons; start with edges-only + uniform profile, then vertex bevel and clamp. Hardest of the "basic" set. | XL |
 | 1.4 | `displace` (texture or node graph height, strength, midlevel, direction) | Evaluate the material-node height on the CPU (port `nodes_lib.wgsl` evaluation to a small Rust interpreter so CPU and GPU agree; test equality). Pairs with subdivision for real displacement (3.10). | M |

@@ -410,9 +410,9 @@ impl World {
         let mut mats: Vec<MatU> = Vec::new();
         let mut gmats: Vec<GpuMat> = Vec::new();
         let mut mat_ix: HashMap<String, usize> = HashMap::new();
-        let add_mat = |u: MatU, a: &Rc<tex::Tex>, b: &Rc<tex::Tex>, c: &Rc<tex::Tex>, blend: bool, mats: &mut Vec<MatU>, gmats: &mut Vec<GpuMat>| -> usize {
+        let add_mat = |u: MatU, a: &Rc<tex::Tex>, b: &Rc<tex::Tex>, c: &Rc<tex::Tex>, blend: bool, nearest: bool, mats: &mut Vec<MatU>, gmats: &mut Vec<GpuMat>| -> usize {
             mats.push(u);
-            gmats.push(GpuMat { u, bind: gpu.mat_bind(&a.view, &b.view, &c.view), blend });
+            gmats.push(GpuMat { u, bind: gpu.mat_bind(&a.view, &b.view, &c.view, nearest), blend, nearest });
             mats.len() - 1
         };
         // texturas de cada material (albedo, emissão, relevo: a ordem dos slots do nó `image`), para o `displace`
@@ -431,7 +431,7 @@ impl World {
             let g_blend = g.is_some_and(|g| g.sets & (crate::nodes::F_ALPHA | crate::nodes::F_TRANSM) != 0);
             let blend = m.transm > 0.0 || (m.alpha < 1.0 && !m.alpha_test) || (g_blend && !m.alpha_test);
             mat_tex.insert(name.clone(), [a.clone(), c.clone(), b.clone()]);
-            let id = add_mat(u, &a, &b, &c, blend, &mut mats, &mut gmats);
+            let id = add_mat(u, &a, &b, &c, blend, m.nearest, &mut mats, &mut gmats);
             pt_imgs.push([
                 match &m.albedo_tex { Some(p) => file_img(&resolve(p), true)?, None => None },
                 match &m.emit_tex { Some(p) => file_img(&resolve(p), true)?, None => None },
@@ -442,7 +442,7 @@ impl World {
             mat_names.push(name.clone());
             mat_ix.insert(name.clone(), id);
         }
-        let default_mat = add_mat(mat_u(&serde_json::from_str::<Material>("{}")?, false, false, false, None), &white, &flat, &white, false, &mut mats, &mut gmats);
+        let default_mat = add_mat(mat_u(&serde_json::from_str::<Material>("{}")?, false, false, false, None), &white, &flat, &white, false, false, &mut mats, &mut gmats);
         pt_imgs.push([None, None, None]);
         exp.img.push([None, None, None, None]);
         mat_names.push("(padrão)".into());
@@ -503,7 +503,7 @@ impl World {
                 if gm.base_tex.is_none() {
                     u.base = [gm.base[0], gm.base[1], gm.base[2], gm.base[3]];
                 }
-                ids.push(add_mat(u, &a, &b, &c, gm.alpha_blend, mats, gmats));
+                ids.push(add_mat(u, &a, &b, &c, gm.alpha_blend, gm.nearest, mats, gmats));
                 let mut cpu = |ix: Option<usize>, srgb: bool| -> Option<Rc<crate::pt::Img>> {
                     let k = ix.filter(|k| use_pt && *k < images.len())?;
                     Some(glb_cpu.entry((p.to_string(), k, srgb)).or_insert_with(|| {
@@ -703,7 +703,7 @@ impl World {
                         u.p1[2] = 0.0;
                         u.g[0] = 1.0;
                         u.x = [0.0; 4];   // o texto usa só a cor do material, sem o grafo
-                        let m = add_mat(u, &t, &flat, &white, false, &mut mats, &mut gmats);
+                        let m = add_mat(u, &t, &flat, &white, false, false, &mut mats, &mut gmats);
                         pt_imgs.push([ti_cpu, None, None]);
                         exp.img.push([ti_exp, None, None, None]);
                         mat_names.push(format!("text:{}", o.name));
@@ -1099,6 +1099,7 @@ impl World {
                     transm: u.p0[2],
                     blend: self.gmats[k].blend,
                     mask: u.g[0] > 0.5,
+                    nearest: self.gmats[k].nearest,
                     img,
                 });
                 made.insert(key, mats.len() - 1);

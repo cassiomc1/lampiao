@@ -261,6 +261,8 @@ pub struct GlbMat {
     pub alpha_blend: bool,
     /// alphaMode MASK: recorte (alpha_test do lampião, corte 0.5)
     pub alpha_mask: bool,
+    /// textura pixel-art com filtro GL_NEAREST (ex.: Blockbench / lampiao voxel)
+    pub nearest: bool,
 }
 pub struct Glb {
     /// (malha já em Z-up, índice do material)
@@ -326,6 +328,7 @@ pub fn load_glb(path: &str) -> anyhow::Result<Glb> {
                 mr_tex: p.metallic_roughness_texture().map(|t| t.texture().source().index()),
                 alpha_blend: m.alpha_mode() == gltf::material::AlphaMode::Blend,
                 alpha_mask: m.alpha_mode() == gltf::material::AlphaMode::Mask,
+                nearest: p.base_color_texture().is_some_and(|t| t.texture().sampler().mag_filter() == Some(gltf::texture::MagFilter::Nearest)),
             }
         })
         .collect();

@@ -136,6 +136,7 @@ pub struct GpuMat {
     pub u: MatU,
     pub bind: wgpu::BindGroup,
     pub blend: bool,
+    pub nearest: bool,
 }
 
 #[repr(C)]
@@ -208,6 +209,7 @@ pub struct Gpu {
     /// profundidade da imagem que `finish_post` devolve
     pub depth: Depth,
     pub s_rep: wgpu::Sampler,
+    pub s_nearest: wgpu::Sampler,
     s_env: wgpu::Sampler,
     s_screen: wgpu::Sampler,
     s_cmp: wgpu::Sampler,
@@ -586,6 +588,15 @@ impl Gpu {
             anisotropy_clamp: 8,
             ..Default::default()
         });
+        let s_nearest = dev.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
         let s_env = dev.create_sampler(&env_sampler_desc());
         let s_screen = dev.create_sampler(&screen_sampler_desc());
         let s_cmp = dev.create_sampler(&wgpu::SamplerDescriptor {
@@ -691,6 +702,7 @@ impl Gpu {
             hi: None,
             depth: Depth::U8,
             s_rep,
+            s_nearest,
             s_env,
             s_screen,
             s_cmp,
@@ -715,7 +727,8 @@ impl Gpu {
         })
     }
 
-    pub fn mat_bind(&self, a: &wgpu::TextureView, b: &wgpu::TextureView, c: &wgpu::TextureView) -> wgpu::BindGroup {
+    pub fn mat_bind(&self, a: &wgpu::TextureView, b: &wgpu::TextureView, c: &wgpu::TextureView, nearest: bool) -> wgpu::BindGroup {
+        let samp = if nearest { &self.s_nearest } else { &self.s_rep };
         self.dev.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.bgl_mat,
@@ -723,7 +736,7 @@ impl Gpu {
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(a) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(b) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(c) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.s_rep) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(samp) },
             ],
         })
     }

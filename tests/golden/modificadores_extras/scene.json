@@ -1,0 +1,62 @@
+{
+  "width": 360,
+  "height": 200,
+  "ss": 1,
+  "fps": 24,
+  "format": "png",
+  "world": { "color": [0.06, 0.08, 0.11] },
+  "materials": {
+    "chao": { "base": [0.35, 0.36, 0.38], "rough": 0.7 },
+    "m_bool": { "base": [0.85, 0.28, 0.2], "rough": 0.3 },
+    "m_dec": { "base": [0.2, 0.65, 0.88], "rough": 0.3 },
+    "m_rem": { "base": [0.3, 0.8, 0.4], "rough": 0.25 },
+    "m_skin": { "base": [0.92, 0.72, 0.18], "rough": 0.25 }
+  },
+  "objects": [
+    { "name": "chao", "kind": "mesh", "mesh": { "prim": "plane", "size": [12.0, 12.0] }, "mat": "chao" },
+    {
+      "name": "bool_box",
+      "kind": "mesh",
+      "mesh": { "prim": "box", "size": [0.9, 0.9, 0.9] },
+      "mat": "m_bool",
+      "loc": [-1.8, 0.0, 0.45],
+      "rot": [0.0, 0.0, 0.4],
+      "modifiers": [
+        { "type": "boolean", "op": "difference", "mesh": { "prim": "cyl", "r": 0.32, "h": 1.4, "v": 16 }, "rot": [1.5708, 0.0, 0.0] },
+        { "type": "smooth_by_angle", "angle": 0.52 }
+      ]
+    },
+    {
+      "name": "dec_sphere",
+      "kind": "mesh",
+      "mesh": { "prim": "sphere", "r": 0.48, "segs": 24 },
+      "mat": "m_dec",
+      "loc": [-0.6, 0.0, 0.48],
+      "modifiers": [
+        { "type": "decimate", "ratio": 0.2 }
+      ]
+    },
+    {
+      "name": "rem_box",
+      "kind": "mesh",
+      "mesh": { "prim": "box", "size": [0.85, 0.85, 0.85] },
+      "mat": "m_rem",
+      "loc": [0.6, 0.0, 0.45],
+      "modifiers": [
+        { "type": "remesh", "voxel_size": 0.14, "smooth": true }
+      ]
+    },
+    {
+      "name": "skin_cage",
+      "kind": "mesh",
+      "mesh": { "prim": "box", "size": [0.8, 0.8, 0.8] },
+      "mat": "m_skin",
+      "loc": [1.8, 0.0, 0.45],
+      "rot": [0.0, 0.0, 0.35],
+      "modifiers": [
+        { "type": "skin", "radius": 0.045 }
+      ]
+    },
+    { "name": "sol", "kind": "light", "type": "SUN", "energy": 3.5, "color": [1.0, 0.97, 0.92], "rot": [0.65, 0.25, -0.45] }
+  ]
+}

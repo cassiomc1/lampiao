@@ -28,8 +28,14 @@ cargo run --release --features gui -- ui tests/golden/basico/scene.json
 ```
 
 - **Scene Format:** [`docs/FORMATO.md`](docs/FORMATO.md) (or `lampiao spec`) — meters, Z-up, radians, lens in mm.
-- **3D Studio GUI Guide:** [`docs/GUI.md`](docs/GUI.md) — Blender-style shortcuts (`G`/`R`/`S`, `Tab` mesh editing, visual Shader & Geometry Node editor, Timeline, Sequencer, Undo/Redo via JSON Merge Patch).
+- **3D Studio GUI Guide:** [`docs/GUI.md`](docs/GUI.md) — Blender-style shortcuts (`G`/`R`/`S`, `Tab` mesh editing, pixel-exact picking with amber outline, 3D navigation cube, visual Shader & Geometry Node editor, Timeline, Sequencer, Undo/Redo, and explicit `Leve`/`Balanceado`/`Final` preview profiles).
 - **Architecture & Roadmap:** [`docs/ROTEIRO.md`](docs/ROTEIRO.md) and [`docs/PLANO.md`](docs/PLANO.md) (100% of Phases 0–7 implemented).
+
+## Minimalist Dark-Theme 3D GUI (`--features gui`)
+
+An optional pure-Rust 3D studio (`winit` + `egui` + `egui-wgpu` on `wgpu 23`) with native Retina/HiDPI support, interactive modeling via mouse & keyboard, pixel-accurate GPU picking with amber selection outlines, 3D navigation cube, floating toolbars, visual node editor, and live hot-reload of `scene.json`:
+
+![Lampião 3D Studio GUI](docs/gui.png)
 
 ## Example
 
@@ -118,7 +124,7 @@ python3 py/lampiao_coverage.py <folder_or_script>
 # Headless unit tests (128 tests, 0 compiler warnings)
 cargo test --release
 
-# Unit tests including GUI modules (134 tests, 0 compiler warnings)
+# Unit tests including GUI modules (135 tests, 0 compiler warnings)
 cargo test --release --features gui
 
 # GPU golden suite (33 scenes) + polygon mesh roundtrip check

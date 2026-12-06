@@ -12,6 +12,7 @@ mod parity;
 mod pt;
 mod geom;
 mod mesh;
+mod mesh_ops;
 mod modifiers;
 mod subdiv;
 mod heighteval;

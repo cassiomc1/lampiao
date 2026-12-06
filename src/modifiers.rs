@@ -22,6 +22,15 @@ fn d_levels() -> u32 { 1 }
 fn d_one() -> f32 { 1.0 }
 fn d_mid() -> f32 { 0.5 }
 fn d_bevel_w() -> f32 { 0.1 }
+fn d_tau() -> f32 { std::f32::consts::TAU }
+fn d_steps() -> u32 { 16 }
+fn d_axis_z() -> String { "z".into() }
+fn d_axis_x() -> String { "x".into() }
+fn d_voxel() -> f32 { 0.1 }
+fn d_skin_r() -> f32 { 0.05 }
+fn d_bool_op() -> String { "difference".into() }
+fn d_ones3() -> [f32; 3] { [1.0, 1.0, 1.0] }
+fn d_lat_res() -> [u32; 3] { [2, 2, 2] }
 
 /// Direção do `displace` (`direction` do Blender).
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Default)]
@@ -162,6 +171,72 @@ pub enum Modifier {
         #[serde(default)]
         smooth: Option<bool>,
     },
+    /// reduz triângulos por QEM (Garland-Heckbert) até `ratio` (0.01..1) das faces originais
+    Decimate {
+        #[serde(default = "d_mid")]
+        ratio: f32,
+    },
+    /// booleana CSG (`union` | `difference` | `intersect`) contra uma primitiva posicionada em espaço local
+    Boolean {
+        #[serde(default = "d_bool_op")]
+        op: String,
+        mesh: crate::scene::Prim,
+        #[serde(default)]
+        loc: [f32; 3],
+        #[serde(default)]
+        rot: [f32; 3],
+        #[serde(default = "d_ones3")]
+        scale: [f32; 3],
+    },
+    /// revolução / hélice em torno de `axis` ("x" | "y" | "z")
+    Screw {
+        #[serde(default = "d_tau")]
+        angle: f32,
+        #[serde(default = "d_steps")]
+        steps: u32,
+        #[serde(default)]
+        screw_offset: f32,
+        #[serde(default = "d_axis_z")]
+        axis: String,
+    },
+    /// voxel remesh (Surface Nets sobre SDF) com tamanho de voxel `voxel_size`
+    Remesh {
+        #[serde(default = "d_voxel")]
+        voxel_size: f32,
+        #[serde(default = "d_true")]
+        smooth: bool,
+    },
+    /// projeta vértices sobre a superfície de uma primitiva alvo (`offset` ao longo da normal)
+    Shrinkwrap {
+        mesh: crate::scene::Prim,
+        #[serde(default)]
+        loc: [f32; 3],
+        #[serde(default)]
+        rot: [f32; 3],
+        #[serde(default = "d_ones3")]
+        scale: [f32; 3],
+        #[serde(default)]
+        offset: f32,
+    },
+    /// deformação FFD trilinear (grade `res` com deslocamentos `offsets`)
+    Lattice {
+        #[serde(default = "d_lat_res")]
+        res: [u32; 3],
+        offsets: Vec<[f32; 3]>,
+    },
+    /// deforma a malha ao longo de uma curva Bézier/polilinha
+    Curve {
+        points: Vec<crate::pathcurve::CurvePtIn>,
+        #[serde(default)]
+        cyclic: bool,
+        #[serde(default = "d_axis_x")]
+        axis: String,
+    },
+    /// envolve as arestas da malha em tubos quadrados de raio `radius`
+    Skin {
+        #[serde(default = "d_skin_r")]
+        radius: f32,
+    },
 }
 
 /// Distância da soldagem automática antes da pilha: fecha as costuras e polos das primitivas (que diferem no último
@@ -242,10 +317,62 @@ pub fn apply_with(m: &mut Mesh, mods: &[Modifier], height: Option<HeightFn>) -> 
                 );
                 Ok(())
             }
+            Modifier::Decimate { ratio } => {
+                *m = crate::mesh_ops::decimate(m, *ratio);
+                Ok(())
+            }
+            Modifier::Boolean { op, mesh, loc, rot, scale } => {
+                let b = prim_to_local_mesh(mesh, *loc, *rot, *scale)?;
+                *m = crate::mesh_ops::boolean(m, &b, op);
+                Ok(())
+            }
+            Modifier::Screw { angle, steps, screw_offset, axis } => {
+                *m = crate::mesh_ops::screw(m, *angle, *steps, *screw_offset, axis);
+                Ok(())
+            }
+            Modifier::Remesh { voxel_size, smooth } => {
+                *m = crate::mesh_ops::remesh_voxel(m, *voxel_size, *smooth);
+                Ok(())
+            }
+            Modifier::Shrinkwrap { mesh, loc, rot, scale, offset } => {
+                let target = prim_to_local_mesh(mesh, *loc, *rot, *scale)?;
+                *m = crate::mesh_ops::shrinkwrap(m, &target, *offset);
+                Ok(())
+            }
+            Modifier::Lattice { res, offsets } => {
+                *m = crate::mesh_ops::lattice(m, *res, offsets);
+                Ok(())
+            }
+            Modifier::Curve { points, cyclic, axis } => {
+                let c = crate::pathcurve::PathCurve::from_input(points, *cyclic, 32)?;
+                *m = crate::mesh_ops::curve_deform(m, &c, axis);
+                Ok(())
+            }
+            Modifier::Skin { radius } => {
+                *m = crate::mesh_ops::skin(m, *radius);
+                Ok(())
+            }
         };
         r.and_then(|_| m.validate().map_err(|e| anyhow::anyhow!(e))).map_err(|e| anyhow::anyhow!("modificador {i} ({md:?}): {e}"))?;
     }
     Ok(())
+}
+
+fn prim_to_local_mesh(prim: &crate::scene::Prim, loc: [f32; 3], rot: [f32; 3], scale: [f32; 3]) -> anyhow::Result<Mesh> {
+    use crate::scene::Prim;
+    let md = match prim {
+        Prim::Box { size } => crate::geom::make_box(*size),
+        Prim::Plane { size } => crate::geom::make_plane(*size),
+        Prim::Cyl { r, r2, h, v } => crate::geom::make_cyl(*r, r2.unwrap_or(*r), *h, *v),
+        Prim::Sphere { r, segs } => crate::geom::make_sphere(*r, *segs),
+        _ => anyhow::bail!("boolean/shrinkwrap: use primitiva box, plane, cyl ou sphere"),
+    };
+    let xf = glam::Mat4::from_scale_rotation_translation(
+        Vec3::from(scale),
+        glam::Quat::from_euler(glam::EulerRot::ZYX, rot[2], rot[1], rot[0]),
+        Vec3::from(loc),
+    );
+    Ok(Mesh::from_meshdata(&md.transformed(&xf)))
 }
 
 /// Junta vértices a até `dist` (grade de hash; o primeiro de cada grupo fica). `mask`: só esses podem se juntar.

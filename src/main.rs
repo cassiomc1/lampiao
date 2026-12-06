@@ -1,6 +1,7 @@
 //! lampião — renderizador 3D headless para agentes (sem interface gráfica).
 //! Entrada: scene.json + frames.jsonl. Saída: JPEGs + eventos JSON (uma linha por evento) no stderr.
 mod anim;
+mod bevel;
 mod curves;
 mod physics;
 mod nodes;

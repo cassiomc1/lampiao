@@ -11,6 +11,16 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 1.3 Bevel modifier** (branch `bevel-1-3`):
+  - 🟡 1.3 Added `src/bevel.rs` and `Modifier::Bevel` (`width`, `segments`, `profile`, `angle`, `clamp_overlap`,
+    `smooth`): selects manifold edges by dihedral angle (or edge `bevel` weight), offsets face corners with overlap
+    clamping, builds superellipse edge strips (`profile = 0.25` flat, `0.5` circular, `< 0.25` concave, `1.0` sharp)
+    and closes corners manifold (Euler χ = 2, zero boundary/non-manifold edges for 1 and multi-segment bevels).
+    Checked with unit tests (1 seg, 3 segs, clamp_overlap) and new golden `bevel` (chamfer, rounded, concave and
+    `bevel → subdivision → array` stack); all 104 unit tests and all 26 goldens pass (also with
+    `LAMPIAO_MESH_ROUNDTRIP=1`).
+  - Not yet: vertex-only bevel, custom profile curves, miter outer/inner modes.
+
 - **2026-12-06 — 3.6 Principled BSDF layers** (branch `principled-3-6`):
   - 🟡 3.6 Added Principled BSDF parameters to `Material` and `MatU` (208 bytes): `ior` (default 1.45, used in
     dielectric `f0` and glass refraction), `coat` + `coat_rough` (layered GGX clearcoat with energy attenuation and
@@ -356,7 +366,7 @@ stack.
 |---|---|---|---|
 | 1.1 ✅ | `mirror`, `array` (count/offset/relative/merge), `solidify` (offset, even thickness, rim), `weld`, `triangulate`, `smooth_by_angle` | Direct half-edge operations. | M |
 | 1.2 🟡 | `subdivision` (Catmull-Clark, levels, creases, UV smoothing) | Classic CC on the half-edge mesh; crease weights from 0.2. Limit-surface normals. | L |
-| 1.3 | `bevel` (width, segments, profile, by angle or weight, clamp overlap) | Vertex/edge bevel with offset polygons; start with edges-only + uniform profile, then vertex bevel and clamp. Hardest of the "basic" set. | XL |
+| 1.3 🟡 | `bevel` (width, segments, profile, by angle or weight, clamp overlap) | Vertex/edge bevel with offset polygons; start with edges-only + uniform profile, then vertex bevel and clamp. Hardest of the "basic" set. | XL |
 | 1.4 ✅ | `displace` (texture or node graph height, strength, midlevel, direction) | Evaluate the material-node height per vertex with a GPU compute pass built from the same generated WGSL (done this way instead of a Rust port of `nodes_lib.wgsl`, so CPU and GPU agree by construction). Pairs with subdivision for real displacement (3.10). | M |
 | 1.5 | `decimate` (ratio, planar) | Quadric error metric collapse with attribute-aware costs. | L |
 | 1.6 | `boolean` (union/difference/intersect, exact) | Robust mesh arrangement with exact predicates (`robust` crate), winding-number classification; fall back to an error event on non-manifold input. Research risk. | XL |

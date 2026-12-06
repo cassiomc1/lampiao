@@ -1,0 +1,58 @@
+{
+  "width": 320,
+  "height": 180,
+  "ss": 2,
+  "world": {
+    "color": [0.06, 0.08, 0.12]
+  },
+  "materials": {
+    "floor": {"base": [0.42, 0.44, 0.48], "rough": 0.75},
+    "m1": {"base": [0.82, 0.28, 0.2], "rough": 0.35},
+    "m2": {"base": [0.22, 0.62, 0.85], "rough": 0.25, "coat": 0.8},
+    "m3": {"base": [0.85, 0.65, 0.22], "rough": 0.3, "metal": 0.7},
+    "m4": {"base": [0.3, 0.75, 0.42], "rough": 0.35}
+  },
+  "objects": [
+    {"name": "floor", "kind": "mesh", "mesh": {"prim": "plane", "size": [14, 14]}, "mat": "floor"},
+    {
+      "name": "chamfer",
+      "kind": "mesh",
+      "mesh": {"prim": "box", "size": [1.0, 1.0, 1.0]},
+      "loc": [-1.8, 0.2, 0.5],
+      "rot": [0.0, 0.0, 0.35],
+      "mat": "m1",
+      "modifiers": [{"type": "bevel", "width": 0.15, "segments": 1}]
+    },
+    {
+      "name": "rounded",
+      "kind": "mesh",
+      "mesh": {"prim": "box", "size": [1.0, 1.0, 1.0]},
+      "loc": [-0.55, 0.2, 0.5],
+      "rot": [0.0, 0.0, 0.35],
+      "mat": "m2",
+      "modifiers": [{"type": "bevel", "width": 0.18, "segments": 4, "profile": 0.5}]
+    },
+    {
+      "name": "concave",
+      "kind": "mesh",
+      "mesh": {"prim": "box", "size": [1.0, 1.0, 1.0]},
+      "loc": [0.7, 0.2, 0.5],
+      "rot": [0.0, 0.0, 0.35],
+      "mat": "m3",
+      "modifiers": [{"type": "bevel", "width": 0.18, "segments": 4, "profile": 0.15}]
+    },
+    {
+      "name": "stack",
+      "kind": "mesh",
+      "mesh": {"prim": "box", "size": [0.45, 0.45, 0.45]},
+      "loc": [1.65, 0.2, 0.225],
+      "mat": "m4",
+      "modifiers": [
+        {"type": "bevel", "width": 0.06, "segments": 2},
+        {"type": "subdivision", "levels": 1},
+        {"type": "array", "count": 3, "relative": [0.0, 0.0, 1.15]}
+      ]
+    },
+    {"name": "sun", "kind": "light", "type": "SUN", "energy": 3.5, "size": 0.05, "rot": [0.85, 0.25, 0.6]}
+  ]
+}

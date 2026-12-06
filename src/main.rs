@@ -2,7 +2,9 @@
 //! Entrada: scene.json + frames.jsonl. Saída: JPEGs + eventos JSON (uma linha por evento) no stderr.
 mod anim;
 mod bevel;
+mod constraints;
 mod curves;
+mod pathcurve;
 mod physics;
 mod nodes;
 mod parity;

@@ -18,6 +18,7 @@ struct ObjState {
     body: String,
     anim_t: Option<f32>,
     pose: crate::anim::Over,
+    path_offset: Option<f32>,
 }
 
 struct SkinJob {
@@ -67,6 +68,7 @@ pub struct World {
     st: Vec<ObjState>,
     world: Vec<Mat4>,
     order: Vec<usize>,
+    curves: Vec<Option<crate::pathcurve::PathCurve>>,
     rend: Vec<Rend>,
     batches: Vec<Batch>,
     meshes: Vec<MeshRange>,
@@ -241,7 +243,7 @@ impl World {
                     Kind::Text { body, .. } => (0.0, 0.0, body.clone()),
                     _ => (0.0, -1.0, String::new()),
                 };
-                ObjState { loc: o.loc.into(), rot: o.rot.into(), scale: o.scale.into(), hide: o.hide, energy, emit_k, body, anim_t: None, pose: Default::default() }
+                ObjState { loc: o.loc.into(), rot: o.rot.into(), scale: o.scale.into(), hide: o.hide, energy, emit_k, body, anim_t: None, pose: Default::default(), path_offset: None }
             })
             .collect();
         let mut moves = vec![false; n];
@@ -262,7 +264,7 @@ impl World {
             for (k, d) in &f.set {
                 let i: usize = k.parse().map_err(|_| anyhow::anyhow!("quadro {}: índice de objeto inválido {k}", f.f))?;
                 anyhow::ensure!(i < n, "quadro {}: objeto {i} não existe", f.f);
-                if d.loc.is_some() || d.rot.is_some() || d.scale.is_some() {
+                if d.loc.is_some() || d.rot.is_some() || d.scale.is_some() || d.path_offset.is_some() {
                     moves[i] = true;
                 }
                 if d.energy.is_some() || d.emit_k.is_some() || d.body.is_some() {
@@ -287,28 +289,39 @@ impl World {
                 moves[i] = true;
             }
         }
-        // ordem topológica (pais antes dos filhos) e "mexe" herdado dos pais
-        let mut order = Vec::with_capacity(n);
-        let mut depth = vec![0usize; n];
-        for i in 0..n {
-            let mut d = 0;
-            let mut p = sc.objects[i].parent;
-            while let Some(pi) = p {
-                d += 1;
-                if moves[pi] {
-                    moves[i] = true;
-                }
-                p = sc.objects[pi].parent;
-                anyhow::ensure!(d < 1000, "ciclo de parentesco no objeto {i}");
+        // curvas 3D (kind: "curve")
+        let mut curves: Vec<Option<crate::pathcurve::PathCurve>> = Vec::with_capacity(n);
+        for (i, o) in sc.objects.iter().enumerate() {
+            if let Kind::Curve { points, cyclic, resolution } = &o.kind {
+                let c = crate::pathcurve::PathCurve::from_input(points, *cyclic, *resolution)
+                    .map_err(|e| anyhow::anyhow!("objeto {i} (\"{}\"): {e:#}", o.name))?;
+                curves.push(Some(c));
+            } else {
+                curves.push(None);
             }
-            depth[i] = d;
-            order.push(i);
         }
-        order.sort_by_key(|&i| depth[i]);
+        // ordem topológica (pais + alvos de constraints antes dos dependentes) e "mexe" propagado
+        let parents: Vec<Option<usize>> = sc.objects.iter().map(|o| o.parent).collect();
+        let cs_refs: Vec<&[crate::constraints::Constraint]> = sc.objects.iter().map(|o| o.constraints.as_slice()).collect();
+        let order = crate::constraints::dep_order(n, &parents, &cs_refs)?;
+        for &i in &order {
+            if let Some(p) = sc.objects[i].parent {
+                if moves[p] { moves[i] = true; }
+            }
+            for c in &sc.objects[i].constraints {
+                if let Some(t) = c.target() {
+                    if moves[t] { moves[i] = true; }
+                }
+            }
+        }
         let mut world = vec![Mat4::IDENTITY; n];
         for &i in &order {
             let l = local(&st[i]);
-            world[i] = match sc.objects[i].parent { Some(p) => world[p] * l, None => l };
+            let mut m = match sc.objects[i].parent { Some(p) => world[p] * l, None => l };
+            if !sc.objects[i].constraints.is_empty() {
+                m = crate::constraints::apply_constraints(m, &sc.objects[i].constraints, &world, &curves, st[i].path_offset);
+            }
+            world[i] = m;
         }
 
         // ---- materiais
@@ -733,6 +746,7 @@ impl World {
             st,
             world,
             order,
+            curves,
             rend,
             batches,
             meshes,
@@ -781,8 +795,9 @@ impl World {
         for (k, d) in &f.set {
             let i: usize = k.parse().unwrap_or(usize::MAX);
             if let Some(s) = self.st.get_mut(i) {
-                let Delta { loc, rot, scale, hide, energy, emit_k, body, anim_t, bones, morph } = d;
+                let Delta { loc, rot, scale, hide, energy, emit_k, body, anim_t, bones, morph, path_offset } = d;
                 if let Some(v) = anim_t { s.anim_t = Some(*v); }
+                if let Some(v) = path_offset { s.path_offset = Some(*v); }
                 if let Some(b) = bones {
                     for (k, p) in b {
                         s.pose.bones.insert(k.clone(), (Vec3::from(p.rot), Vec3::from(p.loc), p.scale.map(Vec3::from)));
@@ -962,7 +977,11 @@ impl World {
         for k in 0..self.order.len() {
             let i = self.order[k];
             let l = local(&self.st[i]);
-            self.world[i] = match self.sc.objects[i].parent { Some(p) => self.world[p] * l, None => l };
+            let mut m = match self.sc.objects[i].parent { Some(p) => self.world[p] * l, None => l };
+            if !self.sc.objects[i].constraints.is_empty() {
+                m = crate::constraints::apply_constraints(m, &self.sc.objects[i].constraints, &self.world, &self.curves, self.st[i].path_offset);
+            }
+            self.world[i] = m;
         }
         // assinatura de visibilidade: troca de cenário = corte (sem borrão entre planos)
         let mut sig: u64 = 1469598103934665603;

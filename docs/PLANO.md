@@ -11,6 +11,14 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 4.1 Particles & `lampiao bake-sim`** (branch `m5-particles`):
+  - ✅ 4.1 Added `src/particles.rs`, `kind: "particles"`, `Rend::Particles` (GPU instanced in both `raster` and
+    `path`), and `lampiao bake-sim <scene.json> <frames.jsonl> --out <dir>` writing deterministic `.lptc` caches.
+    Supports emission interval, volume emitter, velocity + random spread, gravity, wind, 3D turbulence, vortex, drag,
+    floor bounce, lifetime fade, prototype object instancing (`of`), and fixed seed. Checked with unit test and new
+    golden `particulas` (2 frames: golden sparks fountain under gravity + wind + turbulence + floor bounce); 125 unit
+    tests and all 31 goldens pass (also with `LAMPIAO_MESH_ROUNDTRIP=1`).
+
 - **2026-12-06 — 1.9 USD (.usda), 1.10 FBX (ASCII), 1.12 UV unwrap & 1.13 Bake** (branch `m5-import-uv-bake`):
   - 🟡 1.9 Added pure-Rust `.usda` text mesh importer (`Prim::Usda`, `Fmt::Usda` in `src/import.rs`): reads `points`,
     `faceVertexCounts`, `faceVertexIndices`, `primvars:st` UVs and `normals`.
@@ -511,7 +519,7 @@ Fixed timestep, fixed seeds, single-threaded reductions (or deterministic GPU or
 
 | # | item | approach | size |
 |---|---|---|---|
-| 4.1 | **Particles** (emitters from mesh surface/volume, velocity, forces: gravity, wind, turbulence, vortex, drag; collisions; lifetime; render as instances or halos) | CPU first (rayon-free fixed order), GPU later. Instances reuse `kind: "instance"`. | L |
+| 4.1 ✅ | **Particles** (emitters from mesh surface/volume, velocity, forces: gravity, wind, turbulence, vortex, drag; collisions; lifetime; render as instances or halos) | CPU first (rayon-free fixed order), GPU later. Instances reuse `kind: "instance"`. | L |
 | 4.2 | **Cloth** (pinning by vertex group, self-collision, collision with rigid bodies, wind) | XPBD on the half-edge mesh (0.2), GPU compute. | XL |
 | 4.3 | **Soft body** | XPBD volume/shape matching, shares 4.2. | L |
 | 4.4 | **Smoke and fire** (Eulerian grid, advection, vorticity, temperature/fuel, emitters/colliders) | GPU grid; output density/temperature/flame grids consumed by 3.3 volumes (and the raster fog). | XL |

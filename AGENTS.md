@@ -11,9 +11,11 @@ Lampião has no interface: everything is input file → command → output files
 3. Run `lampiao render scene.json frames.jsonl --out <folder>` and read stderr line by line:
    `{"ev":"load"}` → `{"ev":"frame"}`… → `{"ev":"done","ms_per_frame":..}`; `{"ev":"error","msg":..}` with non-zero exit code.
    In `load`, `ms` includes node graph compilation + GPU shader compile (notice scenes with many graph materials).
-4. Check results by images (contact sheet with ffmpeg `tile`), not just by exit code.
+4. Need the scene as a model file (another tool, Blender, a 3D printer)? `lampiao export scene.json frames.jsonl
+   --frame N --out x.glb|x.obj|x.ply|x.stl` writes it as evaluated at frame N (modifiers, poses); read the `warn`s.
+5. Check results by images (contact sheet with ffmpeg `tile`), not just by exit code.
 
-As an MCP server: `lampiao mcp` (stdio) exposes `spec`, `probe`, `render` and `snapshot` with the same options; use
+As an MCP server: `lampiao mcp` (stdio) exposes `spec`, `probe`, `render`, `snapshot` and `export` with the same options; use
 absolute paths.
 
 Animation: besides per-frame values in frames.jsonl, `scene.json` can carry `"anim"` keyframe curves (bezier, easings,

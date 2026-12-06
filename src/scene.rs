@@ -386,8 +386,17 @@ pub enum Kind {
         #[serde(default)]
         seed: u32,
     },
+    /// curva 3D (Bézier cúbica / polilinha): alvo de `follow_path` / `clamp_to`
+    Curve {
+        points: Vec<crate::pathcurve::CurvePtIn>,
+        #[serde(default)]
+        cyclic: bool,
+        #[serde(default = "d_curve_res")]
+        resolution: u32,
+    },
 }
 fn yes() -> bool { true }
+fn d_curve_res() -> u32 { 24 }
 fn d_tsize() -> f32 { 0.2 }
 fn center() -> String { "CENTER".into() }
 fn baseline() -> String { "BOTTOM_BASELINE".into() }
@@ -466,6 +475,9 @@ pub struct Object {
     /// visibilidade aos raios (Cycles: Object > Visibility), para os dois lados: câmera/sombra e o que o objeto recebe
     #[serde(default)]
     pub vis: Vis,
+    /// restrições (constraints) avaliadas após o parentesco em ordem topológica
+    #[serde(default)]
+    pub constraints: Vec<crate::constraints::Constraint>,
     #[serde(flatten)]
     pub kind: Kind,
 }
@@ -591,6 +603,8 @@ pub struct Delta {
     pub bones: Option<std::collections::HashMap<String, BonePose>>,
     /// pesos de shape keys (morph targets) por nome ou índice
     pub morph: Option<std::collections::HashMap<String, f32>>,
+    /// posição ao longo da curva (0..1) para a restrição `follow_path`
+    pub path_offset: Option<f32>,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]

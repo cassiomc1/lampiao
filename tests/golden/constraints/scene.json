@@ -1,0 +1,73 @@
+{
+  "width": 320,
+  "height": 200,
+  "ss": 1,
+  "fps": 24,
+  "format": "png",
+  "world": { "color": [0.06, 0.08, 0.12] },
+  "materials": {
+    "chao": { "base": [0.35, 0.36, 0.38], "rough": 0.7 },
+    "carro": { "base": [0.85, 0.25, 0.15], "rough": 0.35 },
+    "torre": { "base": [0.18, 0.55, 0.85], "rough": 0.3 },
+    "sombra_esf": { "base": [0.9, 0.75, 0.15], "rough": 0.25 }
+  },
+  "objects": [
+    {
+      "name": "trilho",
+      "kind": "curve",
+      "points": [[-2.0, -0.5, 0.3], [-0.5, 0.8, 0.9], [0.8, -0.4, 0.4], [2.0, 0.6, 1.0]]
+    },
+    {
+      "name": "chao",
+      "kind": "mesh",
+      "mesh": { "prim": "plane", "size": [10.0, 10.0] },
+      "mat": "chao",
+      "loc": [0.0, 0.0, 0.0]
+    },
+    {
+      "name": "carro",
+      "kind": "mesh",
+      "mesh": { "prim": "box", "size": [0.6, 0.28, 0.22] },
+      "mat": "carro",
+      "constraints": [
+        { "type": "follow_path", "target": 0, "offset": 0.0, "follow_curve": true, "forward_axis": "+x", "up_axis": "+z" }
+      ]
+    },
+    {
+      "name": "torre",
+      "kind": "mesh",
+      "mesh": { "prim": "cyl", "r": 0.14, "r2": 0.02, "h": 0.75, "v": 16 },
+      "mat": "torre",
+      "loc": [0.0, -1.6, 0.5],
+      "constraints": [
+        { "type": "track_to", "target": 2, "track_axis": "+z", "up_axis": "+y" }
+      ]
+    },
+    {
+      "name": "esfera_chao",
+      "kind": "mesh",
+      "mesh": { "prim": "sphere", "r": 0.22, "segs": 20 },
+      "mat": "sombra_esf",
+      "loc": [0.0, 0.0, -2.0],
+      "constraints": [
+        { "type": "copy_location", "target": 2, "axes": [true, true, false] },
+        { "type": "floor", "target": 1, "offset": 0.22, "axis": "+z" }
+      ]
+    },
+    {
+      "name": "sol",
+      "kind": "light",
+      "type": "SUN",
+      "energy": 3.5,
+      "color": [1.0, 0.97, 0.92],
+      "rot": [0.65, 0.2, -0.5]
+    }
+  ],
+  "anim": [
+    {
+      "path": "objects.carro.path_offset",
+      "interp": "linear",
+      "keys": [[1, 0.15], [2, 0.78]]
+    }
+  ]
+}

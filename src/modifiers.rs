@@ -18,6 +18,27 @@ fn d_offset() -> f32 { -1.0 }
 fn d_weld() -> f32 { 0.001 }
 fn d_min_vertices() -> u32 { 4 }
 fn d_angle() -> f32 { 30f32.to_radians() }
+fn d_levels() -> u32 { 1 }
+fn d_one() -> f32 { 1.0 }
+fn d_quality() -> u32 { 3 }
+
+/// Borda na subdivisão (`boundary_smooth` do Blender).
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BoundarySmooth {
+    #[default]
+    All,
+    PreserveCorners,
+}
+
+/// UV na subdivisão (`uv_smooth` do Blender): suave dentro das ilhas e linear nas bordas, ou toda linear.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UvSmooth {
+    #[default]
+    PreserveBoundaries,
+    None,
+}
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -72,6 +93,33 @@ pub enum Modifier {
         #[serde(default = "d_angle")]
         angle: f32,
     },
+    /// vinco (0..1, como o `crease` das arestas do Blender) nas arestas cujo ângulo entre faces passa de `angle`
+    /// (radianos; padrão 30°); extensão do lampião para marcar vincos antes da `subdivision`
+    Crease {
+        #[serde(default = "d_one")]
+        weight: f32,
+        #[serde(default = "d_angle")]
+        angle: f32,
+    },
+    /// Catmull-Clark (`simple`: só divide, sem suavizar); `limit` leva os vértices à superfície limite; vincos das
+    /// arestas (`crease`) valem com `use_creases`
+    Subdivision {
+        #[serde(default = "d_levels")]
+        levels: u32,
+        #[serde(default)]
+        simple: bool,
+        #[serde(default = "d_true")]
+        limit: bool,
+        #[serde(default = "d_true")]
+        use_creases: bool,
+        #[serde(default)]
+        boundary_smooth: BoundarySmooth,
+        #[serde(default)]
+        uv_smooth: UvSmooth,
+        /// nível de isolamento da avaliação no limite (vincos semi-agudos e cantos de borda), como no Blender
+        #[serde(default = "d_quality")]
+        quality: u32,
+    },
 }
 
 /// Distância da soldagem automática antes da pilha: fecha as costuras e polos das primitivas (que diferem no último
@@ -112,6 +160,22 @@ pub fn apply(m: &mut Mesh, mods: &[Modifier]) -> anyhow::Result<()> {
                 smooth_by_angle(m, *angle);
                 Ok(())
             }
+            Modifier::Crease { weight, angle } => {
+                crease_by_angle(m, *weight, *angle);
+                Ok(())
+            }
+            Modifier::Subdivision { levels, simple, limit, use_creases, boundary_smooth, uv_smooth, quality } => crate::subdiv::subdivide(
+                m,
+                crate::subdiv::Opts {
+                    levels: *levels,
+                    simple: *simple,
+                    limit: *limit,
+                    creases: *use_creases,
+                    keep_corners: *boundary_smooth == BoundarySmooth::PreserveCorners,
+                    uv_smooth: *uv_smooth == UvSmooth::PreserveBoundaries,
+                    quality: *quality,
+                },
+            ),
         };
         r.and_then(|_| m.validate().map_err(|e| anyhow::anyhow!(e))).map_err(|e| anyhow::anyhow!("modificador {i} ({md:?}): {e}"))?;
     }
@@ -384,6 +448,21 @@ pub fn smooth_by_angle(m: &mut Mesh, angle: f32) {
         }
     }
     m.recompute_normals(None);
+}
+
+pub fn crease_by_angle(m: &mut Mesh, weight: f32, angle: f32) {
+    let topo = m.topo();
+    let fnrm: Vec<Vec3> = (0..m.faces.len()).map(|f| m.face_normal(f)).collect();
+    let cl = angle.cos();
+    for (e, cs) in topo.edge_corners.iter().enumerate() {
+        if cs.len() != 2 {
+            continue;
+        }
+        let (fa, fb) = (topo.corner_face[cs[0] as usize] as usize, topo.corner_face[cs[1] as usize] as usize);
+        if fnrm[fa].dot(fnrm[fb]) < cl {
+            m.edges.entry(topo.edges[e]).or_default().crease = weight.clamp(0.0, 1.0);
+        }
+    }
 }
 
 #[cfg(test)]

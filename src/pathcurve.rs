@@ -29,6 +29,7 @@ pub struct BezPt {
     pub radius: f32,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct CurveSample {
     pub pos: Vec3,
@@ -38,6 +39,7 @@ pub struct CurveSample {
     pub radius: f32,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct PathCurve {
     pub pts: Vec<BezPt>,

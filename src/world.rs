@@ -115,6 +115,8 @@ pub struct World {
     /// valores atuais das entradas animadas dos grafos (buffer `ngp` nos dois motores) e o índice de cada uma
     ngp: Vec<[f32; 4]>,
     ngp_ix: HashMap<(String, String, String), usize>,
+    /// mapeamento determinístico de nomes de grupos de luz para IDs (1..N; 0 = padrão)
+    light_groups: HashMap<String, u32>,
     /// exportação (`load_opts(.., keep = true)`): malhas locais por objeto, texto por corpo, instâncias e imagens
     /// de cada material (cor, normal, metal/rugosidade, emissão), alinhadas com `mats`
     exp: Option<Exp>,
@@ -239,7 +241,7 @@ impl World {
             u
         };
         // ---- estado inicial e o que muda ao longo dos quadros
-        let mut st: Vec<ObjState> = sc
+        let st: Vec<ObjState> = sc
             .objects
             .iter()
             .map(|o| {
@@ -254,6 +256,20 @@ impl World {
             .collect();
         let mut moves = vec![false; n];
         let mut other = vec![false; n];
+        let mut light_groups: HashMap<String, u32> = HashMap::new();
+        for (i, o) in sc.objects.iter().enumerate() {
+            if o.vis.holdout || o.vis.shadow_catcher || o.light_group.is_some() {
+                other[i] = true;
+            }
+            if let Some(g) = &o.light_group {
+                let next_id = light_groups.len() as u32 + 1;
+                light_groups.entry(g.clone()).or_insert(next_id);
+            }
+            if let Kind::Light { group: Some(g), .. } = &o.kind {
+                let next_id = light_groups.len() as u32 + 1;
+                light_groups.entry(g.clone()).or_insert(next_id);
+            }
+        }
         let mut posed = vec![false; n];   // GLB com pose de ossos/morph em algum quadro: skinning por quadro
         let mut vis_key: Vec<String> = sc.objects.iter().map(|o| {
             // câmera/sombra também separam lotes: cada desenho leva as suas bandeiras
@@ -392,7 +408,7 @@ impl World {
         let mut mats: Vec<MatU> = Vec::new();
         let mut gmats: Vec<GpuMat> = Vec::new();
         let mut mat_ix: HashMap<String, usize> = HashMap::new();
-        let mut add_mat = |u: MatU, a: &Rc<tex::Tex>, b: &Rc<tex::Tex>, c: &Rc<tex::Tex>, blend: bool, mats: &mut Vec<MatU>, gmats: &mut Vec<GpuMat>| -> usize {
+        let add_mat = |u: MatU, a: &Rc<tex::Tex>, b: &Rc<tex::Tex>, c: &Rc<tex::Tex>, blend: bool, mats: &mut Vec<MatU>, gmats: &mut Vec<GpuMat>| -> usize {
             mats.push(u);
             gmats.push(GpuMat { u, bind: gpu.mat_bind(&a.view, &b.view, &c.view), blend });
             mats.len() - 1
@@ -434,7 +450,7 @@ impl World {
         let mut all_v: Vec<Vertex> = Vec::new();
         let mut all_i: Vec<u32> = Vec::new();
         let mut meshes: Vec<MeshRange> = Vec::new();
-        let mut push_mesh = |md: &MeshData, all_v: &mut Vec<Vertex>, all_i: &mut Vec<u32>, meshes: &mut Vec<MeshRange>| -> usize {
+        let push_mesh = |md: &MeshData, all_v: &mut Vec<Vertex>, all_i: &mut Vec<u32>, meshes: &mut Vec<MeshRange>| -> usize {
             let (lo, hi) = md.bounds();
             meshes.push(MeshRange { first: all_i.len() as u32, count: md.i.len() as u32, base: all_v.len() as i32, center: (lo + hi) * 0.5, lo, hi });
             all_v.extend_from_slice(&md.v);
@@ -850,6 +866,7 @@ impl World {
             graph_wgsl: graphs.wgsl,
             ngp,
             ngp_ix,
+            light_groups,
             exp: keep.then_some(exp),
         })
     }
@@ -1336,7 +1353,8 @@ impl World {
         let mut ls: Vec<L> = Vec::new();
         let mut bounce = Vec3::ZERO;
         for (i, o) in sc.objects.iter().enumerate() {
-            if let Kind::Light { ltype, color, size, size_y, shape, spread, visible, spot, blend, shadow, .. } = &o.kind {
+            if let Kind::Light { ltype, color, size, size_y, shape, spread, visible, spot, blend, shadow, group, .. } = &o.kind {
+                let l_grp = group.as_deref().and_then(|g| self.light_groups.get(g).copied()).unwrap_or(0);
                 let s = &self.st[i];
                 if s.hide || s.energy <= 0.0 {
                     continue;
@@ -1378,7 +1396,7 @@ impl World {
                         pos: [pos.x, pos.y, pos.z, kind as f32],
                         dir: [dir.x, dir.y, dir.z, *size],
                         col: [inten.x, inten.y, inten.z, -1.0],
-                        spot: [spot0, spot1, 1.0, self.gpu.shadow_res as f32],
+                        spot: [spot0, spot1, 1.0 + l_grp as f32, self.gpu.shadow_res as f32],
                         u_axis,
                         v_axis,
                     },
@@ -1532,7 +1550,11 @@ impl World {
                     let m = open[d.obj as usize] * cur.inverse();
                     (m.is_finite() && !m.abs_diff_eq(Mat4::IDENTITY, 1e-6)).then_some(m)
                 });
-                crate::pt::Piece { first_index: d.first_index, index_count: d.index_count, base_vertex: d.base_vertex, inst: d.inst.clone(), cam: d.cam, shadow: d.shadow, obj: d.obj, mot }
+                let (holdout, shadow_catcher, light_group) = self.sc.objects.get(d.obj as usize).map(|o| {
+                    let lg = o.light_group.as_deref().and_then(|g| self.light_groups.get(g).copied()).unwrap_or(0);
+                    (o.vis.holdout, o.vis.shadow_catcher, lg)
+                }).unwrap_or((false, false, 0));
+                crate::pt::Piece { first_index: d.first_index, index_count: d.index_count, base_vertex: d.base_vertex, inst: d.inst.clone(), cam: d.cam, shadow: d.shadow, holdout, shadow_catcher, light_group, obj: d.obj, mot }
             })
             .collect();
         // assinatura da geometria: instâncias (matriz + material/emissão), faixas e versão do skinning
@@ -1544,7 +1566,8 @@ impl World {
         };
         mix(bytemuck::cast_slice(inst));
         for p in &pieces {
-            mix(bytemuck::cast_slice(&[p.first_index, p.index_count, p.base_vertex as u32, p.inst.start, p.inst.end, p.cam as u32 | (p.shadow as u32) << 1, p.obj]));
+            let pflags = p.cam as u32 | (p.shadow as u32) << 1 | (p.holdout as u32) << 2 | (p.shadow_catcher as u32) << 3;
+            mix(bytemuck::cast_slice(&[p.first_index, p.index_count, p.base_vertex as u32, p.inst.start, p.inst.end, pflags, p.light_group, p.obj]));
         }
         mix(&self.skin_ver.to_le_bytes());
         for p in &pieces {
@@ -1579,6 +1602,7 @@ impl World {
             transparent: sc.post.transparent,
             denoise: sc.post.denoise,
             denoise_passes: sc.post.denoise_passes,
+            noise_threshold: sc.post.noise_threshold,
             time_limit: sc.post.time_limit,
             time: f.t.unwrap_or(f.f as f32 / sc.fps),
             mb: self.mb_open.as_ref().map(|(_, e, g, d)| (*e, *g, *d)),

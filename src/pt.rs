@@ -7,10 +7,10 @@ use wgpu::util::DeviceExt;
 
 pub const F_CAM: u32 = 1;
 pub const F_SHADOW: u32 = 2;
+pub const F_HOLDOUT: u32 = 4;
+pub const F_SHADOW_CATCHER: u32 = 8;
 /// lado de cada camada do arranjo de texturas do path tracer
 pub const TEX_SIDE: u32 = 1024;
-/// níveis de mip das camadas (1024 → 1)
-pub const TEX_MIPS: u32 = TEX_SIDE.ilog2() + 1;
 /// Classes de tamanho do path: TEX_SIDE << c (1024, 2048, 4096, 8192); cada uma é um arranjo próprio
 pub const TEX_CLASSES: u32 = 4;
 /// Teto da memória de texturas do path (com mips); acima dele as maiores descem de classe
@@ -109,6 +109,10 @@ pub struct Piece {
     pub inst: std::ops::Range<u32>,
     pub cam: bool,
     pub shadow: bool,
+    pub holdout: bool,
+    pub shadow_catcher: bool,
+    /// grupo de light linking (0 = padrão/sem grupo)
+    pub light_group: u32,
     /// objeto dono (u32::MAX = lote estático fundido: o dono vem de `tri_obj`)
     pub obj: u32,
     /// borrão de movimento: matriz que leva a posição do fechamento à da abertura do obturador
@@ -120,7 +124,10 @@ pub struct Piece {
 pub fn gather(verts: &[Vertex], idx: &[u32], tri_obj: &[u32], inst: &[Instance], pieces: &[Piece]) -> Vec<Tri> {
     let mut out = Vec::new();
     for pc in pieces {
-        let flags = (if pc.cam { F_CAM } else { 0 }) | (if pc.shadow { F_SHADOW } else { 0 });
+        let flags = (if pc.cam { F_CAM } else { 0 })
+            | (if pc.shadow { F_SHADOW } else { 0 })
+            | (if pc.holdout { F_HOLDOUT } else { 0 })
+            | (if pc.shadow_catcher { F_SHADOW_CATCHER } else { 0 });
         for k in pc.inst.clone() {
             let ins = &inst[k as usize];
             let m = Mat4::from_cols_array_2d(&ins.m);
@@ -153,7 +160,7 @@ pub fn gather(verts: &[Vertex], idx: &[u32], tri_obj: &[u32], inst: &[Instance],
                         o2: [o[2].x, o[2].y, o[2].z, flame],
                         on: [on.x, on.y, on.z, gz],
                         x: [obj, m.w_axis.x, m.w_axis.y, m.w_axis.z],
-                        g0: [vs[0].gen[0], vs[0].gen[1], vs[0].gen[2], 0.0],
+                        g0: [vs[0].gen[0], vs[0].gen[1], vs[0].gen[2], pc.light_group as f32],
                         g1: [vs[1].gen[0], vs[1].gen[1], vs[1].gen[2], 0.0],
                         g2: [vs[2].gen[0], vs[2].gen[1], vs[2].gen[2], 0.0],
                     },
@@ -481,6 +488,8 @@ pub struct PtFrame<'a> {
     pub denoise: bool,
     /// passos do denoiser à-trous (padrão 3, até 5; item 3.13)
     pub denoise_passes: u32,
+    /// limiar de ruído para adaptive sampling (0 = desativado; item 3.14)
+    pub noise_threshold: f32,
     /// tempo limite em segundos no path tracer (0 = sem limite; item 3.14)
     pub time_limit: f32,
     /// tempo do quadro (s), para o nó `time`
@@ -805,7 +814,7 @@ impl Pt {
             mb0: [0.0; 4],
             mb1: [0.0; 4],
             mb2: [f.eye.x, f.eye.y, f.eye.z, self.n_em as f32],
-            mb3: [f.tgt.x, f.tgt.y, f.tgt.z, 0.0],
+            mb3: [f.tgt.x, f.tgt.y, f.tgt.z, f.noise_threshold],
             ink: f.ink,
             fogs: f.fogs,
         };

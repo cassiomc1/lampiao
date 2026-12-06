@@ -62,6 +62,7 @@ pub fn uv_unwrap(m: &mut Mesh, angle_rad: f32, margin: f32) {
     // segmentação em ilhas (BFS)
     let mut visited = vec![false; nf];
     struct Chart {
+        #[allow(dead_code)]
         faces: Vec<usize>,
         uvs: Vec<(usize, Vec2)>, // (corner_idx, uv local)
         w: f32,

@@ -23,6 +23,7 @@ mod gpu;
 mod scene;
 mod snapshot;
 mod tex;
+mod uv_bake;
 mod world;
 
 use anyhow::Context;
@@ -58,6 +59,8 @@ uso:
                       renderiza um RemoteSceneSnapshot do DuMalEngine (substitui o backend blender_cycles)
   lampiao export <scene.json> [frames.jsonl] --out <x.glb|x.obj|x.ply|x.stl> [--frame N]
                       exporta a cena avaliada no quadro N (padrão: o primeiro) com modificadores aplicados
+  lampiao bake <scene.json> --object <nome|idx> --pass <albedo|normal|ao|rough|emit> [--size N] --out <img.png>
+                      assa passe em espaço UV do objeto para textura PNG
   lampiao spec        imprime o formato de entrada (para o agente ler)
   lampiao probe       mostra a GPU encontrada (JSON)
   lampiao mcp         servidor MCP por stdio (ferramentas spec, probe, render, snapshot, export)
@@ -79,6 +82,7 @@ fn main() {
         Some("render") => render(&a),
         Some("snapshot") => render_snapshot(&a),
         Some("export") => export(&a),
+        Some("bake") => bake_cli(&a),
         Some("spec") => {
             println!("{}", include_str!("../docs/FORMATO.md"));
             Ok(())
@@ -94,6 +98,28 @@ fn main() {
         eprintln!("{}", serde_json::json!({"ev": "error", "msg": format!("{e:#}")}));
         std::process::exit(1);
     }
+}
+
+fn bake_cli(args: &[String]) -> anyhow::Result<()> {
+    anyhow::ensure!(args.len() >= 3, "uso: lampiao bake <scene.json> --object <nome|idx> --pass <albedo|normal|ao|rough|emit> [--size N] --out <img.png>");
+    let scene_path = &args[2];
+    let mut obj = String::new();
+    let mut pass = "albedo".to_string();
+    let mut size = 512u32;
+    let mut out = String::new();
+    let mut i = 3;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--object" if i + 1 < args.len() => { obj = args[i + 1].clone(); i += 2; }
+            "--pass" if i + 1 < args.len() => { pass = args[i + 1].clone(); i += 2; }
+            "--size" if i + 1 < args.len() => { size = args[i + 1].parse().context("--size")?; i += 2; }
+            "--out" if i + 1 < args.len() => { out = args[i + 1].clone(); i += 2; }
+            other => anyhow::bail!("bake: argumento desconhecido {other}"),
+        }
+    }
+    anyhow::ensure!(!obj.is_empty(), "bake: falta --object");
+    anyhow::ensure!(!out.is_empty(), "bake: falta --out");
+    uv_bake::run_bake(scene_path, &obj, &pass, size, &out)
 }
 
 fn write_jpeg(path: &str, w: u32, h: u32, rgba: &[u8], quality: u8) -> anyhow::Result<()> {

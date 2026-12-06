@@ -1759,7 +1759,7 @@ fn prim_mesh(mesh: &Prim, resolve: &dyn Fn(&str) -> String) -> MeshData {
             MeshData::default()
         }),
         // importados vão pela malha poligonal (`import.rs`), não por aqui
-        Prim::Obj { .. } | Prim::Ply { .. } | Prim::Stl { .. } => MeshData::default(),
+        Prim::Obj { .. } | Prim::Ply { .. } | Prim::Stl { .. } | Prim::Usda { .. } | Prim::Fbx { .. } => MeshData::default(),
     }
 }
 

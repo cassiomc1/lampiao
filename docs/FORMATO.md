@@ -385,6 +385,7 @@ like Blender's modifier stack. Parameters and defaults are Blender's; angles in 
 | `lattice` | `res` (`[2,2,2]`), `offsets` (list of `[dx,dy,dz]` control displacements) — trilinear FFD deformation |
 | `curve` | `points` (Bezier/polyline points), `cyclic` (false), `axis` (`"x"`/`"y"`/`"z"`) — deform mesh along curve |
 | `skin` | `radius` (0.05 m) — wrap mesh edges into square tubes |
+| `uv_unwrap` | `angle` (1.1519 rad = 66°), `margin` (0.02) — Smart UV Project chart segmentation (respecting seams) + shelf packing in `[0,1]²` |
 
 ```json
 {"name": "stairs", "kind": "mesh", "mesh": {"prim": "box", "size": [0.5, 1.2, 0.25]}, "mat": "red",
@@ -424,8 +425,8 @@ differ in the last bits across GPUs. A missing material or one without `out.heig
  "modifiers": [{"type": "crease", "weight": 0.5}, {"type": "subdivision", "levels": 2}, {"type": "smooth_by_angle"}]}
 ```
 
-Imported files (`prim` `obj`, `ply`, `stl`; optional `up`: `"y"` or `"z"`, default `"y"` for OBJ and `"z"` for
-PLY/STL, as Blender's importers). The mesh keeps the file's faces (quads, n-gons), so modifiers see them as Blender
+Imported files (`prim` `obj`, `ply`, `stl`, `usda`, `fbx`; optional `up`: `"y"` or `"z"`, default `"y"` for OBJ/USDA/FBX and `"z"` for PLY/STL).
+CLI baking: `lampiao bake <scene.json> --object <name|idx> --pass <albedo|normal|ao|rough|emit> [--size N] --out <img.png>` bakes the evaluated mesh into UV space with 4px island margin dilation.
 does. OBJ: Y-up is turned into Z-up in the mesh (Blender does it in the object rotation); vertices follow the file's
 indexing; with any `vn` in the file the file normals are used (sharp where they differ; a corner without `vn` takes
 the face normal), otherwise `s` groups choose smooth/flat;

@@ -340,6 +340,15 @@ pub enum Kind {
         anim_offset: f32,
         #[serde(default = "d_true")]
         anim_loop: bool,
+        /// faixas NLA (múltiplas ações com blend in/out, influência, repetição e modo aditivo)
+        #[serde(default)]
+        nla: Vec<crate::anim::NlaStrip>,
+        /// cadeias IK (2-bone analítico ou FABRIK) por nome do osso efetor
+        #[serde(default)]
+        ik: Vec<crate::anim::IkSpec>,
+        /// retarget: transfere uma animação de outro GLB para este esqueleto
+        #[serde(default)]
+        retarget: Option<crate::anim::RetargetSpec>,
     },
     Text {
         body: String,

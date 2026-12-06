@@ -104,6 +104,9 @@ pub struct World {
     skin_ver: u64,
     /// WGSL dos grafos de nós (o path tracer é criado depois e precisa dele)
     graph_wgsl: String,
+    /// valores atuais das entradas animadas dos grafos (buffer `ngp` nos dois motores) e o índice de cada uma
+    ngp: Vec<[f32; 4]>,
+    ngp_ix: HashMap<(String, String, String), usize>,
     /// exportação (`load_opts(.., keep = true)`): malhas locais por objeto, texto por corpo, instâncias e imagens
     /// de cada material (cor, normal, metal/rugosidade, emissão), alinhadas com `mats`
     exp: Option<Exp>,
@@ -163,8 +166,38 @@ impl World {
             let mut names: Vec<&String> = sc.materials.keys().collect();
             names.sort();
             let list: Vec<(&String, &Material)> = names.into_iter().map(|k| (k, &sc.materials[k])).collect();
-            crate::nodes::compile(&list)?
+            // entradas de nó que algum quadro muda (as curvas de `anim` já foram escritas nos quadros)
+            let mut anim = crate::nodes::Anim::new();
+            for f in frames {
+                for (m, d) in &f.mat {
+                    for (n, ins) in &d.nodes {
+                        for i in ins.keys() {
+                            anim.insert((m.clone(), n.clone(), i.clone()));
+                        }
+                    }
+                }
+            }
+            crate::nodes::compile(&list, &anim)?
         };
+        // valores das entradas animadas e onde cada uma fica em `ngp`
+        let mut ngp: Vec<[f32; 4]> = graphs.params.iter().map(|p| p.init).collect();
+        let ngp_ix: HashMap<(String, String, String), usize> = graphs.params.iter().enumerate().map(|(i, p)| ((p.mat.clone(), p.node.clone(), p.input.clone()), i)).collect();
+        for f in frames {
+            for (m, d) in &f.mat {
+                for (n, ins) in &d.nodes {
+                    for (i, v) in ins {
+                        let k = ngp_ix.get(&(m.clone(), n.clone(), i.clone())).copied();
+                        let dim = k.map(|k| graphs.params[k].dim).unwrap_or(1);
+                        anyhow::ensure!(
+                            dim == 3 || matches!(v, crate::scene::NVal::N(_)),
+                            "quadro {}: mat.{m}.nodes.{n}.{i} é um número, veio um vetor",
+                            f.f
+                        );
+                    }
+                }
+            }
+        }
+        ngp.shrink_to_fit();
         anyhow::ensure!(
             crate::FORMATS.contains(&sc.format.as_str()),
             "format: \"{}\" (use {:?})",
@@ -469,7 +502,7 @@ impl World {
                             anyhow::anyhow!("displace: material \"{mat}\" não existe ou não liga \"height\" no grafo (nodes + out.height)")
                         })?;
                         let mut he = height_eval.borrow_mut();
-                        let he = he.get_or_insert_with(|| crate::heighteval::HeightEval::new(&gpu, &graphs.wgsl));
+                        let he = he.get_or_insert_with(|| crate::heighteval::HeightEval::new(&gpu, &graphs.wgsl, &ngp));
                         let t = &mat_tex[mat];
                         Ok(he.eval(&gpu, g.id, [&t[0].view, &t[1].view, &t[2].view], inp))
                     };
@@ -677,7 +710,7 @@ impl World {
         }
         let env = tex::load_env(&gpu.dev, &gpu.q, sc.world.hdr.as_deref().map(|p| resolve(p)).as_deref(), sc.world.color.unwrap_or([0.02, 0.025, 0.035]))?;
         let mut gpu = gpu;
-        gpu.upload(&all_v, &all_i, &mats, &env);
+        gpu.upload(&all_v, &all_i, &mats, &ngp, &env);
         debug_assert_eq!(pt_imgs.len(), mats.len());
         eprintln!(
             "{{\"ev\":\"load\",\"gpu\":{:?},\"objects\":{n},\"static_batches\":{},\"vertices\":{},\"triangles\":{},\"materials\":{},\"ms\":{}}}",
@@ -725,6 +758,8 @@ impl World {
             env_tex: env,
             skin_ver: 0,
             graph_wgsl: graphs.wgsl,
+            ngp,
+            ngp_ix,
             exp: keep.then_some(exp),
         })
     }
@@ -772,6 +807,19 @@ impl World {
                 if let Some(v) = d.alpha { m.base[3] = v; }
                 if let Some(v) = d.base { m.base[0] = v[0]; m.base[1] = v[1]; m.base[2] = v[2]; }
             }
+            for (n, ins) in &d.nodes {
+                for (i, v) in ins {
+                    if let Some(&k) = self.ngp_ix.get(&(name.clone(), n.clone(), i.clone())) {
+                        self.ngp[k] = match v {
+                            crate::scene::NVal::N(x) => [*x, *x, *x, 0.0],
+                            crate::scene::NVal::V(x) => [x[0], x[1], x[2], 0.0],
+                        };
+                    }
+                }
+            }
+        }
+        if f.mat.values().any(|d| !d.nodes.is_empty()) {
+            self.gpu.write_ngp(&self.ngp);
         }
     }
 
@@ -1294,7 +1342,7 @@ impl World {
     #[allow(clippy::too_many_arguments)]
     fn draw_path(&mut self, f: &Frame, eye: Vec3, tgt: Vec3, w: u32, h: u32, inst: &[Instance], draws: &[Draw], lights: &[LightU], beauty: bool) -> Option<crate::gpu::Pix> {
         if self.pt.is_none() {
-            match crate::pt::Pt::new(&self.gpu, &self.pt_imgs, &self.graph_wgsl) {
+            match crate::pt::Pt::new(&self.gpu, &self.pt_imgs, &self.graph_wgsl, self.ngp.len()) {
                 Ok(p) => self.pt = Some(p),
                 Err(e) => {
                     eprintln!("{}", serde_json::json!({"ev": "error", "msg": format!("{e:#}")}));
@@ -1357,6 +1405,7 @@ impl World {
             denoise: sc.post.denoise,
             time: f.t.unwrap_or(f.f as f32 / sc.fps),
             mb: self.mb_open.as_ref().map(|(_, e, g, d)| (*e, *g, *d)),
+            ngp: &self.ngp,
             lights,
             mats: &self.mats,
             env_view: &self.env_tex.radiance.view,

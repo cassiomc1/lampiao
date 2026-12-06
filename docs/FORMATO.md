@@ -244,6 +244,14 @@ Example — rusty metal:
 }
 ```
 
+**Animated inputs.** Any node input given as a number or `[x, y, z]` (or left at its numeric default) can change
+over time: per frame with `"mat": {"<material>": {"nodes": {"<node>": {"<input>": value}}}}` in frames.jsonl (persists
+like every frame change), or with an `anim` curve on `materials.<material>.nodes.<node>.<input>` (the curve wins over
+frame lines for the same input). Animated inputs are read from a parameter buffer instead of being compiled in as
+constants, so the graph isn't recompiled per frame; everything else stays constant. Linked inputs (`"node.out"`) and
+inputs whose default comes from the surface (`vector` of noise, voronoi…) can't be animated — give them a value (or
+animate the node they come from). `displace` evaluates its height once at load, with the scene's values.
+
 ### Time
 
 In `frames.jsonl`, field `t` is frame time in **seconds**; when absent it equals `f / fps`. It drives rain, GLB
@@ -267,7 +275,7 @@ motion blur and physics treat it the same. For the same field, **the curve wins*
 ```
 
 - `path`: `objects.<name or index>.{loc,rot,scale,energy,emit_k,anim_t,hide,morph.<key>,bones.<bone>.rot,bones.<bone>.loc}`,
-  `materials.<name>.{base,rough,alpha,emit_k}`, `camera.{pos,target,lens,fstop,focus}`,
+  `materials.<name>.{base,rough,alpha,emit_k,nodes.<node>.<input>}`, `camera.{pos,target,lens,fstop,focus}`,
   `env.{world,exposure,dawn,env_rot,cam_color}`. Vectors take `[x, y, z]`; `hide` takes true/false (or ≥ 0.5).
   Object names may contain dots; an unknown target is a load error.
 - `keys`: `[frame, value]`, `[frame, value, "interp"]` or an object
@@ -417,7 +425,7 @@ One line per frame. Everything that changes **persists** in following frames.
  "env": {"world": 0.08, "exposure": 1.0, "dawn": 0.0, "env_rot": 2.09},
  "set": {"17": {"loc": [..], "rot": [..], "hide": false, "energy": 40, "emit_k": 28, "body": "obri", "anim_t": 1.5},
          "30": {"bones": {"Braco.L": {"rot": [0.8, 0, 0.3], "loc": [0, 0, 0], "scale": [1, 1, 1]}}, "morph": {"Sorriso": 0.7}}},
- "mat": {"m_fresta": {"emit_k": 4.2, "rough": 0.3}},
+ "mat": {"m_fresta": {"emit_k": 4.2, "rough": 0.3}, "m_agua": {"nodes": {"ondas": {"scale": 8}}}},
  "width": 1080, "height": 1920, "out": "/path/capa.jpg", "skip": false}
 ```
 

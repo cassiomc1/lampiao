@@ -46,6 +46,7 @@ struct Mat {
 @group(0) @binding(6) var irr_tex: texture_2d<f32>;
 @group(0) @binding(7) var lin: sampler;
 @group(0) @binding(8) var<storage, read> mats: array<Mat>;
+@group(0) @binding(9) var<storage, read> ngp: array<vec4f>;   // entradas animadas dos grafos de nós
 
 const PI: f32 = 3.14159265;
 

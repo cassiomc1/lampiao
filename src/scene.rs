@@ -537,6 +537,17 @@ pub struct MatDelta {
     pub rough: Option<f32>,
     pub alpha: Option<f32>,
     pub base: Option<[f32; 3]>,
+    /// entradas de nós do grafo: {"nó": {"entrada": número ou [x, y, z]}}
+    #[serde(default)]
+    pub nodes: std::collections::BTreeMap<String, std::collections::BTreeMap<String, NVal>>,
+}
+
+/// Valor de entrada de nó num quadro: número ou vetor/cor.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum NVal {
+    N(f32),
+    V([f32; 3]),
 }
 
 pub fn load_frames(path: &str) -> anyhow::Result<Vec<Frame>> {

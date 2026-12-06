@@ -35,7 +35,8 @@ struct Mat {
 @group(0) @binding(1) var<storage, read> nodes: array<Node>;
 @group(0) @binding(2) var<storage, read> tpos: array<vec4f>;
 @group(0) @binding(3) var<storage, read> tatt: array<Att>;
-@group(0) @binding(21) var<storage, read> tdel: array<vec4f>;   // por vértice: abertura − fechamento (triângulos em movimento)
+@group(0) @binding(21) var<storage, read> tdel: array<vec4f>;
+@group(0) @binding(22) var<storage, read> ngp: array<vec4f>;    // entradas animadas dos grafos de nós   // por vértice: abertura − fechamento (triângulos em movimento)
 @group(0) @binding(4) var<storage, read> mats: array<Mat>;
 @group(0) @binding(5) var<storage, read> lights: array<Light>;
 @group(0) @binding(6) var<storage, read_write> accum: array<vec4f>;

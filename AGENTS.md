@@ -19,7 +19,8 @@ As an MCP server: `lampiao mcp` (stdio) exposes `spec`, `probe`, `render`, `snap
 absolute paths.
 
 Animation: besides per-frame values in frames.jsonl, `scene.json` can carry `"anim"` keyframe curves (bezier, easings,
-extrapolation) on objects, bones, shape keys, materials, camera and world — fewer frame lines to write.
+extrapolation) on objects, bones, shape keys, materials (including node-graph inputs:
+`materials.<m>.nodes.<node>.<input>`), camera and world — fewer frame lines to write.
 
 Before merging anything that changes rendering: `cargo test --release --test golden -- --ignored` (golden images).
 

@@ -1,0 +1,95 @@
+{
+ "width": 160,
+ "height": 90,
+ "ss": 1,
+ "fps": 24,
+ "post": {
+  "engine": "raster"
+ },
+ "world": {
+  "color": [
+   0.5,
+   0.6,
+   0.8
+  ],
+  "strength": 1
+ },
+ "materials": {
+  "m": {
+   "nodes": {
+    "n": {
+     "type": "noise",
+     "scale": 2,
+     "detail": 2
+    },
+    "c": {
+     "type": "rgb",
+     "color": [
+      1,
+      0,
+      0
+     ]
+    },
+    "mx": {
+     "type": "mix",
+     "fac": "n",
+     "a": [
+      0,
+      0,
+      0
+     ],
+     "b": "c"
+    }
+   },
+   "out": {
+    "base": "mx"
+   }
+  }
+ },
+ "objects": [
+  {
+   "name": "p",
+   "kind": "mesh",
+   "mesh": {
+    "prim": "plane",
+    "size": [
+     4,
+     4
+    ]
+   },
+   "mat": "m",
+   "rot": [
+    1.5708,
+    0,
+    0
+   ]
+  },
+  {
+   "name": "sol",
+   "kind": "light",
+   "type": "SUN",
+   "energy": 3,
+   "rot": [
+    0.6,
+    0,
+    0
+   ]
+  }
+ ],
+ "anim": [
+  {
+   "path": "materials.m.nodes.n.scale",
+   "keys": [
+    [
+     1,
+     2
+    ],
+    [
+     3,
+     12
+    ]
+   ],
+   "interp": "linear"
+  }
+ ]
+}

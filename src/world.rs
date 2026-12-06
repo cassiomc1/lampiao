@@ -147,7 +147,18 @@ impl World {
             let list: Vec<(&String, &Material)> = names.into_iter().map(|k| (k, &sc.materials[k])).collect();
             crate::nodes::compile(&list)?
         };
-        let gpu = Gpu::new(sc.post.shadow_res, &graphs.wgsl)?;
+        anyhow::ensure!(
+            crate::FORMATS.contains(&sc.format.as_str()),
+            "format: \"{}\" (use {:?})",
+            sc.format,
+            crate::FORMATS
+        );
+        let mut gpu = Gpu::new(sc.post.shadow_res, &graphs.wgsl)?;
+        gpu.depth = match sc.format.as_str() {
+            "exr" | "exr32" => crate::gpu::Depth::F32,
+            "png16" => crate::gpu::Depth::U16,
+            _ => crate::gpu::Depth::U8,
+        };
         let resolve = |p: &str| -> String {
             let pp = std::path::Path::new(p);
             if pp.is_absolute() { p.to_string() } else { base_dir.join(pp).to_string_lossy().to_string() }
@@ -660,7 +671,7 @@ impl World {
     }
 
     /// Aplica as mudanças do quadro e, se `render`, devolve a imagem RGBA (w, h, bytes).
-    pub fn frame(&mut self, f: &Frame, render: bool) -> Option<(u32, u32, Vec<u8>)> {
+    pub fn frame(&mut self, f: &Frame, render: bool) -> Option<(u32, u32, crate::gpu::Pix)> {
         let prev_cam = self.cam.clone();
         self.apply(f);
         if let Some(p) = self.sim.as_ref().and_then(|s| s.poses.get(&f.f)) {
@@ -749,7 +760,7 @@ impl World {
         res
     }
 
-    fn draw(&mut self, f: &Frame, eye: Vec3, tgt: Vec3, t: f32, sub: (u32, u32)) -> Option<(u32, u32, Vec<u8>)> {
+    fn draw(&mut self, f: &Frame, eye: Vec3, tgt: Vec3, t: f32, sub: (u32, u32)) -> Option<(u32, u32, crate::gpu::Pix)> {
         let sc = &self.sc;
         let (w, h) = (f.width.unwrap_or(sc.width), f.height.unwrap_or(sc.height));
         let ss = sc.ss.clamp(1, 2);
@@ -909,7 +920,7 @@ impl World {
             // luzes do path tracer: col.w = 0 faz sombra, -2 não faz
             let pl: Vec<LightU> = ls.iter().map(|l| { let mut u = l.u; u.col[3] = if l.shadow { 0.0 } else { -2.0 }; u }).collect();
             let img = self.draw_path(f, eye, tgt, w, h, &inst, &draws, &pl, true);
-            return Some((w, h, img.unwrap_or_default()));
+            return Some((w, h, img.unwrap_or(crate::gpu::Pix::U8(Vec::new()))));
         }
         let mut smats: Vec<Mat4> = Vec::new();
         for l in ls.iter_mut() {
@@ -1051,7 +1062,7 @@ impl World {
     /// Motor "path": junta a geometria do quadro (as mesmas instâncias do raster), refaz a BVH só se algo mudou
     /// e traça `post.samples` caminhos por pixel.
     #[allow(clippy::too_many_arguments)]
-    fn draw_path(&mut self, f: &Frame, eye: Vec3, tgt: Vec3, w: u32, h: u32, inst: &[Instance], draws: &[Draw], lights: &[LightU], beauty: bool) -> Option<Vec<u8>> {
+    fn draw_path(&mut self, f: &Frame, eye: Vec3, tgt: Vec3, w: u32, h: u32, inst: &[Instance], draws: &[Draw], lights: &[LightU], beauty: bool) -> Option<crate::gpu::Pix> {
         if self.pt.is_none() {
             match crate::pt::Pt::new(&self.gpu, &self.pt_imgs, &self.graph_wgsl) {
                 Ok(p) => self.pt = Some(p),

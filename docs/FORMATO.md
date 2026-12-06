@@ -60,7 +60,11 @@ Exit code 0 = ok.
 - `sky_probes`: sky occlusion (shadow maps from N sky directions): interiors stop receiving sky light. 0 disables.
 - `motion_blur`: fraction of frame with shutter open (0 = off; 0.5 = half frame). Renders `mb_samples`
   sub-frames interpolating position/rotation/camera between previous and current frame; cuts (visibility swap or camera
-  jump) come out without blur. Cost ≈ `mb_samples`×.
+  jump) come out without blur. Cost ≈ `mb_samples`×. In `path` the blur is continuous instead: each sample gets its own
+  instant in the shutter (`mb_samples` is ignored, no extra cost besides a looser BVH), with the same shutter
+  `[f - motion_blur, f]`, camera and object interpolation; the `time` node follows the sample's instant. Not blurred in
+  `path`: lights (taken at the frame), skinned/shape-key deformation (as in raster: only the object moves) and the
+  `post.aov` passes (frame instant).
 - `outline`: ink outline on silhouettes (relative depth threshold, ~0.05–0.1; 0 disables).
 - `gravity`: gravity in multiples of 9.81 (0.5 half, 0.38 Mars, 0.165 Moon).
 - `fog_border_dark`: surfaces exactly on a fog box face receive no direct light (fog border artifact; on by default to
@@ -114,7 +118,7 @@ from height texture (UV or box), procedural plaster, and GLB normal maps. Same l
 | `post.gi` | yes | **no** (warn) |
 | HDRI, dawn mix, camera-only background | yes | yes |
 | volumetric fog box (`kind: fog`) | yes | **no** (warn) |
-| motion blur (`post.motion_blur`) | yes | **no** (warn) |
+| motion blur (`post.motion_blur`) | yes | yes |
 | ink outline (`post.outline`) | yes | **no** (warn) |
 | depth of field (`fstop`) | approx. (post blur by depth) | yes |
 | `vis.cam`, `vis.shadow` | yes | yes |

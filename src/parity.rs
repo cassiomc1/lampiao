@@ -34,7 +34,7 @@ pub const FEATURES: &[Feat] = &[
     Feat { key: "gi", what: "`post.gi`", raster: Yes, path: No },
     Feat { key: "sky", what: "HDRI, dawn mix, camera-only background", raster: Yes, path: Yes },
     Feat { key: "fog", what: "volumetric fog box (`kind: fog`)", raster: Yes, path: No },
-    Feat { key: "motion_blur", what: "motion blur (`post.motion_blur`)", raster: Yes, path: No },
+    Feat { key: "motion_blur", what: "motion blur (`post.motion_blur`)", raster: Yes, path: Yes },
     Feat { key: "outline", what: "ink outline (`post.outline`)", raster: Yes, path: No },
     Feat { key: "dof", what: "depth of field (`fstop`)", raster: Approx("post blur by depth"), path: Yes },
     Feat { key: "vis_cam_shadow", what: "`vis.cam`, `vis.shadow`", raster: Yes, path: Yes },

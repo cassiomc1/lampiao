@@ -1,0 +1,9 @@
+{"width": 240, "height": 136, "ss": 1, "fps": 24,
+ "post": {"engine": "path", "samples": 16, "max_bounces": 2, "denoise": false, "motion_blur": 0.5},
+ "world": {"color": [0.5, 0.6, 0.8], "strength": 1},
+ "materials": {"chao": {"base": [0.6, 0.6, 0.6], "rough": 0.8}, "verm": {"base": [0.8, 0.1, 0.05], "rough": 0.4},
+               "azul": {"base": [0.1, 0.2, 0.8], "rough": 0.5}},
+ "objects": [{"name": "chao", "kind": "mesh", "mesh": {"prim": "plane", "size": [40, 40]}, "mat": "chao"},
+             {"name": "cubo", "kind": "mesh", "mesh": {"prim": "box", "size": [0.6, 0.6, 0.6]}, "loc": [-1.5, 0, 0.3], "mat": "verm"},
+             {"name": "roda", "kind": "mesh", "mesh": {"prim": "box", "size": [1.2, 0.2, 1.2]}, "loc": [1.2, 0, 0.9], "mat": "azul"},
+             {"name": "sol", "kind": "light", "type": "SUN", "energy": 3, "rot": [0.8, 0.2, 0.5]}]}

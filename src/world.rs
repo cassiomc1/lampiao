@@ -105,6 +105,8 @@ pub struct World {
     /// nomes dos materiais (passe `material`) e passes pedidos
     pub mat_names: Vec<String>,
     aov: Vec<String>,
+    /// quando true (ex.: durante arraste interativo na GUI), pula o passe AOV para manter 60+ FPS
+    pub skip_aov: bool,
     /// passes do último quadro renderizado, para o chamador gravar
     pub aov_out: Vec<crate::pt::AovImg>,
     pt: Option<crate::pt::Pt>,
@@ -859,6 +861,7 @@ impl World {
             tri_obj,
             mat_names,
             aov: sc_aov,
+            skip_aov: false,
             aov_out: Vec::new(),
             pt: None,
             env_tex: env,
@@ -1520,7 +1523,7 @@ impl World {
         if sub.0 + 1 < sub.1 {
             return None;
         }
-        if !self.aov.is_empty() {
+        if !self.aov.is_empty() && !self.skip_aov {
             // passes do raster: mesma geometria do último sub-quadro, pela BVH do path tracer
             self.draw_path(f, eye, tgt, w, h, &inst, &draws, &[], false);
         }
@@ -1623,7 +1626,7 @@ impl World {
             None
         };
         self.aov_out.clear();
-        if !self.aov.is_empty() {
+        if !self.aov.is_empty() && !self.skip_aov {
             let raw = pt.aov(&self.gpu, &pf);
             let obj_names: Vec<&str> = self.sc.objects.iter().map(|o| o.name.as_str()).collect();
             let mat_names: Vec<&str> = self.mat_names.iter().map(|s| s.as_str()).collect();

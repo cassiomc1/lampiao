@@ -10,6 +10,7 @@ mod geom;
 mod mesh;
 mod modifiers;
 mod subdiv;
+mod heighteval;
 mod mcp;
 mod gpu;
 mod scene;

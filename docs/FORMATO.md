@@ -300,6 +300,7 @@ like Blender's modifier stack. Parameters and defaults are Blender's; angles in 
 | `triangulate` | `min_vertices` (4) |
 | `smooth_by_angle` | `angle` (0.5236 = 30°) — smooth shading, with sharp edges where faces meet at more than `angle` |
 | `subdivision` | `levels` (1; up to 8; result capped at 16M faces), `simple` (false: Catmull-Clark; true: only splits faces), `limit` (true: vertices on the limit surface), `use_creases` (true), `boundary_smooth` (`"all"` or `"preserve_corners"`), `uv_smooth` (`"preserve_boundaries"`: smooth inside UV islands, linear on their borders; `"none"`: linear), `quality` (3, 1–10) |
+| `displace` | `material` (required: a material whose node graph links `out.height`), `strength` (1), `midlevel` (0.5), `direction` (`"normal"`, `"x"`, `"y"`, `"z"`) — moves each vertex by (height − midlevel) × strength |
 | `crease` | `weight` (1), `angle` (0.5236) — lampião extension: sets the edge crease (0..1, Blender's edge crease) on edges where faces meet at more than `angle`, for a later `subdivision` |
 
 ```json
@@ -324,6 +325,16 @@ single-face border corner), and count towards the size limit. Shading follows th
 faces, so add `smooth_by_angle` after `subdivision` for a smooth result. Sharp/seam flags and bevel weights pass to
 the split edges; vertex groups and generated coordinates are interpolated linearly. Not in yet: vertex creases,
 `uv_smooth` modes other than the two above, adaptive (per-camera) subdivision.
+
+`displace` evaluates the material's `height` graph once per vertex on the GPU, with the same generated WGSL the
+two engines use, so it agrees with that material's relief. The graph sees object space: `coord.generated`,
+`coord.object` and `coord.position` (both the vertex position in the object), `coord.uv` (the vertex's first
+corner), `coord.normal` and `coord.incoming` (the angle-weighted vertex normal), `time` 0; `image` nodes sample the
+material's textures at full resolution. One value per welded vertex, so UV seams and flat faces do not crack. The
+displacement material does not need to be the object's own (a separate material avoids doubling the relief); use
+`subdivision` first for enough vertices. Geometry math (vertex normals, midlevel, strength, direction) matches
+Blender 5's Displace modifier with no texture (height 1); graph values match the GPU only, so displaced geometry may
+differ in the last bits across GPUs. A missing material or one without `out.height` is an error.
 
 ```json
 {"name": "pebble", "kind": "mesh", "mesh": {"prim": "box", "size": [1, 1, 0.6]}, "mat": "stone",

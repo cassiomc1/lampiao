@@ -279,7 +279,7 @@ The object's index in the list is the id used in `frames.jsonl`.
 | `kind` | fields |
 |---|---|
 | `empty` | — (group / pivot) |
-| `mesh` | `mesh`: `{"prim":"box","size":[x,y,z]}` · `{"prim":"plane","size":[x,y]}` · `{"prim":"cyl","r":..,"r2":..,"h":..,"v":12}` · `{"prim":"sphere","r":..,"segs":24}` · `{"prim":"raw","path":"meshes/x.bin"}` (raw mesh: u32 nv, u32 ni, nv×(pos3,nrm3,uv2) f32, ni×u32, little-endian; UV origin top); `mat` |
+| `mesh` | `mesh`: `{"prim":"box","size":[x,y,z]}` · `{"prim":"plane","size":[x,y]}` · `{"prim":"cyl","r":..,"r2":..,"h":..,"v":12}` · `{"prim":"sphere","r":..,"segs":24}` · `{"prim":"raw","path":"meshes/x.bin"}` (raw mesh: u32 nv, u32 ni, nv×(pos3,nrm3,uv2) f32, ni×u32, little-endian; UV origin top); `mat`; `modifiers` (below) |
 | `glb` | `path`; `anim` (name or index of file animation: skeleton/skin and node animation), `anim_speed` (1), `anim_offset` (s), `anim_loop` (true); `flame`: `[bright0, bright1, height0, height1]` makes the light-and-high part of the texture become emission (painted flame) with strength `emit_k` |
 | `light` | `type` POINT/SPOT/SUN/AREA, `energy` (W), `color`, `size`, `spot` (total angle, rad), `blend`, `shadow` — calibrated against reference (1/(d²+r²) falloff, area = lambertian emitter P/π) |
 | `fog` | volumetric fog box: `size`, `dens` [min, max], `col`, `aniso`, `noise` |
@@ -287,6 +287,29 @@ The object's index in the list is the id used in `frames.jsonl`.
 | `grass` | grass blades in a rectangle: `size` [x,y], `count`, `length`, `radius`, `mat`, `seed` |
 | `rain` | rain: `drops` = list of `[x, y, z0, height, speed]`; each drop falls over frame time; `mat` |
 | `instance` | copy of another object (instance): `of` (index of a previous object), `grid` (`[nx,ny,nz]`), `spacing` (m between copies, centered on object origin), `jitter` (m), `spin` (rad), `seed` — mesh is one, copies are GPU matrices at prototype position (`loc/rot/scale` and parents, on load); origin may have `hide: true` and serve only as prototype |
+
+Modifiers (`mesh` objects): `"modifiers": [ {...}, ... ]`, applied in list order at load, in the object's local space,
+like Blender's modifier stack. Parameters and defaults are Blender's; angles in radians.
+
+| `type` | fields (defaults) |
+|---|---|
+| `mirror` | `axis` ([true,false,false]: X, then Y, then Z), `merge` (true), `merge_dist` (0.001 m) — welds what lies on the mirror plane |
+| `array` | `count` (2), `relative` ([1,0,0], × size of the mesh's bounding box), `constant` ([0,0,0] m), `merge` (false), `merge_dist` (0.01) — merge welds across the whole result (not only between neighbouring copies) and keeps one of each pair of walls that end up on the same vertices |
+| `solidify` | `thickness` (0.01 m), `offset` (-1 = inward, against the normals; 0 centered; 1 outward), `even` (false: keep thickness at corners), `rim` (true: close open borders) |
+| `weld` | `distance` (0.001 m) — merge by distance; closes the seams and poles of `sphere`/`cyl` |
+| `triangulate` | `min_vertices` (4) |
+| `smooth_by_angle` | `angle` (0.5236 = 30°) — smooth shading, with sharp edges where faces meet at more than `angle` |
+
+```json
+{"name": "stairs", "kind": "mesh", "mesh": {"prim": "box", "size": [0.5, 1.2, 0.25]}, "mat": "red",
+ "modifiers": [{"type": "array", "count": 5, "constant": [0, 0, 0.25]}]}
+```
+Before the stack the mesh is welded at 0.00001 m, so `sphere` and `cyl` are closed like Blender's primitives (an
+object without modifiers is not touched). Primitives are centered on the origin, so `mirror` alone overlaps them:
+combine with `array` or use a `raw` mesh. Vertex counts, face counts and bounds match Blender 5 for the cases in the
+unit test `bate_com_o_blender`. Generated texture coordinates follow the source vertex (copies repeat the texture
+space of the original). Modifiers are static (evaluated once at load) and do not change the physics collider.
+Unknown fields in a modifier are an error.
 
 Ray visibility, common to any object:
 `"vis": {"cam": true, "shadow": true, "diffuse": true, "glossy": true}` — `cam: false` hides from camera (object

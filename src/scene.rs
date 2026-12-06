@@ -212,7 +212,13 @@ fn d_bump_dist() -> f32 { 0.01 }
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Kind {
     Empty,
-    Mesh { mesh: Prim, mat: Option<String> },
+    Mesh {
+        mesh: Prim,
+        mat: Option<String>,
+        /// pilha de modificadores (mirror, array, solidify, weld, triangulate, smooth_by_angle), em ordem
+        #[serde(default)]
+        modifiers: Vec<crate::modifiers::Modifier>,
+    },
     Light {
         #[serde(rename = "type")]
         ltype: String,

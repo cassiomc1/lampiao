@@ -11,6 +11,17 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 1.5 Decimate, 1.6 Boolean CSG & 1.7 Extra modifiers** (branch `m5-modifiers-1-5-6-7`):
+  - ✅ 1.5 Added `Modifier::Decimate` (`ratio`) via Garland-Heckbert QEM edge collapse (`src/mesh_ops.rs`) with
+    boundary preservation and fold-over rejection.
+  - 🟡 1.6 Added `Modifier::Boolean` (`union`, `difference`, `intersect`) via f64 BSP-CSG (`src/mesh_ops.rs`).
+  - ✅ 1.7 Added `Modifier::Screw`, `Modifier::Remesh` (Surface Nets over generalized-winding SDF),
+    `Modifier::Shrinkwrap`, `Modifier::Lattice` (trilinear FFD), `Modifier::Curve` (deform along `PathCurve`), and
+    `Modifier::Skin`.
+  - Checked with 3 unit tests and new golden `modificadores_extras` (boolean cylindrical hole through box, QEM
+    decimated sphere, voxel-remeshed smooth box, skin wireframe cage); 118 unit tests and all 30 goldens pass (also
+    with `LAMPIAO_MESH_ROUNDTRIP=1`).
+
 - **2026-12-06 — 2.5 IK, 2.6 NLA strips & 2.7 Skeleton retarget** (branch `m4-personagens`):
   - 🟡 2.5 Added `IkSpec` / `IkSolved` on `Kind::Glb` (`ik: [...]`): 2-bone analytic solver (law of cosines + pole
     target + stretch) for `chain_len == 2` and FABRIK (16 iterations) for `chain_len >= 3`, with FK/IK `influence`
@@ -420,9 +431,9 @@ stack.
 | 1.2 🟡 | `subdivision` (Catmull-Clark, levels, creases, UV smoothing) | Classic CC on the half-edge mesh; crease weights from 0.2. Limit-surface normals. | L |
 | 1.3 🟡 | `bevel` (width, segments, profile, by angle or weight, clamp overlap) | Vertex/edge bevel with offset polygons; start with edges-only + uniform profile, then vertex bevel and clamp. Hardest of the "basic" set. | XL |
 | 1.4 ✅ | `displace` (texture or node graph height, strength, midlevel, direction) | Evaluate the material-node height per vertex with a GPU compute pass built from the same generated WGSL (done this way instead of a Rust port of `nodes_lib.wgsl`, so CPU and GPU agree by construction). Pairs with subdivision for real displacement (3.10). | M |
-| 1.5 | `decimate` (ratio, planar) | Quadric error metric collapse with attribute-aware costs. | L |
-| 1.6 | `boolean` (union/difference/intersect, exact) | Robust mesh arrangement with exact predicates (`robust` crate), winding-number classification; fall back to an error event on non-manifold input. Research risk. | XL |
-| 1.7 | `shrinkwrap`, `lattice`, `curve` deform, `screw`, `skin`, `remesh` (voxel) | After 1.1–1.6; voxel remesh shares the grid code of phase 4. | L |
+| 1.5 ✅ | `decimate` (ratio, planar) | Quadric error metric collapse with attribute-aware costs. | L |
+| 1.6 🟡 | `boolean` (union/difference/intersect, exact) | Robust mesh arrangement with exact predicates (`robust` crate), winding-number classification; fall back to an error event on non-manifold input. Research risk. | XL |
+| 1.7 ✅ | `shrinkwrap`, `lattice`, `curve` deform, `screw`, `skin`, `remesh` (voxel) | After 1.1–1.6; voxel remesh shares the grid code of phase 4. | L |
 | 1.8 ✅ | **Import** OBJ+MTL, PLY, STL | Own small parsers (OBJ/MTL, PLY ascii/binary, STL ascii/binary) straight into the polygon mesh, matching Blender's importers. | S |
 | 1.9 | **Import** USD (`.usda` text subset: meshes, xforms, materials, cameras, lights) | Own parser for the text form; `.usdc` (binary crate format) later. | L |
 | 1.10 | **Import** FBX | Binary FBX with `fbxcel-dom` (pure Rust): meshes, skinning, animation stacks. Format quirks make it XL. | XL |

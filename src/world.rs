@@ -373,22 +373,17 @@ impl World {
             // (malha local, material, chave da malha para reaproveitar)
             let mut parts: Vec<(Rc<MeshData>, usize, String)> = Vec::new();
             match &o.kind {
-                Kind::Mesh { mesh, mat } => {
-                    let key = format!("{mesh:?}");
+                Kind::Mesh { mesh, mat, modifiers } => {
+                    let key = format!("{mesh:?}{modifiers:?}");
+                    if !modifiers.is_empty() && !prim_cache.contains_key(&key) {
+                        let base = prim_mesh(mesh, &resolve);
+                        let mut pm = crate::mesh::Mesh::from_meshdata(&base);
+                        crate::modifiers::apply(&mut pm, modifiers).map_err(|e| anyhow::anyhow!("objeto \"{}\": {e}", o.name))?;
+                        prim_cache.insert(key.clone(), Rc::new(pm.to_meshdata()));
+                    }
                     let md = prim_cache
                         .entry(key.clone())
-                        .or_insert_with(|| {
-                            Rc::new(crate::mesh::debug_roundtrip(match mesh {
-                                Prim::Box { size } => geom::make_box(*size),
-                                Prim::Plane { size } => geom::make_plane(*size),
-                                Prim::Cyl { r, r2, h, v } => geom::make_cyl(*r, r2.unwrap_or(*r), *h, *v),
-                                Prim::Sphere { r, segs } => geom::make_sphere(*r, *segs),
-                                Prim::Raw { path } => geom::load_raw(&resolve(path)).unwrap_or_else(|e| {
-                                    eprintln!("{{\"ev\":\"warn\",\"msg\":\"malha {path}: {e}\"}}");
-                                    MeshData::default()
-                                }),
-                            }))
-                        })
+                        .or_insert_with(|| Rc::new(crate::mesh::debug_roundtrip(prim_mesh(mesh, &resolve))))
                         .clone();
                     parts.push((md, mid(mat), key));
                 }
@@ -1289,5 +1284,19 @@ mod tests {
         assert_eq!(crate::scene::Vis::default().bits(), 0.0);
         let g = crate::scene::Vis { glossy: false, ..crate::scene::Vis::default() };
         assert_eq!(g.bits(), 2.0);
+    }
+}
+
+/// Malha de uma primitiva (ou malha bruta; arquivo ruim vira malha vazia com aviso).
+fn prim_mesh(mesh: &Prim, resolve: &dyn Fn(&str) -> String) -> MeshData {
+    match mesh {
+        Prim::Box { size } => geom::make_box(*size),
+        Prim::Plane { size } => geom::make_plane(*size),
+        Prim::Cyl { r, r2, h, v } => geom::make_cyl(*r, r2.unwrap_or(*r), *h, *v),
+        Prim::Sphere { r, segs } => geom::make_sphere(*r, *segs),
+        Prim::Raw { path } => geom::load_raw(&resolve(path)).unwrap_or_else(|e| {
+            eprintln!("{{\"ev\":\"warn\",\"msg\":\"malha {path}: {e}\"}}");
+            MeshData::default()
+        }),
     }
 }

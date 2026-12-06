@@ -70,6 +70,7 @@ per frame) for the 0 alpha of the background to appear — `.jpg` has no alpha.
 |---|---|
 | GLB with texture, normal map and metal/roughness | `gltf`, Y-up → Z-up |
 | primitives | box, plane, cone/cylinder, sphere, raw mesh (`prim: "raw"`) |
+| modifiers | `mirror`, `array`, `solidify`, `weld`, `triangulate`, `smooth_by_angle` (stack per mesh, Blender defaults) |
 | materials | PBR (GGX), texture + relief (UV or triplanar), procedural plaster, wet ground, glass/blurry, emission, painted flame,
   subsurface (`sss`, `sss_radius`) |
 | lights | point, spot, sun and area in watts, shadows (cube for point lights, PCF) and alpha-cut shadow (leaves, grilles) |
@@ -115,7 +116,7 @@ no denoiser needed. `gi` costs a half-res pass and HDR sum, only when enabled.)
 - passes only depth, normal, albedo and ids (no fog, shadow or motion vector; area light shapes: rectangle/disc, volumetric
   absorption, displacement and light portals);
 - `instance`: copy takes prototype position on load (an animated skeleton pose does not come along);
-- no procedural modifier (bevel is ignored);
+- modifiers are static (no animated parameters) and limited to the six above; bevel and subdivision are not in yet;
 - alpha-cut shadow is binary (alpha < 0.5): glass casts opaque shadow; in raster a node graph's `alpha` does not cut shadows;
 - calibrated against reference ray tracer: point, large sphere, area and sun match within ±2 8-bit levels; spot cone edge
   ~10 levels lighter;
@@ -159,8 +160,8 @@ changes per frame is not tracked.
 
 ## Tests
 
-`cargo test --release` — 60 tests: WGSL validation of all shaders, material struct size in every shader, material node
-compiler, keyframe curves, polygon mesh core (round trip, topology, normals), EXR and PNG16 writers, engine parity table, MCP protocol, frame uniform field order, instances, ray visibility, PNG with
+`cargo test --release` — 68 tests: WGSL validation of all shaders, material struct size in every shader, material node
+compiler, keyframe curves, polygon mesh core (round trip, topology, normals), modifiers, EXR and PNG16 writers, engine parity table, MCP protocol, frame uniform field order, instances, ray visibility, PNG with
 alpha, BVH, path tracer shader, pass encoding and screen-space derivatives before any output in fragment shaders.
 
 Golden images (needs a GPU): `cargo test --release --test golden -- --ignored` renders every scene in `tests/golden/`

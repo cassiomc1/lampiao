@@ -8,6 +8,7 @@ mod parity;
 mod pt;
 mod geom;
 mod mesh;
+mod modifiers;
 mod mcp;
 mod gpu;
 mod scene;

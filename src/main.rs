@@ -31,6 +31,8 @@ mod tex;
 mod uv_bake;
 mod video;
 mod world;
+#[cfg(feature = "gui")]
+mod ui;
 
 use anyhow::Context;
 use std::io::Write;
@@ -76,6 +78,8 @@ uso:
   lampiao spec        imprime o formato de entrada (para o agente ler)
   lampiao probe       mostra a GPU encontrada (JSON)
   lampiao mcp         servidor MCP por stdio (ferramentas spec, probe, render, snapshot, export)
+  lampiao ui [scene.json]
+                      abre a interface gráfica minimalista tema escuro (compilar com --features gui)
 
 render regrava os quadros selecionados por padrão. --skip-existing é retomada explícita:
 use somente após validar que cena, quadros e parâmetros do render não mudaram.
@@ -107,6 +111,19 @@ fn main() {
             println!("{}", serde_json::json!({"gpu": g.info, "adapters": adapters}));
         }),
         Some("mcp") => mcp::run(),
+        Some("ui") => {
+            #[cfg(feature = "gui")]
+            {
+                let p = a.get(2).map(std::path::PathBuf::from);
+                ui::run(p)
+            }
+            #[cfg(not(feature = "gui"))]
+            {
+                Err(anyhow::anyhow!(
+                    "este binário foi compilado sem GUI. Compile com: cargo run --release --features gui -- ui [scene.json]"
+                ))
+            }
+        }
         _ => {
             eprintln!("{USO}");
             std::process::exit(2)

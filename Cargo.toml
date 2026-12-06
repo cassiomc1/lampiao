@@ -20,6 +20,15 @@ anyhow = "1"
 half = { version = "2", features = ["bytemuck"] }
 rapier3d = "0.22"
 exr = { version = "1", default-features = false }
+winit = { version = "0.30", optional = true }
+egui = { version = "0.30", optional = true }
+egui-winit = { version = "0.30", default-features = false, features = ["links", "clipboard"], optional = true }
+egui-wgpu = { version = "0.30", optional = true }
+rfd = { version = "0.15", optional = true }
+
+[features]
+default = []
+gui = ["dep:winit", "dep:egui", "dep:egui-winit", "dep:egui-wgpu", "dep:rfd"]
 
 [profile.release]
 opt-level = 3

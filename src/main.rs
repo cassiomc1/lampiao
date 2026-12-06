@@ -18,6 +18,7 @@ mod mesh_ops;
 mod modifiers;
 mod particles;
 mod sequencer;
+mod sim;
 mod subdiv;
 mod heighteval;
 mod import;

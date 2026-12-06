@@ -11,6 +11,18 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — Phase 4 heavy simulations (4.2 Cloth, 4.3 Soft body, 4.4 Smoke/Fire, 4.5 Liquids)** (branch `m7-heavy-sims`):
+  - 🟡 4.2 Added `Modifier::Cloth` (`src/sim.rs`): deterministic XPBD cloth solver with edge + quad-diagonal shear
+    constraints, `pin_y_above`/`pin_z_above`, gravity, wind, floor and sphere collision.
+  - 🟡 4.3 Added `Modifier::SoftBody` (`src/sim.rs`): deterministic XPBD shape-matching soft body with floor collision.
+  - 🟡 4.4 Added `Modifier::Smoke` (`src/sim.rs`): 3D Eulerian density/temperature grid with semi-Lagrangian vertical
+    advection, thermal buoyancy, lateral diffusion and Surface Nets isosurface extraction.
+  - 🟡 4.5 Added `Modifier::Liquid` (`src/sim.rs`): deterministic SPH fluid particles (pressure + viscosity + gravity +
+    tank bounds) reconstructed into a smooth Surface Nets mesh.
+  - Checked with unit test (`cloth_soft_body_smoke_e_liquid_simulam_deterministico`) and new golden `simulacoes`
+    (cloth, soft body, smoke/fire plume and SPH liquid side by side); 131 unit tests and all 34 goldens pass (also
+    with `LAMPIAO_MESH_ROUNDTRIP=1`).
+
 - **2026-12-06 — Phase 3 remaining items (3.10–3.16)** (branch `m6-path-extras`):
   - 🟡 3.10 Added `adaptive_levels` on `Modifier::Displace` (Catmull-Clark subdivision prior to GPU height evaluation
     for true geometric displacement).
@@ -558,10 +570,10 @@ Fixed timestep, fixed seeds, single-threaded reductions (or deterministic GPU or
 | # | item | approach | size |
 |---|---|---|---|
 | 4.1 ✅ | **Particles** (emitters from mesh surface/volume, velocity, forces: gravity, wind, turbulence, vortex, drag; collisions; lifetime; render as instances or halos) | CPU first (rayon-free fixed order), GPU later. Instances reuse `kind: "instance"`. | L |
-| 4.2 | **Cloth** (pinning by vertex group, self-collision, collision with rigid bodies, wind) | XPBD on the half-edge mesh (0.2), GPU compute. | XL |
-| 4.3 | **Soft body** | XPBD volume/shape matching, shares 4.2. | L |
-| 4.4 | **Smoke and fire** (Eulerian grid, advection, vorticity, temperature/fuel, emitters/colliders) | GPU grid; output density/temperature/flame grids consumed by 3.3 volumes (and the raster fog). | XL |
-| 4.5 | **Liquids** (FLIP/APIC, obstacles, mesh surface via marching cubes) | GPU; surface mesh per frame. | XL |
+| 4.2 🟡 | **Cloth** (pinning by vertex group, self-collision, collision with rigid bodies, wind) | XPBD on the half-edge mesh (0.2), GPU compute. | XL |
+| 4.3 🟡 | **Soft body** | XPBD volume/shape matching, shares 4.2. | L |
+| 4.4 🟡 | **Smoke and fire** (Eulerian grid, advection, vorticity, temperature/fuel, emitters/colliders) | GPU grid; output density/temperature/flame grids consumed by 3.3 volumes (and the raster fog). | XL |
+| 4.5 🟡 | **Liquids** (FLIP/APIC, obstacles, mesh surface via marching cubes) | GPU; surface mesh per frame. | XL |
 | 4.6 🟡 | **Rigid body** extras: constraints (hinge, fixed, spring), compound shapes, animated (kinematic) bodies | Already on rapier3d; mostly format work. | M |
 
 ---

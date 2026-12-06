@@ -1,0 +1,62 @@
+{
+  "width": 360,
+  "height": 200,
+  "ss": 1,
+  "fps": 24,
+  "format": "png",
+  "world": { "color": [0.06, 0.08, 0.12] },
+  "materials": {
+    "chao": { "base": [0.34, 0.35, 0.38], "rough": 0.7 },
+    "pano": { "base": [0.85, 0.22, 0.2], "rough": 0.65 },
+    "gel": { "base": [0.25, 0.82, 0.38], "rough": 0.2 },
+    "fumaca": { "base": [0.95, 0.55, 0.18], "rough": 0.9, "emit": [1.0, 0.45, 0.1], "emit_k": 1.6 },
+    "agua": { "base": [0.18, 0.62, 0.95], "rough": 0.08 }
+  },
+  "objects": [
+    { "name": "chao", "kind": "mesh", "mesh": { "prim": "plane", "size": [12.0, 12.0] }, "mat": "chao" },
+    {
+      "name": "tecido",
+      "kind": "mesh",
+      "mesh": { "prim": "plane", "size": [1.0, 1.0] },
+      "mat": "pano",
+      "loc": [-1.8, 0.0, 0.75],
+      "rot": [1.5708, 0.0, 0.0],
+      "modifiers": [
+        { "type": "subdivision", "levels": 3, "simple": true },
+        { "type": "cloth", "steps": 30, "gravity": 0.4, "wind": [0.0, -3.5, 0.0], "stiffness": 0.9, "pin_y_above": 0.45 },
+        { "type": "smooth_by_angle", "angle": 1.2 }
+      ]
+    },
+    {
+      "name": "macio",
+      "kind": "mesh",
+      "mesh": { "prim": "sphere", "r": 0.42, "segs": 18 },
+      "mat": "gel",
+      "loc": [-0.6, 0.0, 0.85],
+      "modifiers": [
+        { "type": "soft_body", "steps": 22, "gravity": 1.0, "stiffness": 0.35, "floor_z": -0.84 }
+      ]
+    },
+    {
+      "name": "pluma",
+      "kind": "mesh",
+      "mesh": { "prim": "box", "size": [0.2, 0.2, 0.2] },
+      "mat": "fumaca",
+      "loc": [0.6, 0.0, 0.7],
+      "modifiers": [
+        { "type": "smoke", "size": [1.1, 1.1, 1.6], "res": 16, "steps": 35, "buoyancy": 6.0, "threshold": 0.1 }
+      ]
+    },
+    {
+      "name": "liquido",
+      "kind": "mesh",
+      "mesh": { "prim": "box", "size": [0.2, 0.2, 0.2] },
+      "mat": "agua",
+      "loc": [1.8, 0.0, 0.55],
+      "modifiers": [
+        { "type": "liquid", "size": [1.1, 0.9, 1.0], "count": 90, "steps": 30, "res": 16 }
+      ]
+    },
+    { "name": "sol", "kind": "light", "type": "SUN", "energy": 3.5, "color": [1.0, 0.97, 0.92], "rot": [0.65, 0.25, -0.45] }
+  ]
+}

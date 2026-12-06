@@ -33,6 +33,13 @@ fn d_ones3() -> [f32; 3] { [1.0, 1.0, 1.0] }
 fn d_lat_res() -> [u32; 3] { [2, 2, 2] }
 fn d_uv_angle() -> f32 { 66f32.to_radians() }
 fn d_uv_margin() -> f32 { 0.02 }
+fn d_sim_steps() -> u32 { 30 }
+fn d_sim_dt() -> f32 { 1.0 / 24.0 }
+fn d_sim_stiff() -> f32 { 0.85 }
+fn d_sim_res() -> u32 { 16 }
+fn d_smoke_buoy() -> f32 { 2.5 }
+fn d_smoke_thr() -> f32 { 0.2 }
+fn d_liq_count() -> u32 { 80 }
 
 /// Direção do `displace` (`direction` do Blender).
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Default)]
@@ -254,6 +261,64 @@ pub enum Modifier {
         nodes: std::collections::BTreeMap<String, serde_json::Value>,
         out: String,
     },
+    /// simulação XPBD de tecido (item 4.2)
+    Cloth {
+        #[serde(default = "d_sim_steps")]
+        steps: u32,
+        #[serde(default = "d_sim_dt")]
+        dt: f32,
+        #[serde(default = "d_one")]
+        gravity: f32,
+        #[serde(default)]
+        wind: [f32; 3],
+        #[serde(default = "d_sim_stiff")]
+        stiffness: f32,
+        #[serde(default)]
+        pin_y_above: Option<f32>,
+        #[serde(default)]
+        pin_z_above: Option<f32>,
+        #[serde(default)]
+        floor_z: Option<f32>,
+        #[serde(default)]
+        collider_sphere: Option<[f32; 4]>,
+    },
+    /// simulação XPBD de corpo macio (item 4.3)
+    SoftBody {
+        #[serde(default = "d_sim_steps")]
+        steps: u32,
+        #[serde(default = "d_sim_dt")]
+        dt: f32,
+        #[serde(default = "d_one")]
+        gravity: f32,
+        #[serde(default = "d_mid")]
+        stiffness: f32,
+        #[serde(default)]
+        floor_z: f32,
+    },
+    /// simulação Euleriana 3D de fumaça/fogo -> isosuperfície (item 4.4)
+    Smoke {
+        #[serde(default = "d_ones3")]
+        size: [f32; 3],
+        #[serde(default = "d_sim_res")]
+        res: u32,
+        #[serde(default = "d_sim_steps")]
+        steps: u32,
+        #[serde(default = "d_smoke_buoy")]
+        buoyancy: f32,
+        #[serde(default = "d_smoke_thr")]
+        threshold: f32,
+    },
+    /// simulação SPH de líquido -> superfície Surface Nets (item 4.5)
+    Liquid {
+        #[serde(default = "d_ones3")]
+        size: [f32; 3],
+        #[serde(default = "d_liq_count")]
+        count: u32,
+        #[serde(default = "d_sim_steps")]
+        steps: u32,
+        #[serde(default = "d_sim_res")]
+        res: u32,
+    },
 }
 
 /// Distância da soldagem automática antes da pilha: fecha as costuras e polos das primitivas (que diferem no último
@@ -391,6 +456,22 @@ pub fn apply_with(m: &mut Mesh, mods: &[Modifier], height: Option<HeightFn>) -> 
             }
             Modifier::Nodes { nodes, out } => {
                 *m = crate::geonodes::eval_graph(m, nodes, out)?;
+                Ok(())
+            }
+            Modifier::Cloth { steps, dt, gravity, wind, stiffness, pin_y_above, pin_z_above, floor_z, collider_sphere } => {
+                *m = crate::sim::simulate_cloth(m, *steps, *dt, *gravity, Vec3::from(*wind), *stiffness, *pin_y_above, *pin_z_above, *floor_z, *collider_sphere);
+                Ok(())
+            }
+            Modifier::SoftBody { steps, dt, gravity, stiffness, floor_z } => {
+                *m = crate::sim::simulate_soft_body(m, *steps, *dt, *gravity, *stiffness, *floor_z);
+                Ok(())
+            }
+            Modifier::Smoke { size, res, steps, buoyancy, threshold } => {
+                *m = crate::sim::simulate_smoke_mesh(*size, *res, *steps, *buoyancy, *threshold);
+                Ok(())
+            }
+            Modifier::Liquid { size, count, steps, res } => {
+                *m = crate::sim::simulate_liquid_mesh(*size, *count, *steps, *res);
                 Ok(())
             }
         };

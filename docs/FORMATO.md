@@ -289,7 +289,7 @@ motion blur and physics treat it the same. For the same field, **the curve wins*
 ]
 ```
 
-- `path`: `objects.<name or index>.{loc,rot,scale,energy,emit_k,anim_t,hide,morph.<key>,bones.<bone>.rot,bones.<bone>.loc}`,
+- `path`: `objects.<name or index>.{loc,rot,scale,energy,emit_k,anim_t,hide,path_offset,morph.<key>,bones.<bone>.rot,bones.<bone>.loc}`,
   `materials.<name>.{base,rough,alpha,emit_k,nodes.<node>.<input>}`, `camera.{pos,target,lens,fstop,focus}`,
   `env.{world,exposure,dawn,env_rot,cam_color}`. Vectors take `[x, y, z]`; `hide` takes true/false (or ≥ 0.5).
   Object names may contain dots; an unknown target is a load error.
@@ -326,7 +326,7 @@ motion blur and physics treat it the same. For the same field, **the curve wins*
 
 ### object
 
-Common fields: `name`, `kind`, `parent` (index of another object), `loc`, `rot`, `scale`, `hide`.
+Common fields: `name`, `kind`, `parent` (index of another object), `loc`, `rot`, `scale`, `hide`, `constraints` (list of constraints evaluated after parenting in topological order: `copy_location`, `copy_rotation`, `copy_scale`, `copy_transforms`, `limit_location`, `limit_rotation`, `limit_scale`, `limit_distance`, `track_to`, `damped_track`, `follow_path`, `child_of`, `floor`, `clamp_to`, `stretch_to`).
 The object's index in the list is the id used in `frames.jsonl`.
 
 | `kind` | fields |
@@ -340,6 +340,7 @@ The object's index in the list is the id used in `frames.jsonl`.
 | `grass` | grass blades in a rectangle: `size` [x,y], `count`, `length`, `radius`, `mat`, `seed` |
 | `rain` | rain: `drops` = list of `[x, y, z0, height, speed]`; each drop falls over frame time; `mat` |
 | `instance` | copy of another object (instance): `of` (index of a previous object), `grid` (`[nx,ny,nz]`), `spacing` (m between copies, centered on object origin), `jitter` (m), `spin` (rad), `seed` — mesh is one, copies are GPU matrices at prototype position (`loc/rot/scale` and parents, on load); origin may have `hide: true` and serve only as prototype |
+| `curve` | 3D Bezier/polyline path: `points` (list of `[x, y, z]` or `{"co": [x,y,z], "left": .., "right": .., "tilt": 0, "radius": 1}`), `cyclic` (false), `resolution` (24) — arc-length parametrised target for `follow_path` / `clamp_to` |
 
 Modifiers (`mesh` objects): `"modifiers": [ {...}, ... ]`, applied in list order at load, in the object's local space,
 like Blender's modifier stack. Parameters and defaults are Blender's; angles in radians.

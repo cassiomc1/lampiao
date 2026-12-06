@@ -11,6 +11,18 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 2.2 Constraints & 2.4 Curve objects** (branch `m4-curvas-constraints`):
+  - 🟡 2.4 Added `src/pathcurve.rs` and `kind: "curve"` (cubic Bezier / auto-handle polyline with arc-length table,
+    uniform `sample_factor(u)`, tangent, tilt, radius and `closest_point(p)`).
+  - 🟡 2.2 Added `src/constraints.rs` and `Object.constraints` with 15 constraints (`copy_location`, `copy_rotation`,
+    `copy_scale`, `copy_transforms`, `limit_location`, `limit_rotation`, `limit_scale`, `limit_distance`, `track_to`,
+    `damped_track`, `follow_path`, `child_of`, `floor`, `clamp_to`, `stretch_to`), topological dependency ordering
+    (`dep_order` combining `parent` and constraint targets with cycle detection), dynamic propagation (`moves[i]`),
+    and animatable `path_offset` in `frames.jsonl` and `anim` F-Curves. Checked on 4 unit tests and new golden
+    `constraints` (`follow_path` + `track_to` + `copy_location` + `floor` across 2 frames); 108 unit tests and all
+    27 goldens pass (also with `LAMPIAO_MESH_ROUNDTRIP=1`).
+  - Not yet: `locked_track`, `child_of` inverse matrix offset, NURBS curves, camera-as-object constraints.
+
 - **2026-12-06 — 7.1 Bridge translates material node trees & modifiers** (branch `bridge-7-1`):
   - 🟡 7.1 Added `py/lampiao_translate.py` (integrated into `py/lampiao_blender.py`): translates Blender material
     node trees upstream of Principled/Diffuse/Glossy BSDFs (30+ node types including `TEX_NOISE`, `TEX_VORONOI`,
@@ -399,9 +411,9 @@ stack.
 | # | item | approach | size |
 |---|---|---|---|
 | 2.1 ✅ | **F-Curves** on any animatable value: bezier with handles (auto/auto-clamped/vector/aligned/free), easing presets (sine…bounce, back, elastic), extrapolation, cycles modifier, noise modifier | Built on 0.3. Evaluator matches Blender curves by reference tests (sampled values exported from Blender once, stored as fixtures). | M |
-| 2.2 | **Constraints**: copy loc/rot/scale/transforms, limit loc/rot/scale/distance, track-to, damped track, locked track, look-at camera, follow path (with curve objects), child-of (with influence, set inverse), floor, clamp-to, stretch-to | Evaluated in a dependency graph per frame after parenting; topological order with cycle errors. | L |
+| 2.2 🟡 | **Constraints**: copy loc/rot/scale/transforms, limit loc/rot/scale/distance, track-to, damped track, locked track, look-at camera, follow path (with curve objects), child-of (with influence, set inverse), floor, clamp-to, stretch-to | Evaluated in a dependency graph per frame after parenting; topological order with cycle errors. | L |
 | 2.3 | **Drivers** | `{"driver": "expr", "vars": {"a": "obj.loc.z", …}}` with a small safe expression evaluator (arith, min/max/clamp/sin/…, no I/O) compiled at load. | M |
-| 2.4 | **Curve objects** (bezier/NURBS paths) | Needed by follow path and phase 5 curves; evaluation, length parametrisation, tilt. | M |
+| 2.4 🟡 | **Curve objects** (bezier/NURBS paths) | Needed by follow path and phase 5 curves; evaluation, length parametrisation, tilt. | M |
 | 2.5 | **IK**: two-bone analytic, FABRIK chains, pole targets, chain length, stretch | On the skeleton already in `anim.rs`; pose blending with FK. | L |
 | 2.6 | **Actions / NLA**: several named actions per GLB, strips with blend in/out, influence, additive layers | Strip list per object in `scene.json`, evaluated in order. | M |
 | 2.7 | **Retarget** between skeletons | Bone name map + rest-pose difference compensation; humanoid presets (Mixamo, glTF VRM names). | L |

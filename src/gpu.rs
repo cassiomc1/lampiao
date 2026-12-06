@@ -132,6 +132,7 @@ pub struct Draw {
 }
 
 pub struct GpuMat {
+    #[allow(dead_code)]
     pub u: MatU,
     pub bind: wgpu::BindGroup,
     pub blend: bool,

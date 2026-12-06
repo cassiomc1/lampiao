@@ -25,6 +25,7 @@ fn d_sss_radius() -> f32 { 0.01 }
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct Scene {
+    #[allow(dead_code)]
     #[serde(default)]
     pub version: u32,
     pub width: u32,

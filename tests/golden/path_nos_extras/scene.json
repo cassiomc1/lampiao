@@ -1,0 +1,57 @@
+{
+  "width": 320,
+  "height": 180,
+  "ss": 1,
+  "post": {
+    "engine": "path",
+    "samples": 48,
+    "max_bounces": 4,
+    "denoise": true
+  },
+  "world": {
+    "color": [0.18, 0.2, 0.24]
+  },
+  "materials": {
+    "ao_floor": {
+      "rough": 0.8,
+      "nodes": {
+        "a": {"type": "ao", "color": [0.82, 0.8, 0.76], "distance": 0.9}
+      },
+      "out": {"base": "a.color"}
+    },
+    "magic_nm": {
+      "rough": 0.3,
+      "nodes": {
+        "m": {"type": "magic", "scale": 3.0, "distortion": 1.4, "depth": 3},
+        "nm": {"type": "normal_map", "strength": 0.7, "color": "m.color"}
+      },
+      "out": {"base": "m.color", "normal": "nm"}
+    },
+    "rand_obj": {
+      "rough": 0.45,
+      "nodes": {
+        "oi": {"type": "object_info"},
+        "r": {"type": "ramp", "fac": "oi.random", "stops": [[0.0, [0.85, 0.2, 0.2]], [0.5, [0.2, 0.75, 0.35]], [1.0, [0.2, 0.35, 0.9]]]}
+      },
+      "out": {"base": "r.color"}
+    },
+    "lp_mat": {
+      "rough": 0.5,
+      "nodes": {
+        "lp": {"type": "light_path"},
+        "mx": {"type": "mix", "fac": "lp.is_camera_ray", "a": [0.95, 0.15, 0.1], "b": [0.15, 0.45, 0.95]}
+      },
+      "out": {"base": "mx"}
+    }
+  },
+  "objects": [
+    {"name": "floor", "kind": "mesh", "mesh": {"prim": "plane", "size": [12, 12]}, "mat": "ao_floor"},
+    {"name": "wall", "kind": "mesh", "mesh": {"prim": "box", "size": [10, 0.2, 4]}, "loc": [0, 2.2, 2], "mat": "ao_floor"},
+    {"name": "magic_ball", "kind": "mesh", "mesh": {"prim": "sphere", "r": 0.55}, "loc": [-1.5, 0.4, 0.55], "mat": "magic_nm"},
+    {"name": "lp_box", "kind": "mesh", "mesh": {"prim": "box", "size": [0.9, 0.9, 1.1]}, "loc": [0.0, 0.8, 0.55], "mat": "lp_mat"},
+    {"name": "r1", "kind": "mesh", "mesh": {"prim": "box", "size": [0.45, 0.45, 0.6]}, "loc": [1.15, 0.4, 0.3], "mat": "rand_obj"},
+    {"name": "r2", "kind": "mesh", "mesh": {"prim": "box", "size": [0.45, 0.45, 0.85]}, "loc": [1.7, 0.7, 0.425], "mat": "rand_obj"},
+    {"name": "r3", "kind": "mesh", "mesh": {"prim": "box", "size": [0.45, 0.45, 0.5]}, "loc": [2.25, 0.3, 0.25], "mat": "rand_obj"},
+    {"name": "key", "kind": "light", "type": "AREA", "energy": 260, "size": 1.2, "loc": [-1.5, -2.5, 3.2], "rot": [0.65, 0.0, -0.3]}
+  ]
+}

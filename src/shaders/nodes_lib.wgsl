@@ -7,15 +7,24 @@ struct NCtx {
     uv: vec2f,
     wpos: vec3f,   // posição no mundo
     n: vec3f,      // normal de sombreamento (mundo, virada para a câmera)
+    ng: vec3f,     // normal geométrica (true normal)
     v: vec3f,      // direção para o observador
     t: f32,        // tempo (s)
     mi: u32,       // índice do material
     duvx: vec2f,   // derivadas de tela do UV (só raster; 0 no path)
     duvy: vec2f,
+    obj_loc: vec3f, // posição do objeto no mundo
+    obj_id: f32,    // índice do objeto
+    backfacing: f32, // 0 frente, 1 verso
+    ray_flags: u32,  // bits: 1 cam, 2 shadow, 4 diffuse, 8 glossy, 16 singular
+    ray_len: f32,    // distância percorrida pelo raio
+    ray_depth: f32,  // profundidade de rebatimentos
+    t_dir: vec3f,    // tangente da superfície (espaço do mundo)
+    b_dir: vec3f,    // bitangente da superfície (espaço do mundo)
 };
 struct NR { a: vec4f, b: vec4f };
 struct NOut {
-    base: vec3f, alpha: f32, rough: f32, metal: f32, emit: vec3f, height: f32, transm: f32, flags: u32,
+    base: vec3f, alpha: f32, rough: f32, metal: f32, emit: vec3f, height: f32, transm: f32, normal: vec3f, flags: u32,
 };
 const NF_BASE: u32 = 1u;
 const NF_ALPHA: u32 = 2u;
@@ -24,6 +33,7 @@ const NF_METAL: u32 = 8u;
 const NF_EMIT: u32 = 16u;
 const NF_HEIGHT: u32 = 32u;
 const NF_TRANSM: u32 = 64u;
+const NF_NORMAL: u32 = 128u;
 
 fn nr1(x: f32) -> NR { return NR(vec4f(0.0, 0.0, 0.0, x), vec4f(0.0)); }
 fn nr3(c: vec3f, x: f32) -> NR { return NR(vec4f(c, x), vec4f(0.0)); }
@@ -372,4 +382,72 @@ fn nl_layer_weight(blend0: f32, c: NCtx) -> NR {
         fc = pow(fc, select(0.5 / (1.0 - b), 2.0 * b, b < 0.5));
     }
     return NR(vec4f(fr, 1.0 - fc, 0.0, 0.0), vec4f(0.0));
+}
+
+// hash determinístico 0..1 por índice do objeto (Object Info -> Random)
+fn nl_obj_rand(id: f32) -> f32 {
+    let h = nl_pcg3(vec3u(u32(max(id, 0.0)) + 1u, 17u, 131u));
+    return f32(h.x >> 8u) / 16777216.0;
+}
+
+// Magic Texture (turbulência trigonométrica em camadas)
+fn nl_magic(p0: vec3f, scale: f32, dist: f32, depth: i32) -> NR {
+    let p = p0 * scale;
+    var x = sin((p.x + p.y + p.z) * 5.0);
+    var y = cos((-p.x + p.y - p.z) * 5.0);
+    var z = -cos((-p.x - p.y + p.z) * 5.0);
+    if (depth > 0) {
+        x *= dist; y *= dist; z *= dist;
+        y = -cos(x - y + z); y *= dist;
+        if (depth > 1) {
+            x = cos(x - y - z); x *= dist;
+            if (depth > 2) {
+                z = sin(-x - y - z); z *= dist;
+                if (depth > 3) {
+                    x = -cos(-x + y - z); x *= dist;
+                    if (depth > 4) {
+                        y = -sin(-x + y + z); y *= dist;
+                        if (depth > 5) {
+                            y = -cos(-x + y + z); y *= dist;
+                            if (depth > 6) {
+                                x = cos(x + y + z); x *= dist;
+                                if (depth > 7) {
+                                    z = sin(x + y - z); z *= dist;
+                                    if (depth > 8) {
+                                        x = -cos(-x - y + z); x *= dist;
+                                        if (depth > 9) {
+                                            y = -sin(x - y + z); y *= dist;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    var c = vec3f(0.5);
+    if (abs(dist) > 1e-6) {
+        let d2 = dist * 2.0;
+        c = vec3f(0.5 - x / d2, 0.5 - y / d2, 0.5 - z / d2);
+    }
+    return nr3(c, nl_avg(c));
+}
+
+// Normal Map em espaço tangente (rgb 0..1 → normal no mundo)
+fn nl_normal_map(strength: f32, col: vec3f, c: NCtx) -> vec3f {
+    let s = max(strength, 0.0);
+    if (s <= 0.0) { return c.n; }
+    let tn = col * 2.0 - 1.0;
+    let m = mat3x3f(c.t_dir, c.b_dir, c.n);
+    let mapped = normalize(m * vec3f(tn.xy * s, max(tn.z, 0.05)));
+    if (all(mapped == mapped)) { return mapped; }
+    return c.n;
+}
+
+// Ambient Occlusion (chama n_ao do motor: geométrico no path, aproximado no raster)
+fn nl_ao(col: vec3f, dist: f32, c: NCtx) -> NR {
+    let a = n_ao(c, max(dist, 1e-4));
+    return nr3(col * a, a);
 }

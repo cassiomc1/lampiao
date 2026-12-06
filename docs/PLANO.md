@@ -11,6 +11,18 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 3.7 Extra shader nodes** (branch `nos-extras`):
+  - 🟡 3.7 Added 6 material shader nodes (`object_info`, `geometry`, `light_path`, `magic`, `normal_map`, `ao`) and the
+    `out.normal` graph output in both engines (`src/nodes.rs`, `src/shaders/nodes_lib.wgsl`, `main.wgsl`, `pt.wgsl`,
+    `heighteval.rs`). `ao` traces 4 cosine-weighted BVH rays in `path` (hemisphere approx. in `raster`); `light_path`
+    tracks camera, shadow, diffuse, glossy and singular rays plus length/depth in `path`; `object_info` exposes world
+    location, object/material index and deterministic per-object `random`; `normal_map` builds a tangent frame and feeds
+    `out.normal`. Checked on new golden `path_nos_extras` (magic + normal_map sphere, light_path blue-to-camera /
+    red-bounce box, 3 boxes sharing one `object_info.random` material, geometric `ao` on floor/wall); unit test
+    validating all 6 nodes; 101 unit tests and all goldens pass (also with `LAMPIAO_MESH_ROUNDTRIP=1`).
+  - Not yet: `bump` node (material-level `out.height` covers single bump), `bevel` (rounded edges), `attribute`,
+    `geometry.pointiness`, `ies`, `gabor`, Blender-matching noise calibration.
+
 - **2026-12-06 — 3.5 Physical sky (Nishita) & HDRI importance sampling** (branch `ceu-fisico`):
   - 🟡 3.5 Added `world.sky` (Nishita-style atmospheric single scattering: Rayleigh + Mie + ozone absorption +
     anti-aliased solar disc + soft ground hemisphere, generated on CPU into a 512×256 equirectangular HDR texture in
@@ -361,7 +373,7 @@ following a path with track-to, renders from JSON only.
 | 3.4 | **Light shapes and importance**: rectangle/disc/ellipse area lights (visible to camera, spread), emissive meshes as lights (light tree over emissive triangles), MIS for all lights, IES profiles, portals | Light tree (Conty/Kulla style) built on the CPU next to the BVH. | L |
 | 3.5 🟡 | **World**: HDRI importance sampling (2D CDF), physical sky (Nishita/Hosek-Wilkie, sun disc), world node graph (reuse material nodes with a `direction` input) | | M |
 | 3.6 | **Principled BSDF complete**: IOR, specular tint, anisotropy (+ rotation, tangent), clearcoat, sheen, thin film, transmission roughness, emission strength, random-walk SSS (radius per channel) | Layered BSDF following the Principled v2 description (public Cycles docs/Apache kernel for reference). Raster gets the cheap approximations. Node graph gains matching outputs. | XL |
-| 3.7 | **Shader nodes still missing**: normal map, bump, AO, bevel (rounded edges), attribute, object info (random per object), geometry (pointiness), light path, magic texture, IES texture, gabor; Blender-matching noise | Noise matched to Blender by measurement (rule 6). | L |
+| 3.7 🟡 | **Shader nodes still missing**: normal map, bump, AO, bevel (rounded edges), attribute, object info (random per object), geometry (pointiness), light path, magic texture, IES texture, gabor; Blender-matching noise | Noise matched to Blender by measurement (rule 6). | L |
 | 3.8 | **Passes**: shadow, diffuse/glossy/transmission direct+indirect+color, emission, environment, AO, mist, vector (motion), cryptomatte (object/material/asset) | Written as EXR layers (0.4). | M |
 | 3.9 🟡 | **Toon, outline and cartoon in path** | Toon as a BSDF; outline as a post pass over object id/normal/depth AOVs (same look as raster's `post.outline`), Freestyle-like line art as screen-space edge detection with line styles. | M |
 | 3.10 | **True displacement** | Adaptive subdivision (1.2) + displacement (1.4) at load, per camera distance (dicing rate). | M |

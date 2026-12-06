@@ -94,7 +94,7 @@ per frame) for the 0 alpha of the background to appear — `.jpg` has no alpha.
 | post | mipmap bloom chain, exposure, AgX (3D LUT), 2× supersampling, film transparent (PNG with alpha) |
 | material node graph | JSON node graph per material (`nodes` + `out` in `materials.*`): coord, time, noise, voronoi, wave, checker,
   gradient, brick, image, ramp, math, vmath, mix, hsv, invert, bright_contrast, gamma, rgb_to_bw, separate, combine, mapping,
-  map_range, clamp, fresnel, layer_weight; outputs `base`/`alpha`/`rough`/`metal`/`emit`/`height`/`transm`;
+  map_range, clamp, fresnel, layer_weight, object_info, geometry, light_path, magic, normal_map, ao; outputs `base`/`alpha`/`rough`/`metal`/`emit`/`height`/`transm`/`normal`;
   `height` enters as relief in raster (screen-space derivatives) and in path (finite differences); node inputs are animatable via `frames.jsonl` or `anim` curves; see full table in
   `docs/FORMATO.md` |
 | output | JPEG, PNG, PNG16, EXR (half/float, multi-layer with the AOV passes) in parallel, `--skip-existing`, `--only A-B`, `--every N`, `--threads N`, per-frame resolution |
@@ -163,7 +163,7 @@ changes per frame is not tracked.
 
 ## Tests
 
-`cargo test --release` — 100 tests (+2 GPU tests and a curve load timing with `-- --ignored`): WGSL validation of all shaders, material struct size in every shader, material node
+`cargo test --release` — 101 tests (+2 GPU tests and a curve load timing with `-- --ignored`): WGSL validation of all shaders, material struct size in every shader, material node
 compiler, keyframe curves (against 210 F-Curves sampled from Blender), polygon mesh core (round trip, topology, normals), modifiers and subdivision (against Blender numbers), OBJ/MTL/PLY/STL import (against Blender), GLB/OBJ/PLY/STL export (glTF validation, re-import), EXR and PNG16 writers, engine parity table, MCP protocol, frame uniform field order, instances, ray visibility, PNG with
 alpha, BVH, path tracer shader, pass encoding and screen-space derivatives before any output in fragment shaders.
 

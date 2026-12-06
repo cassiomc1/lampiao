@@ -387,6 +387,7 @@ like Blender's modifier stack. Parameters and defaults are Blender's; angles in 
 | `curve` | `points` (Bezier/polyline points), `cyclic` (false), `axis` (`"x"`/`"y"`/`"z"`) — deform mesh along curve |
 | `skin` | `radius` (0.05 m) — wrap mesh edges into square tubes |
 | `uv_unwrap` | `angle` (1.1519 rad = 66°), `margin` (0.02) — Smart UV Project chart segmentation (respecting seams) + shelf packing in `[0,1]²` |
+| `nodes` | `nodes` (map of node name → `{"type": ...}`), `out` (output node name) — CPU Geometry Nodes graph supporting `input`, `cube`, `grid`, `cylinder`, `uv_sphere`, `icosphere`, `transform`, `set_position` (with 3D fbm noise), `join`, `subdivide`, `extrude`, `inset`, `delete`, `set_shade_smooth`, `boolean`, `volume_remesh`, `store_named_attribute`, `distribute_points_on_faces` (Poisson-disc `min_dist`), `instance_on_points`, `curve_line`, `curve_circle`, `curve_spiral`, `curve_to_mesh`, and `repeat` |
 
 ```json
 {"name": "stairs", "kind": "mesh", "mesh": {"prim": "box", "size": [0.5, 1.2, 0.25]}, "mat": "red",

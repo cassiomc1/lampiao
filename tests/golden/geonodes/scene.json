@@ -1,0 +1,69 @@
+{
+  "width": 360,
+  "height": 220,
+  "ss": 1,
+  "fps": 24,
+  "format": "png",
+  "world": { "color": [0.07, 0.1, 0.16] },
+  "materials": {
+    "terreno": { "base": [0.24, 0.42, 0.22], "rough": 0.75 },
+    "arvores": { "base": [0.14, 0.34, 0.16], "rough": 0.6 },
+    "espiral": { "base": [0.9, 0.65, 0.18], "rough": 0.22, "metal": 0.85 }
+  },
+  "objects": [
+    {
+      "name": "mundo_terreno",
+      "kind": "mesh",
+      "mesh": { "prim": "plane", "size": [1.0, 1.0] },
+      "mat": "terreno",
+      "modifiers": [
+        {
+          "type": "nodes",
+          "nodes": {
+            "g": { "type": "grid", "size_x": 5.0, "size_y": 5.0, "vertices_x": 28, "vertices_y": 28 },
+            "t": { "type": "set_position", "geometry": "g", "noise_strength": 0.55, "noise_scale": 0.85, "noise_detail": 4 }
+          },
+          "out": "t"
+        }
+      ]
+    },
+    {
+      "name": "mundo_arvores",
+      "kind": "mesh",
+      "mesh": { "prim": "plane", "size": [1.0, 1.0] },
+      "mat": "arvores",
+      "modifiers": [
+        {
+          "type": "nodes",
+          "nodes": {
+            "g": { "type": "grid", "size_x": 4.4, "size_y": 4.4, "vertices_x": 24, "vertices_y": 24 },
+            "t": { "type": "set_position", "geometry": "g", "noise_strength": 0.55, "noise_scale": 0.85, "noise_detail": 4 },
+            "pts": { "type": "distribute_points_on_faces", "mesh": "t", "count": 40, "seed": 11, "min_dist": 0.45 },
+            "cone": { "type": "cylinder", "radius": 0.18, "radius_top": 0.01, "depth": 0.55, "vertices": 10 },
+            "cone_up": { "type": "transform", "geometry": "cone", "translation": [0.0, 0.0, 0.26] },
+            "floresta": { "type": "instance_on_points", "points": "pts", "instance": "cone_up", "scale_rand": 0.4, "align_normal": false, "seed": 19 }
+          },
+          "out": "floresta"
+        }
+      ]
+    },
+    {
+      "name": "torre_espiral",
+      "kind": "mesh",
+      "mesh": { "prim": "plane", "size": [1.0, 1.0] },
+      "mat": "espiral",
+      "loc": [0.0, 0.0, 0.1],
+      "modifiers": [
+        {
+          "type": "nodes",
+          "nodes": {
+            "c": { "type": "curve_spiral", "turns": 2.5, "start_radius": 0.65, "end_radius": 0.12, "height": 1.65, "resolution": 40 },
+            "m": { "type": "curve_to_mesh", "curve": "c", "radius": 0.085, "sides": 12, "steps": 48, "caps": true }
+          },
+          "out": "m"
+        }
+      ]
+    },
+    { "name": "sol", "kind": "light", "type": "SUN", "energy": 3.8, "color": [1.0, 0.96, 0.88], "rot": [0.7, 0.25, -0.55] }
+  ]
+}

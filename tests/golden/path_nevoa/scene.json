@@ -1,0 +1,77 @@
+{
+  "width": 320,
+  "height": 180,
+  "ss": 1,
+  "post": {
+    "engine": "path",
+    "samples": 64,
+    "max_bounces": 4,
+    "denoise": true
+  },
+  "world": {
+    "color": [0.01, 0.015, 0.025]
+  },
+  "materials": {
+    "floor": {"base": [0.45, 0.45, 0.48], "rough": 0.65},
+    "wall": {"base": [0.35, 0.38, 0.42], "rough": 0.8},
+    "pillar": {"base": [0.7, 0.28, 0.2], "rough": 0.5},
+    "accent": {"base": [0.25, 0.65, 0.4], "rough": 0.5}
+  },
+  "objects": [
+    {"name": "floor", "kind": "mesh", "mesh": {"prim": "plane", "size": [14, 14]}, "mat": "floor"},
+    {"name": "back", "kind": "mesh", "mesh": {"prim": "box", "size": [12, 0.2, 6]}, "loc": [0, 4, 3], "mat": "wall"},
+    {"name": "pillar", "kind": "mesh", "mesh": {"prim": "box", "size": [0.5, 0.5, 3.2]}, "loc": [-1.2, 0.2, 1.6], "mat": "pillar"},
+    {"name": "box_behind_smoke", "kind": "mesh", "mesh": {"prim": "box", "size": [0.9, 0.9, 1.2]}, "loc": [2.2, 2.2, 0.6], "mat": "accent"},
+    {
+      "name": "beam_fog",
+      "kind": "fog",
+      "size": [7, 7, 4.5],
+      "loc": [-1.2, 0.5, 2.25],
+      "dens": [0.06, 0.14],
+      "col": [0.85, 0.92, 1.0],
+      "aniso": 0.55,
+      "noise": 1.2
+    },
+    {
+      "name": "dark_smoke",
+      "kind": "fog",
+      "size": [1.8, 1.4, 2.0],
+      "loc": [2.2, 0.8, 1.0],
+      "dens": [0.65, 0.65],
+      "col": [0.12, 0.12, 0.14],
+      "aniso": 0.1
+    },
+    {
+      "name": "glow_vol",
+      "kind": "fog",
+      "size": [1.0, 1.0, 1.0],
+      "loc": [0.6, 1.2, 0.7],
+      "dens": [0.15, 0.15],
+      "col": [0.6, 0.4, 0.2],
+      "aniso": 0.0,
+      "emit": [0.8, 0.3, 0.06]
+    },
+    {
+      "name": "spot",
+      "kind": "light",
+      "type": "SPOT",
+      "energy": 900,
+      "color": [0.9, 0.95, 1.0],
+      "spot": 0.85,
+      "blend": 0.25,
+      "size": 0.08,
+      "loc": [-3.0, 0.2, 4.2],
+      "rot": [0.0, -0.6, 0.0]
+    },
+    {
+      "name": "fill",
+      "kind": "light",
+      "type": "POINT",
+      "energy": 80,
+      "color": [1.0, 0.95, 0.88],
+      "size": 0.2,
+      "loc": [3.0, -1.5, 2.5],
+      "fog": false
+    }
+  ]
+}

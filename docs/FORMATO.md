@@ -119,7 +119,7 @@ from height texture (UV or box), procedural plaster, and GLB normal maps. Same l
 | bounced (indirect) light | approx. (`post.gi`: one screen-space bounce) | yes |
 | `post.gi` | yes | **no** (warn) |
 | HDRI, dawn mix, camera-only background | yes | yes |
-| volumetric fog box (`kind: fog`) | yes | **no** (warn) |
+| volumetric fog box (`kind: fog`) | yes | yes |
 | motion blur (`post.motion_blur`) | yes | yes |
 | ink outline (`post.outline`) | yes | yes |
 | depth of field (`fstop`) | approx. (post blur by depth) | yes |
@@ -322,7 +322,7 @@ The object's index in the list is the id used in `frames.jsonl`.
 | `mesh` | `mesh`: `{"prim":"box","size":[x,y,z]}` · `{"prim":"plane","size":[x,y]}` · `{"prim":"cyl","r":..,"r2":..,"h":..,"v":12}` · `{"prim":"sphere","r":..,"segs":24}` · `{"prim":"raw","path":"meshes/x.bin"}` (raw mesh: u32 nv, u32 ni, nv×(pos3,nrm3,uv2) f32, ni×u32, little-endian; UV origin top); `{"prim":"obj","path":"chair.obj"}` · `{"prim":"ply","path":..}` · `{"prim":"stl","path":..}` (files, below); `mat`; `modifiers` (below) |
 | `glb` | `path`; `anim` (name or index of file animation: skeleton/skin and node animation), `anim_speed` (1), `anim_offset` (s), `anim_loop` (true); `flame`: `[bright0, bright1, height0, height1]` makes the light-and-high part of the texture become emission (painted flame) with strength `emit_k`. Materials: base color/normal/metal-roughness textures, emission (with `KHR_materials_emissive_strength`), `BLEND`, and `MASK` as alpha test with a fixed 0.5 cutoff (`alphaCutoff` is not read) |
 | `light` | `type` POINT/SPOT/SUN/AREA, `energy` (W), `color`, `size`, `spot` (total angle, rad), `blend`, `shadow` — calibrated against reference (1/(d²+r²) falloff, area = lambertian emitter P/π) |
-| `fog` | volumetric fog box: `size`, `dens` [min, max], `col`, `aniso`, `noise` |
+| `fog` | volumetric fog box: `size`, `dens` [min, max] (extinction; homogeneous when equal, 3D fbm noise when different), `col` (scattering albedo; absorption is `(1 − col) · d`), `aniso` (Henyey-Greenstein g), `noise` (fbm scale), `emit` (optional volumetric emission `[r, g, b]` per meter); works in both `raster` (ray-march) and `path` (delta/ratio tracking, multiple scattering, NEE through volumes) |
 | `text` | `body`, `size` (height in m), `font` (.ttf), `align_x` LEFT/CENTER/RIGHT, `align_y`, `mat` — plane with the letters, facing +Z |
 | `grass` | grass blades in a rectangle: `size` [x,y], `count`, `length`, `radius`, `mat`, `seed` |
 | `rain` | rain: `drops` = list of `[x, y, z0, height, speed]`; each drop falls over frame time; `mat` |

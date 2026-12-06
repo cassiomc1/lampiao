@@ -11,6 +11,19 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 3.3 Volumes in path** (branch `volumes-path`):
+  - 🟡 3.3 `kind: "fog"` boxes now render in `path` with delta tracking (free-flight sampling against the sum of
+    intersected boxes' max density), ratio tracking for heterogeneous shadow transmittance (exact analytic Beer-Lambert
+    when all intersected boxes are homogeneous), Henyey-Greenstein phase function (evaluation + importance sampling),
+    multiple scattering, NEE through volumes (respecting each light's `fog` flag), and optional volumetric emission
+    (`emit: [r, g, b]` per meter, also added to the raster fog pass without changing scenes where `emit` is zero).
+    Absorption follows `(1 − col) · d` as in the raster. The load warning for `fog` in `path` is gone; parity table:
+    `fog` now `yes` in path. Checked on the `nevoa` golden scene in both engines (beam position, opening, colour and
+    intensity match); new golden `path_nevoa` (spotlight beam cut by a pillar's shadow, heterogeneous fbm fog, dark
+    absorbing smoke box, warm emissive volume); unit tests for `PtU` vs WGSL `struct U` layout and `Fog.emit`; all
+    other goldens byte-identical (also with `LAMPIAO_MESH_ROUNDTRIP=1`).
+  - Not yet: volumes bounded by arbitrary meshes, heterogeneous 3D voxel grids (phase 4 smoke/fire).
+
 - **2026-12-06 — 3.9 Toon and outline in path** (branch `contorno-path`):
   - 🟡 3.9 `toon` materials in `path` quantise each light's direct contribution (cosine × shadow transmission) into
     the raster's bands, with the raster's hard highlight spot; bounced light stays a normal BSDF. `post.outline` in
@@ -333,7 +346,7 @@ following a path with track-to, renders from JSON only.
 |---|---|---|---|
 | 3.1 ✅ | **Mipmaps in path** | Ray cones for texture LOD; texture array with mip levels (needs bindless-style layout: keep one array per size class). Also lifts the 1024² cap. | M |
 | 3.2 🟡 | **Motion blur in path** | Time per sample; per-instance transform at shutter open/close (TLAS refit per time or two-level BVH with motion bounds); skinned meshes: vertex positions at two times, interpolated. | L |
-| 3.3 | **Volumes in path**: homogeneous (absorption, scattering, emission, HG anisotropy) in boxes/meshes, then heterogeneous from 3D textures/grids (phase 4 smoke) | Delta/ratio tracking, null scattering; NEE through volumes. Replaces the raster fog box semantics with the same parameters. | L |
+| 3.3 🟡 | **Volumes in path**: homogeneous (absorption, scattering, emission, HG anisotropy) in boxes/meshes, then heterogeneous from 3D textures/grids (phase 4 smoke) | Delta/ratio tracking, null scattering; NEE through volumes. Replaces the raster fog box semantics with the same parameters. | L |
 | 3.4 | **Light shapes and importance**: rectangle/disc/ellipse area lights (visible to camera, spread), emissive meshes as lights (light tree over emissive triangles), MIS for all lights, IES profiles, portals | Light tree (Conty/Kulla style) built on the CPU next to the BVH. | L |
 | 3.5 | **World**: HDRI importance sampling (2D CDF), physical sky (Nishita/Hosek-Wilkie, sun disc), world node graph (reuse material nodes with a `direction` input) | | M |
 | 3.6 | **Principled BSDF complete**: IOR, specular tint, anisotropy (+ rotation, tangent), clearcoat, sheen, thin film, transmission roughness, emission strength, random-walk SSS (radius per channel) | Layered BSDF following the Principled v2 description (public Cycles docs/Apache kernel for reference). Raster gets the cheap approximations. Node graph gains matching outputs. | XL |

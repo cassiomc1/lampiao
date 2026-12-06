@@ -79,7 +79,7 @@ per frame) for the 0 alpha of the background to appear — `.jpg` has no alpha.
   subsurface (`sss`, `sss_radius`) |
 | lights | point, spot, sun and area in watts, shadows (cube for point lights, PCF) and alpha-cut shadow (leaves, grilles) |
 | sky | equirectangular HDRI + diffuse irradiance, dawn mix, giro and camera-only background color |
-| volumetric fog | ray-march with Henyey-Greenstein scattering and light shadows |
+| volumetric fog | ray-march with Henyey-Greenstein scattering, absorption, emission and shadows in raster; delta/ratio tracking with multiple scattering and NEE in path |
 | rain, grass and instances | `kind: "rain"`, `"grass"` and `"instance"`: mesh is one, copies are GPU matrices |
 | 3D text | rasterized letters (TTF) on a plane |
 | camera | depth of field (f/, focus at target), motion blur (sub-frames in raster, per-sample shutter time in path) |
@@ -88,7 +88,7 @@ per frame) for the 0 alpha of the background to appear — `.jpg` has no alpha.
 | keyframes | `anim` curves on objects, bones, shape keys, materials (including node-graph inputs), camera and world: Blender-matching bezier handles, linear, constant, easings (sine…elastic), extrapolation, `cycles` and `noise` modifiers |
 | physics | pre-calculated rigid body simulation (rapier3d): falls, kicks, ramps, adjustable gravity |
 | light | sky occlusion (dark interiors), spherical light with radius, screen-space indirect (`gi`, one bounce) |
-| path tracing | `post.engine: "path"`: real bounces, glass with refraction, soft shadows, thin-lens DoF, mipmapped textures (no 1024² cap), relief and normal map, motion blur, cel/toon and ink outline, denoiser; deterministic |
+| path tracing | `post.engine: "path"`: real bounces, glass with refraction, soft shadows, thin-lens DoF, mipmapped textures (no 1024² cap), relief and normal map, volumetric fog, motion blur, cel/toon and ink outline, denoiser; deterministic |
 | AOV passes | `post.aov`: depth (cm), normal, albedo, object and material id as PNG next to each frame, both engines |
 | ray visibility | `vis` per object (camera, shadow, diffuse, glossy) |
 | post | mipmap bloom chain, exposure, AgX (3D LUT), 2× supersampling, film transparent (PNG with alpha) |
@@ -114,7 +114,7 @@ no denoiser needed. `gi` costs a half-res pass and HDR sum, only when enabled.)
 ## Limits
 
 - in raster, screen-space global illumination (`post.gi`): only sees what's in the frame — ceilings, closed interiors get darker;
-  use `post.engine: "path"` when indirect light matters (slower, no fog yet — see `docs/FORMATO.md`);
+  use `post.engine: "path"` when indirect light matters (slower — see `docs/FORMATO.md` for engine parity);
 - approximated subsurface (diffusion via wrap and translucency, not a "random walk");
 - passes only depth, normal, albedo and ids (no fog, shadow or motion vector; area light shapes: rectangle/disc, volumetric
   absorption, displacement and light portals);
@@ -163,7 +163,7 @@ changes per frame is not tracked.
 
 ## Tests
 
-`cargo test --release` — 97 tests (+2 GPU tests and a curve load timing with `-- --ignored`): WGSL validation of all shaders, material struct size in every shader, material node
+`cargo test --release` — 98 tests (+2 GPU tests and a curve load timing with `-- --ignored`): WGSL validation of all shaders, material struct size in every shader, material node
 compiler, keyframe curves (against 210 F-Curves sampled from Blender), polygon mesh core (round trip, topology, normals), modifiers and subdivision (against Blender numbers), OBJ/MTL/PLY/STL import (against Blender), GLB/OBJ/PLY/STL export (glTF validation, re-import), EXR and PNG16 writers, engine parity table, MCP protocol, frame uniform field order, instances, ray visibility, PNG with
 alpha, BVH, path tracer shader, pass encoding and screen-space derivatives before any output in fragment shaders.
 

@@ -78,7 +78,7 @@ per frame) for the 0 alpha of the background to appear — `.jpg` has no alpha.
 | materials | PBR (GGX), texture + relief (UV or triplanar), procedural plaster, wet ground, glass/blurry, emission, painted flame,
   subsurface (`sss`, `sss_radius`) |
 | lights | point, spot, sun and area in watts, shadows (cube for point lights, PCF) and alpha-cut shadow (leaves, grilles) |
-| sky | equirectangular HDRI + diffuse irradiance, dawn mix, giro and camera-only background color |
+| sky | equirectangular HDRI + diffuse irradiance, Nishita physical sky (`world.sky`), 2D CDF importance sampling with MIS in `path`, dawn mix, rotation and camera-only background color |
 | volumetric fog | ray-march with Henyey-Greenstein scattering, absorption, emission and shadows in raster; delta/ratio tracking with multiple scattering and NEE in path |
 | rain, grass and instances | `kind: "rain"`, `"grass"` and `"instance"`: mesh is one, copies are GPU matrices |
 | 3D text | rasterized letters (TTF) on a plane |
@@ -163,7 +163,7 @@ changes per frame is not tracked.
 
 ## Tests
 
-`cargo test --release` — 98 tests (+2 GPU tests and a curve load timing with `-- --ignored`): WGSL validation of all shaders, material struct size in every shader, material node
+`cargo test --release` — 100 tests (+2 GPU tests and a curve load timing with `-- --ignored`): WGSL validation of all shaders, material struct size in every shader, material node
 compiler, keyframe curves (against 210 F-Curves sampled from Blender), polygon mesh core (round trip, topology, normals), modifiers and subdivision (against Blender numbers), OBJ/MTL/PLY/STL import (against Blender), GLB/OBJ/PLY/STL export (glTF validation, re-import), EXR and PNG16 writers, engine parity table, MCP protocol, frame uniform field order, instances, ray visibility, PNG with
 alpha, BVH, path tracer shader, pass encoding and screen-space derivatives before any output in fragment shaders.
 

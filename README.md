@@ -16,6 +16,8 @@ checks), with its own deterministic format: the same file gives the same image.
   cone/cylinder, sphere), OBJ+MTL, PLY and STL files, raw mesh (`prim: "raw"`), TTF text, grass, rain and instances (`kind: "instance"`).
 - **Output:** `<folder>/fNNNN.jpg` (JPEG), `.png` (8 or 16-bit with alpha) or `.exr` (scene-linear float, passes as
   layers), set by `"format"`, plus JSON events on stderr.
+- **Export:** `lampiao export scene.json [frames.jsonl] --frame N --out scene.glb` writes the scene as evaluated at
+  frame N (modifiers applied, transforms, curves, physics and skeleton poses) to `.glb`, `.obj` (+`.mtl`), `.ply` or `.stl`.
 - **Snapshot:** `lampiao snapshot snapshot.json --out frame.png` renders a `RemoteSceneSnapshot` from DuMalEngine
   (Three.js, Y up) or any JSON in the same format; accepts `-` to read from stdin.
 
@@ -23,6 +25,7 @@ checks), with its own deterministic format: the same file gives the same image.
 cargo build --release
 ./target/release/lampiao render scene.json frames.jsonl --out frames
 ./target/release/lampiao snapshot snapshot.json --out frame.png
+./target/release/lampiao export scene.json frames.jsonl --frame 24 --out scene.glb
 ./target/release/lampiao spec
 ```
 
@@ -127,7 +130,7 @@ no denoiser needed. `gi` costs a half-res pass and HDR sum, only when enabled.)
 ## MCP server
 
 `lampiao mcp` speaks MCP (JSON-RPC 2.0 over stdio) with tools `spec`, `probe`, `render` (same options as the CLI:
-`only`, `every`, `skip_existing`, `threads`) and `snapshot`. `render` returns the JSON events; failures come back as tool
+`only`, `every`, `skip_existing`, `threads`), `snapshot` and `export` (`scene`, `frames`, `out`, `frame`). `render` returns the JSON events; failures come back as tool
 errors with the exit code. Relative paths resolve against the server's working directory, so prefer absolute paths.
 
 ```bash
@@ -161,8 +164,8 @@ changes per frame is not tracked.
 
 ## Tests
 
-`cargo test --release` — 90 tests (+1 GPU test with `-- --ignored`): WGSL validation of all shaders, material struct size in every shader, material node
-compiler, keyframe curves, polygon mesh core (round trip, topology, normals), modifiers and subdivision (against Blender numbers), OBJ/MTL/PLY/STL import (against Blender), EXR and PNG16 writers, engine parity table, MCP protocol, frame uniform field order, instances, ray visibility, PNG with
+`cargo test --release` — 93 tests (+2 GPU tests with `-- --ignored`): WGSL validation of all shaders, material struct size in every shader, material node
+compiler, keyframe curves, polygon mesh core (round trip, topology, normals), modifiers and subdivision (against Blender numbers), OBJ/MTL/PLY/STL import (against Blender), GLB/OBJ/PLY/STL export (glTF validation, re-import), EXR and PNG16 writers, engine parity table, MCP protocol, frame uniform field order, instances, ray visibility, PNG with
 alpha, BVH, path tracer shader, pass encoding and screen-space derivatives before any output in fragment shaders.
 
 Golden images (needs a GPU): `cargo test --release --test golden -- --ignored` renders every scene in `tests/golden/`

@@ -13,7 +13,7 @@ one enters by option.
 | denoiser guided by normal/albedo/depth | **done** (à-trous; swapping for a trained denoiser stays for later) |
 | AOV passes to file: depth, normal, albedo, object/material id (both engines) | **done** (`post.aov`) |
 | relief (height by UV/box, plaster) and normal map in `path` | **done** |
-| fog, shadow, direct/indirect light passes, motion vector; EXR with float | **partial** (scene-linear half/float EXR and PNG16 done; extra passes to do) |
+| fog, shadow, direct/indirect light passes, motion vector; EXR with float | **partial** (scene-linear half/float multi-layer EXR, PNG16, `emission`, `environment`, `ao`, `shadow`, `mist`, `vector`, `cryptomatte_object`/`material` done; per-lobe diffuse/glossy/transmission splits to do) |
 | textures with mipmaps in `path` (no 1024² cap) | **done** (full mip chains + ray cones, size classes up to device limit) |
 | fog/volumes in `path` (scattering, absorption, emission), volumetric smoke and fire | **partial** (homogeneous and fbm fog boxes with scattering, absorption, HG anisotropy, emission and NEE done; mesh volumes and 3D smoke/fire grids to do) |
 | motion blur in `path` (time per sample) | **partial** (moving/spinning objects, camera pan, `time` node; deformation blur and moving lights to do) |

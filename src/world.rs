@@ -1412,7 +1412,9 @@ impl World {
         self.aov_out.clear();
         if !self.aov.is_empty() {
             let raw = pt.aov(&self.gpu, &pf);
-            self.aov_out = crate::pt::aov_images(&raw, w, h, &self.aov);
+            let obj_names: Vec<&str> = self.sc.objects.iter().map(|o| o.name.as_str()).collect();
+            let mat_names: Vec<&str> = self.mat_names.iter().map(|s| s.as_str()).collect();
+            self.aov_out = crate::pt::aov_images(&raw, w, h, &self.aov, self.sc.post.mist, &obj_names, &mat_names);
         }
         img
     }

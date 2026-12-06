@@ -65,7 +65,7 @@ struct Mat {
 @group(0) @binding(10) var<storage, read> layers: array<Lay>;   // por material; -1 = nenhuma
 @group(0) @binding(11) var out_tex: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(12) var<storage, read_write> aux: array<vec4f>;    // 3 por pixel: albedo+prof., normal, (lum, lum²)
-@group(0) @binding(13) var<storage, read_write> aovb: array<vec4f>;   // 3 por pixel: (prof. z, objeto+1, material+1, alfa), normal, albedo
+@group(0) @binding(13) var<storage, read_write> aovb: array<vec4f>;   // 6 por pixel: (z, obj+1, mat+1, alfa), (n, ao), (alb, shadow), emit, env, (vx, vy)
 @group(1) @binding(0) var<uniform> ps: Pass;
 @group(2) @binding(0) var<storage, read> dn_src: array<vec4f>;        // denoiser: cor (demodulada) + variância
 @group(2) @binding(1) var<storage, read_write> dn_dst: array<vec4f>;
@@ -1456,6 +1456,8 @@ fn aov_main(@builtin(global_invocation_id) gid: vec3u) {
     cone_sp = 2.0 * u.cam.y / u.res.y;
     var dist = 0.0;
     var o0 = vec4f(-1.0, 0.0, 0.0, 0.0); var o1 = vec4f(0.0); var o2 = vec4f(0.0);
+    var o3 = vec4f(0.0); var o4 = vec4f(0.0); var o5 = vec4f(0.0);
+    var hit_any = false;
     for (var k = 0; k < 32; k++) {
         let hh = trace(ro, rd, 1e-5, BIG, F_CAM, false);
         if (hh.tri == 0xffffffffu) { break; }
@@ -1463,19 +1465,81 @@ fn aov_main(@builtin(global_invocation_id) gid: vec3u) {
         cone_w += cone_sp * hh.t;
         dist += hh.t;
         if (s.cut) { ro = s.p + rd * 1e-4; dist += 1e-4; continue; }
+        hit_any = true;
+        // AO (4 raios cosseno-ponderados até 1 m)
+        let orig = s.p + s.ng * 1e-3 * max(1.0, length(s.p) * 1e-3);
+        var ao_v = 0.0;
+        for (var ai = 0; ai < 4; ai++) {
+            let ad = cos_dir(s.n);
+            if (trace(orig, ad, 1e-4, 1.0, F_SHADOW, true).tri == 0xffffffffu) { ao_v += 1.0; }
+        }
+        ao_v *= 0.25;
+        // Shadow pass (visibilidade média direta das luzes)
+        let nl = u32(u.res.w);
+        var sh_sum = 0.0; var sh_cnt = 0.0;
+        for (var li = 0u; li < min(nl, 8u); li++) {
+            let l = lights[li];
+            let lt = u32(l.pos.w);
+            if (lt == 4u) { continue; }
+            var ld = -l.dir.xyz; var ldist = BIG;
+            if (lt != 2u) {
+                let dv = l.pos.xyz - orig;
+                ldist = length(dv);
+                ld = dv / max(ldist, 1e-6);
+            }
+            if (dot(s.n, ld) > 0.0) {
+                var vis = 1.0;
+                if (l.col.w > -1.5) { let tv = shadow_tr(orig, ld, ldist); vis = (tv.x + tv.y + tv.z) / 3.0; }
+                sh_sum += vis; sh_cnt += 1.0;
+            }
+        }
+        let sh_v = select(1.0, sh_sum / sh_cnt, sh_cnt > 0.0);
+        // Motion vector (pixels: posição projetada na abertura − fechamento)
+        var mv = vec2f(0.0);
+        let q1 = tpos[hh.tri * 3u + 1u];
+        if (u.mb0.w > 0.0 || q1.w != 0.0) {
+            var p_open = s.p;
+            if (q1.w != 0.0) {
+                let b0 = 1.0 - hh.b1 - hh.b2;
+                p_open += tdel[hh.tri * 3u].xyz * b0 + tdel[hh.tri * 3u + 1u].xyz * hh.b1 + tdel[hh.tri * 3u + 2u].xyz * hh.b2;
+            }
+            var e0 = (u.cam_to_world * vec4f(0.0, 0.0, 0.0, 1.0)).xyz;
+            var f0 = normalize((u.cam_to_world * vec4f(0.0, 0.0, -1.0, 0.0)).xyz);
+            if (u.mb0.w > 0.0) {
+                e0 = u.mb0.xyz;
+                f0 = normalize(u.mb1.xyz - e0);
+            }
+            let up0 = select(vec3f(0.0, 0.0, 1.0), vec3f(0.0, 1.0, 0.0), abs(f0.z) > 0.999);
+            let sx0 = normalize(cross(f0, up0));
+            let sy0 = cross(sx0, f0);
+            let rel = p_open - e0;
+            let cz = dot(rel, f0);
+            if (cz > 1e-4) {
+                let ndc_o = vec2f(dot(rel, sx0) / (cz * u.cam.x), dot(rel, sy0) / (cz * u.cam.y));
+                let px_o = vec2f((ndc_o.x * 0.5 + 0.5) * u.res.x, (0.5 - ndc_o.y * 0.5) * u.res.y);
+                mv = px_o - vec2f(f32(gid.x) + 0.5, f32(gid.y) + 0.5);
+            }
+        }
         o0 = vec4f(dist * -dc.z, s.obj + 1.0, f32(s.mat) + 1.0, 1.0);
-        o1 = vec4f(s.n, 0.0);
-        o2 = vec4f(s.albedo, 0.0);
+        o1 = vec4f(s.n, ao_v);
+        o2 = vec4f(s.albedo, sh_v);
+        o3 = vec4f(s.emission, 0.0);
+        o5 = vec4f(mv, 0.0, 0.0);
         break;
     }
-    aovb[ix * 3u] = o0; aovb[ix * 3u + 1u] = o1; aovb[ix * 3u + 2u] = o2;
+    if (!hit_any) {
+        o4 = vec4f(sky(rd), 0.0);
+    }
+    let b6 = ix * 6u;
+    aovb[b6] = o0; aovb[b6 + 1u] = o1; aovb[b6 + 2u] = o2;
+    aovb[b6 + 3u] = o3; aovb[b6 + 4u] = o4; aovb[b6 + 5u] = o5;
 }
 
 // contorno de tinta (como o `post.outline` do raster): descontinuidade da profundidade do centro do pixel (passe
 // aov_main rodado antes), 4 vizinhos a `prm2.w` px; o céu conta como muito longe
 fn ink_z(p: vec2i) -> f32 {
     let q = clamp(p, vec2i(0), vec2i(i32(u.res.x) - 1, i32(u.res.y) - 1));
-    let z = aovb[u32(q.y) * u32(u.res.x) * 3u + u32(q.x) * 3u].x;
+    let z = aovb[(u32(q.y) * u32(u.res.x) + u32(q.x)) * 6u].x;
     return select(z, 1e6, z <= 0.0);
 }
 fn ink(g: vec2u, c: vec3f) -> vec3f {

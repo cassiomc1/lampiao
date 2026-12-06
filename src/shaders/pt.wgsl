@@ -9,11 +9,12 @@ struct U {
     dawn: vec4f,    // cor do amanhecer
     cam_bg: vec4f,  // fundo só-câmera (rgb), w liga
     prm: vec4f,     // máx. rebatimentos, film transparente, semente (quadro), limite de brilho indireto (0 = sem)
-    prm2: vec4f,    // nº de nós da BVH, nº de triângulos, tempo (s), -
+    prm2: vec4f,    // nº de nós da BVH, nº de triângulos, tempo (s), largura do contorno (px)
     mb0: vec4f,     // borrão de movimento: olho na abertura do obturador, w = 1 liga
     mb1: vec4f,     // alvo na abertura, w = duração do obturador (s)
     mb2: vec4f,     // olho no fechamento
     mb3: vec4f,     // alvo no fechamento
+    ink: vec4f,     // contorno de tinta: cor, w = limiar (0 = sem contorno)
 };
 struct Pass { base: u32, count: u32, _a: u32, _b: u32 };
 struct Node { lo: vec3f, a: u32, hi: vec3f, b: u32 };   // b > 0: folha (a = 1º triângulo, b = qtde); senão a = filho esquerdo
@@ -683,15 +684,39 @@ fn direct(s: Surf, v: vec3f) -> vec3f {
             e = l.col.rgb * kk;
         }
         if (dot(e, e) < 1e-12) { continue; }
-        let f = bsdf_eval(s, v, ld);
-        if (dot(f, f) <= 0.0) { continue; }
         var sp = po;
         if (dot(ld, s.ng) < 0.0) { sp = s.p - s.ng * 1e-3 * max(1.0, length(s.p) * 1e-3); }
+        let nb = mats[s.mat].g.y;
+        if (nb > 0.5) {   // cel/toon (como no raster): luz × sombra em faixas, brilho em mancha
+            let ndl = dot(s.n, ld);
+            if (ndl <= 0.0) { continue; }
+            var vis = 1.0;
+            if (l.col.w > -1.5) { let tv = shadow_tr(sp, ld, dist); vis = (tv.x + tv.y + tv.z) / 3.0; }
+            let lq = min(floor(ndl * vis * nb + 0.5) / nb + 0.0001, 1.0);
+            let dif = s.albedo * (1.0 - s.metal) * (1.0 - s.transm);
+            let sg = toon_ggx(s.n, v, ld, clamp(s.rough, 0.03, 1.0), mix(vec3f(0.04), s.albedo, s.metal));
+            acc += (dif / PI * lq + vec3f(step(0.5, length(sg)) * 0.05 * vis)) * e;
+            continue;
+        }
+        let f = bsdf_eval(s, v, ld);
+        if (dot(f, f) <= 0.0) { continue; }
         var tr = vec3f(1.0);
         if (l.col.w > -1.5) { tr = shadow_tr(sp, ld, dist); }
         acc += f * e * tr;
     }
     return acc * wgt;
+}
+
+// GGX do raster (main.wgsl), para a mancha de brilho do toon
+fn toon_ggx(n: vec3f, v: vec3f, l: vec3f, rough: f32, f0: vec3f) -> vec3f {
+    let h = normalize(v + l);
+    let a = max(rough * rough, 0.002);
+    let a2 = a * a;
+    let nh = max(dot(n, h), 0.0); let nv = max(dot(n, v), 1e-4); let nl = max(dot(n, l), 1e-4);
+    let dd = nh * nh * (a2 - 1.0) + 1.0;
+    let k = a * 0.5;
+    let g = (nv / (nv * (1.0 - k) + k)) * (nl / (nl * (1.0 - k) + k));
+    return a2 / (PI * dd * dd) * g * schlick(f0, dot(h, v)) / (4.0 * nv * nl);
 }
 
 fn clampc(c: vec3f, m: f32) -> vec3f {
@@ -886,7 +911,7 @@ fn dn_out(@builtin(global_invocation_id) gid: vec3u) {
     if (gid.x >= w || gid.y >= h) { return; }
     let ix = gid.y * w + gid.x;
     let a = accum[ix].a / max(u.res.z, 1.0);
-    textureStore(out_tex, vec2i(gid.xy), vec4f(dn_src[ix].rgb * alb_of(ix), a));
+    textureStore(out_tex, vec2i(gid.xy), vec4f(ink(gid.xy, dn_src[ix].rgb * alb_of(ix)), a));
 }
 
 // ---------------------------------------------------------------- passes (AOV): um raio no centro do pixel
@@ -896,6 +921,7 @@ fn aov_main(@builtin(global_invocation_id) gid: vec3u) {
     if (gid.x >= w || gid.y >= h) { return; }
     let ix = gid.y * w + gid.x;
     rng = pcg(gid.x + pcg(gid.y + pcg(u32(u.prm.z))));
+    r_tau = 1.0;
     let ndc = vec2f((f32(gid.x) + 0.5) / u.res.x * 2.0 - 1.0, 1.0 - (f32(gid.y) + 0.5) / u.res.y * 2.0);
     let dc = normalize(vec3f(ndc.x * u.cam.x, ndc.y * u.cam.y, -1.0));
     var ro = (u.cam_to_world * vec4f(0.0, 0.0, 0.0, 1.0)).xyz;
@@ -919,10 +945,31 @@ fn aov_main(@builtin(global_invocation_id) gid: vec3u) {
     aovb[ix * 3u] = o0; aovb[ix * 3u + 1u] = o1; aovb[ix * 3u + 2u] = o2;
 }
 
+// contorno de tinta (como o `post.outline` do raster): descontinuidade da profundidade do centro do pixel (passe
+// aov_main rodado antes), 4 vizinhos a `prm2.w` px; o céu conta como muito longe
+fn ink_z(p: vec2i) -> f32 {
+    let q = clamp(p, vec2i(0), vec2i(i32(u.res.x) - 1, i32(u.res.y) - 1));
+    let z = aovb[u32(q.y) * u32(u.res.x) * 3u + u32(q.x) * 3u].x;
+    return select(z, 1e6, z <= 0.0);
+}
+fn ink(g: vec2u, c: vec3f) -> vec3f {
+    if (u.ink.w <= 0.0) { return c; }
+    let pc = vec2i(g);
+    let o = i32(max(u.prm2.w, 1.0));
+    let zc = ink_z(pc);
+    var e = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let d = array<vec2i, 4>(vec2i(o, 0), vec2i(-o, 0), vec2i(0, o), vec2i(0, -o))[k];
+        let zn = ink_z(pc + d);
+        e = max(e, (zn - zc) / min(zn, zc));
+    }
+    return mix(c, u.ink.rgb, smoothstep(u.ink.w, u.ink.w * 1.6, e));
+}
+
 @compute @workgroup_size(8, 8)
 fn resolve(@builtin(global_invocation_id) gid: vec3u) {
     let w = u32(u.res.x); let h = u32(u.res.y);
     if (gid.x >= w || gid.y >= h) { return; }
     let a = accum[gid.y * w + gid.x] / max(u.res.z, 1.0);
-    textureStore(out_tex, vec2i(gid.xy), a);
+    textureStore(out_tex, vec2i(gid.xy), vec4f(ink(gid.xy, a.rgb), a.a));
 }

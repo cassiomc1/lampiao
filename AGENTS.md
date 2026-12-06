@@ -29,7 +29,7 @@ Tips:
 - Faster: `post.fog_steps` 24–32, `post.shadow_layers` 8–16, `ss` 1.
 - Real bounced light (interiors, glass, reflections of what's outside the frame): `post.engine: "path"` with
   `samples` 32–64 (denoiser on). Much slower than raster; test with `--only` before batch and read the
-  `{"ev":"warn"}` on load (fog, outline and toon don't enter path yet).
+  `{"ev":"warn"}` on load (fog doesn't enter path yet).
 - Check without looking at pixels: `post.aov: ["object", "depth"]` writes `fNNNN.object.png` (object id + 1 per pixel,
   16-bit) and `fNNNN.depth.png` (cm); id table in `aov_ids.json`. Works in both engines.
 - Objects that don't change in any frame are merged by material (cheap draw); any position/energy/emission change

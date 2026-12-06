@@ -79,6 +79,9 @@ const TEX_SIDE: u32 = 1024u;
 var<private> rng: u32;
 // instante da amostra no obturador: 0 = abertura, 1 = fechamento (o quadro)
 var<private> r_tau: f32 = 1.0;
+// estado do raio atual para o nó `light_path` (bits: 1 cam, 2 shadow, 4 diffuse, 8 glossy, 16 singular)
+var<private> r_flags: u32 = 1u;
+var<private> r_depth: f32 = 0.0;
 // vértices do triângulo k no instante da amostra (q1w = w do 2º vértice: 1 = em movimento)
 fn tri_at(k: u32, q0: vec3f, q1: vec4f) -> array<vec3f, 3> {
     var p = array<vec3f, 3>(q0, q1.xyz, tpos[k * 3u + 2u].xyz);
@@ -335,15 +338,29 @@ fn n_img(slot: u32, uv: vec2f, lk: u32, c: NCtx) -> vec4f {
     t_lod = keep;
     return r;
 }
+// AO geométrico real (4 raios cosseno-ponderados até `dist` na BVH)
+fn n_ao(c: NCtx, dist: f32) -> f32 {
+    let orig = c.wpos + c.ng * 1e-3 * max(1.0, length(c.wpos) * 1e-3);
+    var lit = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let d = cos_dir(c.n);
+        let h = trace(orig, d, 1e-4, dist, F_SHADOW, true);
+        if (h.tri == 0xffffffffu) { lit += 1.0; }
+    }
+    return lit * 0.25;
+}
 // contexto dos nós no ponto baricêntrico (b1, b2) do triângulo
-fn nctx(a: Att, b1: f32, b2: f32, p: vec3f, n: vec3f, v: vec3f, mi: u32) -> NCtx {
+fn nctx(a: Att, b1: f32, b2: f32, p: vec3f, n: vec3f, ng: vec3f, v: vec3f, mi: u32, bf: f32, rlen: f32, td: vec3f, bd: vec3f) -> NCtx {
     let b0 = 1.0 - b1 - b2;
     var c: NCtx;
     c.gen = a.g0.xyz * b0 + a.g1.xyz * b1 + a.g2.xyz * b2;
     c.obj = a.o0.xyz * b0 + a.o1.xyz * b1 + a.o2.xyz * b2;
     c.uv = vec2f(a.n0.w, a.v.x) * b0 + vec2f(a.n1.w, a.v.y) * b1 + vec2f(a.n2.w, a.v.z) * b2;
-    c.wpos = p; c.n = n; c.v = v; c.t = u.prm2.z - (1.0 - r_tau) * u.mb1.w; c.mi = mi;
+    c.wpos = p; c.n = n; c.ng = ng; c.v = v; c.t = u.prm2.z - (1.0 - r_tau) * u.mb1.w; c.mi = mi;
     c.duvx = vec2f(0.0); c.duvy = vec2f(0.0);
+    c.obj_loc = a.x.yzw; c.obj_id = a.x.x; c.backfacing = bf;
+    c.ray_flags = r_flags; c.ray_len = rlen; c.ray_depth = r_depth;
+    c.t_dir = td; c.b_dir = bd;
     return c;
 }
 // relevo da saída `height` do grafo: diferenças finitas de 0,5 mm ao longo das arestas, como bump_normal
@@ -351,8 +368,8 @@ fn graph_bump(n: vec3f, h: Hit, a: Att, c0: NCtx, gid: u32, hk: f32, e1: vec3f, 
     let s1 = clamp(0.0005 / max(length(e1), 1e-6), 1e-5, 0.25);
     let s2 = clamp(0.0005 / max(length(e2), 1e-6), 1e-5, 0.25);
     let h0 = node_height(gid, c0);
-    let g1 = (node_height(gid, nctx(a, h.b1 + s1, h.b2, c0.wpos + e1 * s1, c0.n, c0.v, c0.mi)) - h0) / s1 * hk;
-    let g2 = (node_height(gid, nctx(a, h.b1, h.b2 + s2, c0.wpos + e2 * s2, c0.n, c0.v, c0.mi)) - h0) / s2 * hk;
+    let g1 = (node_height(gid, nctx(a, h.b1 + s1, h.b2, c0.wpos + e1 * s1, c0.n, c0.ng, c0.v, c0.mi, c0.backfacing, c0.ray_len, c0.t_dir, c0.b_dir)) - h0) / s1 * hk;
+    let g2 = (node_height(gid, nctx(a, h.b1, h.b2 + s2, c0.wpos + e2 * s2, c0.n, c0.ng, c0.v, c0.mi, c0.backfacing, c0.ray_len, c0.t_dir, c0.b_dir)) - h0) / s2 * hk;
     let a11 = dot(e1, e1); let a12 = dot(e1, e2); let a22 = dot(e2, e2);
     let det = a11 * a22 - a12 * a12;
     if (abs(det) < 1e-20) { return n; }
@@ -432,10 +449,29 @@ fn surface(h: Hit, ro: vec3f, rd: vec3f, shade: bool) -> Surf {
     var gf = 0u; var gemit = vec3f(0.0);
     var cx: NCtx;
     if (gid > 0u) {
-        cx = nctx(a, h.b1, h.b2, s.p, n, -rd, mi);
-        let go = node_graph(gid, cx, NOut(s.albedo, s.alpha, s.rough, s.metal, vec3f(0.0), 0.0, s.transm, 0u));
+        let e1 = p1 - p0; let e2 = p2 - p0;
+        let du1 = vec2f(a.n1.w - a.n0.w, a.v.y - a.v.x);
+        let du2 = vec2f(a.n2.w - a.n0.w, a.v.z - a.v.x);
+        let det = du1.x * du2.y - du2.x * du1.y;
+        var td: vec3f; var bd: vec3f;
+        if (abs(det) > 1e-10) {
+            let id = 1.0 / det;
+            let tr = (e1 * du2.y - e2 * du1.y) * id;
+            let br = (e2 * du1.x - e1 * du2.x) * id;
+            td = normalize(tr - n * dot(tr, n));
+            bd = normalize(br - n * dot(br, n));
+        } else {
+            let fr_t = frame_of(n);
+            td = fr_t[0]; bd = fr_t[1];
+        }
+        cx = nctx(a, h.b1, h.b2, s.p, n, ng, -rd, mi, select(1.0, 0.0, s.front), h.t, td, bd);
+        let go = node_graph(gid, cx, NOut(s.albedo, s.alpha, s.rough, s.metal, vec3f(0.0), 0.0, s.transm, n, 0u));
         s.albedo = go.base; s.alpha = go.alpha; s.rough = go.rough; s.metal = go.metal; s.transm = go.transm;
         gf = go.flags; gemit = go.emit;
+        if ((gf & NF_NORMAL) != 0u) {
+            let nn = normalize(go.normal);
+            if (all(nn == nn)) { n = nn; }
+        }
     }
     s.cut = false;
     if (m.g.x > 0.5) {
@@ -802,6 +838,8 @@ fn vol_tr(ro: vec3f, rd: vec3f, tmax: f32) -> f32 {
 // ---------------------------------------------------------------- luzes (mesma calibração do raster)
 // transmitância da sombra: atravessa recortes, vidro (que tinge e atenua) e volumes, até 8 superfícies
 fn shadow_tr(p: vec3f, d: vec3f, dist: f32) -> vec3f {
+    let keep_f = r_flags;
+    r_flags = 2u;
     var ro = p;
     var left = dist;
     var tr = vec3f(1.0);
@@ -812,14 +850,16 @@ fn shadow_tr(p: vec3f, d: vec3f, dist: f32) -> vec3f {
         if (s.cut) {
         } else if (s.transm > 0.0) {
             tr *= mix(vec3f(1.0), s.albedo * 0.9, s.transm * (1.0 - s.metal)) * s.transm * (1.0 - s.metal);
-            if (lum(tr) < 1e-3) { return vec3f(0.0); }
+            if (lum(tr) < 1e-3) { r_flags = keep_f; return vec3f(0.0); }
         } else {
+            r_flags = keep_f;
             return vec3f(0.0);
         }
         ro = s.p + d * 1e-4;
         left -= h.t + 1e-4;
         if (left <= 0.0) { break; }
     }
+    r_flags = keep_f;
     if (u.dawn.w > 0.5) { tr *= vol_tr(p, d, dist); }
     return tr;
 }
@@ -1006,6 +1046,8 @@ fn path(px: vec2f) -> vec4f {
     var skips = 0u;
     var spec_prev = true;
     var prev_pdf = 0.0;
+    r_flags = 1u;
+    r_depth = 0.0;
     loop {
         var mask = 0u;
         if (bounce == 0u) { mask = F_CAM; }
@@ -1062,7 +1104,9 @@ fn path(px: vec2f) -> vec4f {
                             cone_sp += 1.0;
                             spec_prev = false;
                             prev_pdf = 0.0;
+                            r_flags = 4u;
                             bounce++;
+                            r_depth = f32(bounce);
                             vol_scat = true;
                             break;
                         }
@@ -1127,7 +1171,9 @@ fn path(px: vec2f) -> vec4f {
         rd = sm.d;
         spec_prev = sm.spec;
         prev_pdf = select(0.0, sm.pdf, use_env_is);
+        r_flags = select(4u, 8u | select(0u, 16u, s.rough < 0.05), sm.spec);
         bounce++;
+        r_depth = f32(bounce);
     }
     return vec4f(col, alpha);
 }
@@ -1237,6 +1283,8 @@ fn aov_main(@builtin(global_invocation_id) gid: vec3u) {
     let ix = gid.y * w + gid.x;
     rng = pcg(gid.x + pcg(gid.y + pcg(u32(u.prm.z))));
     r_tau = 1.0;
+    r_flags = 1u;
+    r_depth = 0.0;
     let ndc = vec2f((f32(gid.x) + 0.5) / u.res.x * 2.0 - 1.0, 1.0 - (f32(gid.y) + 0.5) / u.res.y * 2.0);
     let dc = normalize(vec3f(ndc.x * u.cam.x, ndc.y * u.cam.y, -1.0));
     var ro = (u.cam_to_world * vec4f(0.0, 0.0, 0.0, 1.0)).xyz;

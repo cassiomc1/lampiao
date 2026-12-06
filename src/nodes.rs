@@ -19,6 +19,7 @@ const OUTS: &[(&str, T, u32, &str)] = &[
     ("emit", T::C, 16, "emit"),
     ("height", T::F, 32, "height"),
     ("transm", T::F, 64, "transm"),
+    ("normal", T::V, 128, "normal"),
 ];
 pub const F_ALPHA: u32 = 2;
 pub const F_EMIT: u32 = 16;
@@ -98,6 +99,28 @@ const SPECS: &[Spec] = &[
     Spec { ty: "clamp", ins: &[("value", T::F, f(1.0)), ("min", T::F, f(0.0)), ("max", T::F, f(1.0))], params: &["kind"], outs: &[("result", T::F, "$")] },
     Spec { ty: "fresnel", ins: &[("ior", T::F, f(1.45))], params: &[], outs: &[("fac", T::F, "$")] },
     Spec { ty: "layer_weight", ins: &[("blend", T::F, f(0.5))], params: &[], outs: &[("fresnel", T::F, "$.a.x"), ("facing", T::F, "$.a.y")] },
+    Spec { ty: "object_info", ins: &[], params: &[], outs: &[
+        ("location", T::V, "c.obj_loc"), ("object_index", T::F, "c.obj_id"), ("material_index", T::F, "f32(c.mi)"), ("random", T::F, "nl_obj_rand(c.obj_id)"),
+    ] },
+    Spec { ty: "geometry", ins: &[], params: &[], outs: &[
+        ("position", T::V, "c.wpos"), ("normal", T::V, "c.n"), ("true_normal", T::V, "c.ng"), ("incoming", T::V, "c.v"),
+        ("backfacing", T::F, "c.backfacing"), ("parametric", T::V, "vec3f(c.uv, 0.0)"),
+    ] },
+    Spec { ty: "light_path", ins: &[], params: &[], outs: &[
+        ("is_camera_ray", T::F, "f32((c.ray_flags & 1u) != 0u)"),
+        ("is_shadow_ray", T::F, "f32((c.ray_flags & 2u) != 0u)"),
+        ("is_diffuse_ray", T::F, "f32((c.ray_flags & 4u) != 0u)"),
+        ("is_glossy_ray", T::F, "f32((c.ray_flags & 8u) != 0u)"),
+        ("is_singular_ray", T::F, "f32((c.ray_flags & 16u) != 0u)"),
+        ("ray_length", T::F, "c.ray_len"),
+        ("ray_depth", T::F, "c.ray_depth"),
+    ] },
+    Spec { ty: "magic", ins: &[("vector", T::V, GEN), ("scale", T::F, f(5.0)), ("distortion", T::F, f(1.0))], params: &["depth"],
+        outs: &[("color", T::C, "$.a.xyz"), ("fac", T::F, "$.a.w")] },
+    Spec { ty: "normal_map", ins: &[("strength", T::F, f(1.0)), ("color", T::C, Def::V([0.5, 0.5, 1.0]))], params: &[],
+        outs: &[("normal", T::V, "$")] },
+    Spec { ty: "ao", ins: &[("color", T::C, v(1.0)), ("distance", T::F, f(1.0))], params: &[],
+        outs: &[("color", T::C, "$.a.xyz"), ("ao", T::F, "$.a.w")] },
 ];
 
 /// Apelidos de entrada (combine aceita r/g/b).
@@ -381,7 +404,7 @@ impl<'a> Ctx<'a> {
             });
         }
         let e = match sp.ty {
-            "coord" | "time" => return Ok(None),
+            "coord" | "time" | "object_info" | "geometry" | "light_path" => return Ok(None),
             "value" => a[0].clone(),
             "rgb" => a[0].clone(),
             "noise" => format!("nl_noise({}, {}, {}, {}, {}, {})", a[0], a[1], a[2], a[3], a[4], a[5]),
@@ -452,6 +475,15 @@ impl<'a> Ctx<'a> {
             }
             "fresnel" => format!("nl_fresnel({}, c)", a[0]),
             "layer_weight" => format!("nl_layer_weight({}, c)", a[0]),
+            "magic" => {
+                let d = match n.obj.get("depth") {
+                    None => 2i32,
+                    Some(v) => v.as_i64().ok_or_else(|| anyhow!("nó \"{}\": \"depth\" precisa ser inteiro", n.name))?.clamp(0, 10) as i32,
+                };
+                format!("nl_magic({}, {}, {}, {d})", a[0], a[1], a[2])
+            }
+            "normal_map" => format!("nl_normal_map({}, {}, c)", a[0], a[1]),
+            "ao" => format!("nl_ao({}, {}, c)", a[0], a[1]),
             t => bail!("tipo de nó sem código: {t}"),
         };
         Ok(Some(format!("    let n{k} = {e};\n")))
@@ -597,7 +629,7 @@ mod tests {
         serde_json::from_str(j).unwrap()
     }
     fn validate(code: &str) {
-        let src = format!("const PI: f32 = 3.14159265;\n@group(0) @binding(0) var<storage, read> ngp: array<vec4f>;\nfn n_img(slot: u32, uv: vec2f, lk: u32, c: NCtx) -> vec4f {{ return vec4f(uv, 0.0, 1.0); }}\n{LIB}\n{code}");
+        let src = format!("const PI: f32 = 3.14159265;\n@group(0) @binding(0) var<storage, read> ngp: array<vec4f>;\nfn n_img(slot: u32, uv: vec2f, lk: u32, c: NCtx) -> vec4f {{ return vec4f(uv, 0.0, 1.0); }}\nfn n_ao(c: NCtx, dist: f32) -> f32 {{ return 1.0; }}\n{LIB}\n{code}");
         let m = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}\n{src}", e.emit_to_string(&src)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
             .validate(&m)
@@ -686,6 +718,23 @@ mod tests {
         assert!(c.wgsl.contains("o.emit = vec3f(2.0)"), "{}", c.wgsl);
         assert!(c.wgsl.contains("nl_noise(c.gen, 5.0, 2.0, 0.5, 0.0, 2.0)"), "{}", c.wgsl);
         assert!(!c.wgsl.contains("fn nh_1"));
+        validate(&c.wgsl);
+    }
+
+    #[test]
+    fn nos_extras_3_7_validam() {
+        let names = [String::from("x")];
+        let m = mat(r#"{"nodes": {
+            "oi": {"type": "object_info"},
+            "ge": {"type": "geometry"},
+            "lp": {"type": "light_path"},
+            "mg": {"type": "magic", "scale": 4, "distortion": 1.5, "depth": 3},
+            "nm": {"type": "normal_map", "strength": 0.8, "color": "mg.color"},
+            "ao": {"type": "ao", "color": "mg.color", "distance": 0.5},
+            "mx": {"type": "mix", "fac": "ge.backfacing", "a": "ao.color", "b": "oi.location"}
+        }, "out": {"base": "mx", "rough": "oi.random", "metal": "lp.is_camera_ray", "normal": "nm"}}"#);
+        let c = compile(&[(&names[0], &m)], &Anim::new()).unwrap();
+        assert_eq!(c.graphs["x"].sets & 128, 128);
         validate(&c.wgsl);
     }
 }

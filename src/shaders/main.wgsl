@@ -25,10 +25,11 @@ struct VOut {
     @location(4) opos: vec3f,
     @location(5) onrm: vec3f,
     @location(6) @interpolate(flat) prm: vec4f,
+    @location(7) @interpolate(flat) oloc: vec4f,
 };
 
 @vertex
-fn vs(v: VIn) -> VOut {
+fn vs(v: VIn, @builtin(instance_index) iid: u32) -> VOut {
     let m = mat4x4f(v.m0, v.m1, v.m2, v.m3);
     let w = m * vec4f(v.pos, 1.0);
     let a = m[0].xyz; let b = m[1].xyz; let c = m[2].xyz;
@@ -39,6 +40,7 @@ fn vs(v: VIn) -> VOut {
     o.nrm = normalize(cof * v.nrm);
     o.uv = v.uv; o.gen = v.gen; o.opos = v.opos; o.onrm = v.nrm;
     o.prm = v.prm;
+    o.oloc = vec4f(v.m3.xyz, f32(iid));
     return o;
 }
 
@@ -82,6 +84,10 @@ fn n_img(slot: u32, uv: vec2f, lk: u32, c: NCtx) -> vec4f {
     if (slot == 1u) { return textureSampleLevel(t_extra, s_rep, uv, 0.0); }
     if (slot == 2u) { return textureSampleLevel(t_bump, s_rep, uv, 0.0); }
     return textureSampleLevel(t_albedo, s_rep, uv, 0.0);
+}
+// AO aproximado no raster (hemisfério voltado para cima); no path é geométrico (BVH)
+fn n_ao(c: NCtx, dist: f32) -> f32 {
+    return clamp(0.5 + 0.5 * c.n.z, 0.15, 1.0);
 }
 
 @fragment
@@ -134,10 +140,27 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
     if (gid > 0u) {
         var cx: NCtx;
         cx.gen = i.gen; cx.obj = i.opos; cx.uv = i.uv; cx.wpos = i.wpos; cx.n = n; cx.v = v; cx.t = fr.cam_pos.w;
+        let ng_raw = cross(dpx, dpy);
+        cx.ng = select(n, normalize(ng_raw) * select(-1.0, 1.0, dot(ng_raw, n) >= 0.0), dot(ng_raw, ng_raw) > 1e-12);
         cx.mi = u32(i.prm.x); cx.duvx = ruvx; cx.duvy = ruvy;
-        let go = node_graph(gid, cx, NOut(albedo, alpha, rough, metal, vec3f(0.0), 0.0, transm, 0u));
+        cx.obj_loc = i.oloc.xyz; cx.obj_id = i.oloc.w;
+        cx.backfacing = select(1.0, 0.0, ff);
+        cx.ray_flags = 1u;
+        cx.ray_len = length(fr.cam_pos.xyz - i.wpos);
+        cx.ray_depth = 0.0;
+        let dp2p = cross(dpy, n); let dp1p = cross(n, dpx);
+        let t_raw = dp2p * ruvx.x + dp1p * ruvy.x;
+        let b_raw = dp2p * ruvx.y + dp1p * ruvy.y;
+        let tb_inv = inverseSqrt(max(max(dot(t_raw, t_raw), dot(b_raw, b_raw)), 1e-12));
+        cx.t_dir = t_raw * tb_inv;
+        cx.b_dir = -b_raw * tb_inv;
+        let go = node_graph(gid, cx, NOut(albedo, alpha, rough, metal, vec3f(0.0), 0.0, transm, n, 0u));
         albedo = go.base; alpha = go.alpha; rough = go.rough; metal = go.metal; transm = go.transm;
         gf = go.flags; gemit = go.emit; gh = go.height;
+        if ((gf & NF_NORMAL) != 0u) {
+            let nn = normalize(go.normal);
+            if (all(nn == nn)) { n = nn; }
+        }
     }
     if (m.g.x > 0.5 && alpha < 0.5) { discard; }
     // relevo por textura de altura (ou normal map do GLB)

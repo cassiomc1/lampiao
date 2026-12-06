@@ -410,6 +410,7 @@ enum ObjField {
     EmitK,
     AnimT,
     Hide,
+    PathOffset,
     Morph(String),
     BoneRot(String),
     BoneLoc(String),
@@ -449,7 +450,7 @@ fn dim(t: &Target) -> usize {
     }
 }
 
-const PATHS_HELP: &str = "objects.<nome>.{loc,rot,scale,energy,emit_k,anim_t,hide,morph.<chave>,bones.<osso>.rot,bones.<osso>.loc}, \
+const PATHS_HELP: &str = "objects.<nome>.{loc,rot,scale,energy,emit_k,anim_t,hide,path_offset,morph.<chave>,bones.<osso>.rot,bones.<osso>.loc}, \
 materials.<nome>.{base,rough,alpha,emit_k,nodes.<nó>.<entrada>}, camera.{pos,target,lens,fstop,focus}, env.{world,exposure,dawn,env_rot,cam_color}";
 
 fn parse_target(sc: &Scene, path: &str) -> anyhow::Result<Target> {
@@ -478,6 +479,7 @@ fn parse_target(sc: &Scene, path: &str) -> anyhow::Result<Target> {
                 "emit_k" => ObjField::EmitK,
                 "anim_t" => ObjField::AnimT,
                 "hide" => ObjField::Hide,
+                "path_offset" => ObjField::PathOffset,
                 _ => {
                     if let Some(k) = field.strip_prefix("morph.") {
                         ObjField::Morph(k.to_string())
@@ -1485,6 +1487,7 @@ pub fn apply(sc: &Scene, frames: &mut [Frame]) -> anyhow::Result<()> {
                         ObjField::EmitK => d.emit_k = Some(v[0]),
                         ObjField::AnimT => d.anim_t = Some(v[0]),
                         ObjField::Hide => d.hide = Some(v[0] >= 0.5),
+                        ObjField::PathOffset => d.path_offset = Some(v[0]),
                         ObjField::Morph(k) => {
                             d.morph.get_or_insert_with(Default::default).insert(k.clone(), v[0]);
                         }

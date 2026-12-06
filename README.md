@@ -74,7 +74,7 @@ per frame) for the 0 alpha of the background to appear — `.jpg` has no alpha.
 | GLB with texture, normal map and metal/roughness | `gltf`, Y-up → Z-up |
 | primitives | box, plane, cone/cylinder, sphere, raw mesh (`prim: "raw"`) |
 | OBJ+MTL, PLY, STL | `prim: "obj"/"ply"/"stl"`, own parsers, quads and n-gons kept for modifiers, materials and axes as Blender's importers |
-| modifiers | `mirror`, `array`, `solidify`, `weld`, `triangulate`, `smooth_by_angle`, `subdivision` (Catmull-Clark with creases and limit surface, matches Blender), `displace` (by a material's node-graph height, evaluated on the GPU), `crease` (stack per mesh, Blender defaults) |
+| modifiers | `mirror`, `array`, `solidify`, `weld`, `triangulate`, `smooth_by_angle`, `subdivision` (Catmull-Clark with creases and limit surface, matches Blender), `bevel` (superellipse profile, multi-segment, clamp overlap), `displace` (by a material's node-graph height, evaluated on the GPU), `crease` (stack per mesh, Blender defaults) |
 | materials | Principled PBR (GGX, IOR, clearcoat, sheen, anisotropy, thin film), texture + relief (UV or triplanar), procedural plaster, wet ground, glass/blurry, emission, painted flame,
   subsurface (`sss`, `sss_radius`) |
 | lights | point, spot, sun and area (`square`/`rect`/`disk`/`ellipse`, `spread`, `visible` in `path`) in watts, emissive mesh NEE + MIS in `path`, shadows (cube for point lights, PCF) and alpha-cut shadow |
@@ -119,7 +119,7 @@ no denoiser needed. `gi` costs a half-res pass and HDR sum, only when enabled.)
 - passes only depth, normal, albedo and ids (no fog, shadow or motion vector; area light shapes: rectangle/disc, volumetric
   absorption, displacement and light portals);
 - `instance`: copy takes prototype position on load (an animated skeleton pose does not come along);
-- modifiers are static (no animated parameters) and limited to the ones above; bevel and boolean are not in yet;
+- modifiers are static (no animated parameters) and limited to the ones above; boolean and decimate are not in yet;
 - alpha-cut shadow is binary (alpha < 0.5): glass casts opaque shadow; in raster a node graph's `alpha` does not cut shadows;
 - calibrated against reference ray tracer: point, large sphere, area and sun match within ±2 8-bit levels; spot cone edge
   ~10 levels lighter;
@@ -163,7 +163,7 @@ changes per frame is not tracked.
 
 ## Tests
 
-`cargo test --release` — 101 tests (+2 GPU tests and a curve load timing with `-- --ignored`): WGSL validation of all shaders, material struct size in every shader, material node
+`cargo test --release` — 104 tests (+2 GPU tests and a curve load timing with `-- --ignored`): WGSL validation of all shaders, material struct size in every shader, material node
 compiler, keyframe curves (against 210 F-Curves sampled from Blender), polygon mesh core (round trip, topology, normals), modifiers and subdivision (against Blender numbers), OBJ/MTL/PLY/STL import (against Blender), GLB/OBJ/PLY/STL export (glTF validation, re-import), EXR and PNG16 writers, engine parity table, MCP protocol, frame uniform field order, instances, ray visibility, PNG with
 alpha, BVH, path tracer shader, pass encoding and screen-space derivatives before any output in fragment shaders.
 

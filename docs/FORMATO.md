@@ -355,6 +355,7 @@ like Blender's modifier stack. Parameters and defaults are Blender's; angles in 
 | `subdivision` | `levels` (1; up to 8; result capped at 16M faces), `simple` (false: Catmull-Clark; true: only splits faces), `limit` (true: vertices on the limit surface), `use_creases` (true), `boundary_smooth` (`"all"` or `"preserve_corners"`), `uv_smooth` (`"preserve_boundaries"`: smooth inside UV islands, linear on their borders; `"none"`: linear), `quality` (3, 1–10) |
 | `displace` | `material` (required: a material whose node graph links `out.height`), `strength` (1), `midlevel` (0.5), `direction` (`"normal"`, `"x"`, `"y"`, `"z"`) — moves each vertex by (height − midlevel) × strength |
 | `crease` | `weight` (1), `angle` (0.5236) — lampião extension: sets the edge crease (0..1, Blender's edge crease) on edges where faces meet at more than `angle`, for a later `subdivision` |
+| `bevel` | `width` (0.1 m), `segments` (1), `profile` (0.5: 0.25 flat, 0.5 circular, <0.25 concave), `angle` (0.5236 rad / 30°; 0 = all manifold edges), `clamp_overlap` (true), `smooth` (default true if `segments > 1`) — edge bevel with superellipse profile and manifold corner fill |
 
 ```json
 {"name": "stairs", "kind": "mesh", "mesh": {"prim": "box", "size": [0.5, 1.2, 0.25]}, "mat": "red",

@@ -1,12 +1,18 @@
 // ---------------------------------------------------------------- path tracer (motor "path", como o Cycles)
 // BVH montada na CPU, um raio por pixel por amostra, rebatimentos até `max_bounces`, luzes por amostragem direta
 // (NEE) e céu/emissão pelo BSDF. Determinístico: o gerador é um hash de (pixel, amostra, quadro).
+struct Fog {
+    lo: vec4f,    // xyz canto mínimo (mundo), w densidade mínima
+    hi: vec4f,    // xyz canto máximo, w densidade máxima
+    col: vec4f,   // cor de espalhamento (albedo), w anisotropia HG
+    p: vec4f,     // x escala do ruído, yzw emissão volumétrica
+};
 struct U {
     cam_to_world: mat4x4f,
     cam: vec4f,     // tan(meio fov x), tan(meio fov y), raio da lente (m), distância de foco (m)
     res: vec4f,     // largura, altura, nº de amostras total, nº de luzes
     env: vec4f,     // força do mundo, amanhecer, rotação do HDRI, -
-    dawn: vec4f,    // cor do amanhecer
+    dawn: vec4f,    // cor do amanhecer, w nº de caixas de névoa/volume
     cam_bg: vec4f,  // fundo só-câmera (rgb), w liga
     prm: vec4f,     // máx. rebatimentos, film transparente, semente (quadro), limite de brilho indireto (0 = sem)
     prm2: vec4f,    // nº de nós da BVH, nº de triângulos, tempo (s), largura do contorno (px)
@@ -15,6 +21,7 @@ struct U {
     mb2: vec4f,     // olho no fechamento
     mb3: vec4f,     // alvo no fechamento
     ink: vec4f,     // contorno de tinta: cor, w = limiar (0 = sem contorno)
+    fogs: array<Fog, 4>,
 };
 struct Pass { base: u32, count: u32, _a: u32, _b: u32 };
 struct Node { lo: vec3f, a: u32, hi: vec3f, b: u32 };   // b > 0: folha (a = 1º triângulo, b = qtde); senão a = filho esquerdo
@@ -613,15 +620,116 @@ fn bsdf_sample(s: Surf, v: vec3f) -> Smp {
     return o;
 }
 
+// ---------------------------------------------------------------- volumes (caixas de névoa: delta/ratio tracking + HG)
+struct Vol {
+    sig_s: vec3f,
+    sig_t: f32,
+    emit: vec3f,
+    g: f32,
+};
+fn hg(c: f32, g: f32) -> f32 {
+    let g2 = g * g;
+    return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5));
+}
+fn sample_hg(rd: vec3f, g: f32) -> vec3f {
+    var ct: f32;
+    if (abs(g) < 1e-3) {
+        ct = 1.0 - 2.0 * rnd();
+    } else {
+        let sq = (1.0 - g * g) / max(1.0 - g + 2.0 * g * rnd(), 1e-5);
+        ct = clamp((1.0 + g * g - sq * sq) / (2.0 * g), -1.0, 1.0);
+    }
+    let st = sqrt(max(1.0 - ct * ct, 0.0));
+    let ph = 2.0 * PI * rnd();
+    return normalize(frame_of(rd) * vec3f(st * cos(ph), st * sin(ph), ct));
+}
+// intervalo [t0, t1], majorante σ_maj e indicador de ruído (> 0.5 se alguma caixa intersectada é heterogênea)
+fn fog_span_maj(ro: vec3f, rd: vec3f, tmax: f32) -> vec4f {
+    let nf = u32(u.dawn.w);
+    let inv = 1.0 / select(rd, vec3f(1e-12), abs(rd) < vec3f(1e-12));
+    var t0 = BIG; var t1 = 0.0; var maj = 0.0; var het = 0.0;
+    for (var k = 0u; k < nf; k++) {
+        let f = u.fogs[k];
+        let a0 = (f.lo.xyz - ro) * inv;
+        let a1 = (f.hi.xyz - ro) * inv;
+        let mn = min(a0, a1); let mx = max(a0, a1);
+        let tn = max(max(mn.x, mn.y), mn.z);
+        let tf = min(min(mx.x, mx.y), mx.z);
+        if (tf > max(tn, 0.0) && tn < tmax) {
+            t0 = min(t0, max(tn, 0.0));
+            t1 = max(t1, min(tf, tmax));
+            maj += max(f.lo.w, f.hi.w);
+            if (abs(f.hi.w - f.lo.w) > 1e-6) { het = 1.0; }
+        }
+    }
+    return vec4f(t0, t1, maj, het);
+}
+fn fog_at(p: vec3f) -> Vol {
+    let nf = u32(u.dawn.w);
+    var sig_s = vec3f(0.0);
+    var sig_t = 0.0;
+    var emit = vec3f(0.0);
+    var g_sum = 0.0;
+    for (var k = 0u; k < nf; k++) {
+        let f = u.fogs[k];
+        if (all(p >= f.lo.xyz) && all(p <= f.hi.xyz)) {
+            var d = f.lo.w;
+            if (abs(f.hi.w - f.lo.w) > 1e-6) {
+                let q = (p - f.lo.xyz) / max(f.hi.xyz - f.lo.xyz, vec3f(1e-4));
+                d = mix(f.lo.w, f.hi.w, fbm(q * f.p.x, 2));
+            }
+            if (d > 0.0) {
+                sig_s += f.col.rgb * d;
+                sig_t += d;
+                g_sum += f.col.w * d;
+            }
+            emit += f.p.yzw;
+        }
+    }
+    let g = select(0.0, g_sum / sig_t, sig_t > 0.0);
+    return Vol(sig_s, sig_t, emit, g);
+}
+fn vol_tr(ro: vec3f, rd: vec3f, tmax: f32) -> f32 {
+    if (u.dawn.w < 0.5) { return 1.0; }
+    let sp = fog_span_maj(ro, rd, tmax);
+    if (sp.y <= sp.x || sp.z <= 1e-7) { return 1.0; }
+    if (sp.w < 0.5) {   // homogêneo: transmitância analítica exata (zero ruído)
+        let nf = u32(u.dawn.w);
+        let inv = 1.0 / select(rd, vec3f(1e-12), abs(rd) < vec3f(1e-12));
+        var tau = 0.0;
+        for (var k = 0u; k < nf; k++) {
+            let f = u.fogs[k];
+            let a0 = (f.lo.xyz - ro) * inv;
+            let a1 = (f.hi.xyz - ro) * inv;
+            let mn = min(a0, a1); let mx = max(a0, a1);
+            let tn = max(max(max(mn.x, mn.y), mn.z), 0.0);
+            let tf = min(min(min(mx.x, mx.y), mx.z), tmax);
+            if (tf > tn) { tau += f.lo.w * (tf - tn); }
+        }
+        return exp(-tau);
+    }
+    // heterogêneo (fbm): ratio tracking sem viés
+    var tr = 1.0;
+    var t = sp.x;
+    for (var s = 0; s < 128; s++) {
+        t -= log(max(1.0 - rnd(), 1e-7)) / sp.z;
+        if (t >= sp.y) { break; }
+        let vf = fog_at(ro + rd * t);
+        tr *= max(1.0 - vf.sig_t / sp.z, 0.0);
+        if (tr < 1e-3) { return 0.0; }
+    }
+    return tr;
+}
+
 // ---------------------------------------------------------------- luzes (mesma calibração do raster)
-// transmitância da sombra: atravessa recortes e vidro (que tinge e atenua), até 8 superfícies
+// transmitância da sombra: atravessa recortes, vidro (que tinge e atenua) e volumes, até 8 superfícies
 fn shadow_tr(p: vec3f, d: vec3f, dist: f32) -> vec3f {
     var ro = p;
     var left = dist;
     var tr = vec3f(1.0);
     for (var k = 0; k < 8; k++) {
         let h = trace(ro, d, 1e-4, left, F_SHADOW, true);
-        if (h.tri == 0xffffffffu) { return tr; }
+        if (h.tri == 0xffffffffu) { break; }
         let s = surface(h, ro, d, false);
         if (s.cut) {
         } else if (s.transm > 0.0) {
@@ -632,9 +740,64 @@ fn shadow_tr(p: vec3f, d: vec3f, dist: f32) -> vec3f {
         }
         ro = s.p + d * 1e-4;
         left -= h.t + 1e-4;
-        if (left <= 0.0) { return tr; }
+        if (left <= 0.0) { break; }
     }
+    if (u.dawn.w > 0.5) { tr *= vol_tr(p, d, dist); }
     return tr;
+}
+
+fn direct_vol(p: vec3f, rd: vec3f, g: f32) -> vec3f {
+    let nl = u32(u.res.w);
+    if (nl == 0u) { return vec3f(0.0); }
+    var k0 = 0u; var k1 = nl; var wgt = 1.0;
+    if (nl > 8u) { k0 = min(u32(rnd() * f32(nl)), nl - 1u); k1 = k0 + 1u; wgt = f32(nl); }
+    var acc = vec3f(0.0);
+    for (var k = k0; k < k1; k++) {
+        let l = lights[k];
+        if (l.spot.z < 0.5) { continue; }
+        let t = u32(l.pos.w);
+        if (t == 4u) { continue; }
+        var ld: vec3f; var e: vec3f; var dist = BIG;
+        if (t == 2u) {
+            let fr = frame_of(-l.dir.xyz);
+            let ca = cos(min(l.dir.w, 1.0) * 0.5);
+            let z = 1.0 - rnd() * (1.0 - ca);
+            let ph = 2.0 * PI * rnd();
+            let r = sqrt(max(1.0 - z * z, 0.0));
+            ld = normalize(fr * vec3f(r * cos(ph), r * sin(ph), z));
+            e = l.col.rgb;
+        } else {
+            var lp = l.pos.xyz;
+            var rr = l.dir.w * l.dir.w;
+            if (t == 3u) {
+                let fr = frame_of(l.dir.xyz);
+                lp += fr * vec3f((rnd() - 0.5) * l.dir.w, (rnd() - 0.5) * l.dir.w, 0.0);
+                rr = rr / PI;
+            } else if (l.dir.w > 0.0) {
+                let z = 1.0 - 2.0 * rnd(); let ph = 2.0 * PI * rnd(); let r = sqrt(max(1.0 - z * z, 0.0));
+                lp += vec3f(r * cos(ph), r * sin(ph), z) * l.dir.w;
+            }
+            let dc = l.pos.xyz - p;
+            let d2c = max(dot(dc, dc), 1e-4);
+            let dv = lp - p;
+            dist = length(dv);
+            ld = dv / max(dist, 1e-6);
+            var kk = 1.0 / (d2c + rr);
+            if (t == 1u) {
+                let ca = dot(-normalize(dc), l.dir.xyz);
+                kk *= smoothstep(0.0, 1.0, (ca - l.spot.x) / max(l.spot.y, 1e-4));
+            } else if (t == 3u) {
+                kk *= max(dot(-ld, l.dir.xyz), 0.0);
+            }
+            e = l.col.rgb * kk;
+        }
+        if (dot(e, e) < 1e-12) { continue; }
+        let ph = hg(dot(rd, ld), g);
+        var tr = vec3f(1.0);
+        if (l.col.w > -1.5) { tr = shadow_tr(p, ld, dist); } else if (u.dawn.w > 0.5) { tr = vec3f(vol_tr(p, ld, dist)); }
+        acc += e * ph * tr;
+    }
+    return acc * wgt;
 }
 
 fn direct(s: Surf, v: vec3f) -> vec3f {
@@ -768,6 +931,67 @@ fn path(px: vec2f) -> vec4f {
         var mask = 0u;
         if (bounce == 0u) { mask = F_CAM; }
         let hh = trace(ro, rd, 1e-5, BIG, mask, false);
+        if (u.dawn.w > 0.5) {
+            let tmax = select(hh.t, BIG, hh.tri == 0xffffffffu);
+            let sp = fog_span_maj(ro, rd, tmax);
+            if (sp.y > sp.x) {
+                var vol_scat = false;
+                var vol_end = false;
+                if (sp.z <= 1e-7) {   // só emissão, sem extinção
+                    let nf = u32(u.dawn.w);
+                    let inv = 1.0 / select(rd, vec3f(1e-12), abs(rd) < vec3f(1e-12));
+                    var em = vec3f(0.0);
+                    for (var k = 0u; k < nf; k++) {
+                        let f = u.fogs[k];
+                        let a0 = (f.lo.xyz - ro) * inv;
+                        let a1 = (f.hi.xyz - ro) * inv;
+                        let mn = min(a0, a1); let mx = max(a0, a1);
+                        let tn = max(max(max(mn.x, mn.y), mn.z), 0.0);
+                        let tf = min(min(min(mx.x, mx.y), mx.z), tmax);
+                        if (tf > tn) { em += f.p.yzw * (tf - tn); }
+                    }
+                    if (bounce == 0u) { col += thr * em; } else { col += clampc(thr * em, u.prm.w); }
+                } else {
+                    var t = sp.x;
+                    for (var s = 0; s < 256; s++) {
+                        t -= log(max(1.0 - rnd(), 1e-7)) / sp.z;
+                        if (t >= sp.y) { break; }
+                        let vp = ro + rd * t;
+                        let vf = fog_at(vp);
+                        if (dot(vf.emit, vf.emit) > 0.0) {
+                            let em = thr * vf.emit / sp.z;
+                            if (bounce == 0u) { col += em; } else { col += clampc(em, u.prm.w); }
+                        }
+                        if (rnd() * sp.z < vf.sig_t) {
+                            let alb = vf.sig_s / max(vf.sig_t, 1e-7);
+                            if (bounce == 0u) {
+                                a_alb = max(alb, vec3f(0.1)); a_nrm = -rd; a_dep = t; a_dif = 1.0;
+                            }
+                            let dl = thr * alb * direct_vol(vp, rd, vf.g);
+                            if (bounce == 0u) { col += dl; } else { col += clampc(dl, u.prm.w); }
+                            if (bounce >= maxb) { vol_end = true; break; }
+                            thr *= alb;
+                            if (bounce >= 3u) {
+                                let q = clamp(max(thr.r, max(thr.g, thr.b)), 0.05, 0.95);
+                                if (rnd() > q) { vol_end = true; break; }
+                                thr /= q;
+                            }
+                            if (max(thr.r, max(thr.g, thr.b)) <= 0.0) { vol_end = true; break; }
+                            ro = vp;
+                            rd = sample_hg(rd, vf.g);
+                            cone_w += cone_sp * t;
+                            cone_sp += 1.0;
+                            spec_prev = false;
+                            bounce++;
+                            vol_scat = true;
+                            break;
+                        }
+                    }
+                }
+                if (vol_end) { break; }
+                if (vol_scat) { continue; }
+            }
+        }
         if (hh.tri == 0xffffffffu) {
             if (bounce == 0u) {
                 a_alb = vec3f(1.0); a_nrm = -rd; a_dep = 0.0; a_dif = 0.0;

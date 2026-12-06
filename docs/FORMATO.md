@@ -389,6 +389,10 @@ like Blender's modifier stack. Parameters and defaults are Blender's; angles in 
 | `skin` | `radius` (0.05 m) — wrap mesh edges into square tubes |
 | `uv_unwrap` | `angle` (1.1519 rad = 66°), `margin` (0.02) — Smart UV Project chart segmentation (respecting seams) + shelf packing in `[0,1]²` |
 | `nodes` | `nodes` (map of node name → `{"type": ...}`), `out` (output node name) — CPU Geometry Nodes graph supporting `input`, `cube`, `grid`, `cylinder`, `uv_sphere`, `icosphere`, `transform`, `set_position` (with 3D fbm noise), `join`, `subdivide`, `extrude`, `inset`, `delete`, `set_shade_smooth`, `boolean`, `volume_remesh`, `store_named_attribute`, `distribute_points_on_faces` (Poisson-disc `min_dist`), `instance_on_points`, `curve_line`, `curve_circle`, `curve_spiral`, `curve_to_mesh`, and `repeat` |
+| `cloth` | `steps` (30), `dt`, `gravity` (1), `wind`, `stiffness` (0.85), `pin_y_above`, `pin_z_above`, `floor_z`, `collider_sphere` (`[cx,cy,cz,r]`) — deterministic XPBD cloth simulation |
+| `soft_body` | `steps` (30), `dt`, `gravity` (1), `stiffness` (0.5), `floor_z` (0) — deterministic XPBD shape-matching soft body |
+| `smoke` | `size`, `res` (16), `steps` (30), `buoyancy` (2.5), `threshold` (0.2) — 3D Eulerian smoke/fire grid extracted as isosurface |
+| `liquid` | `size`, `count` (80), `steps` (30), `res` (16) — deterministic SPH liquid particles reconstructed via Surface Nets |
 
 ```json
 {"name": "stairs", "kind": "mesh", "mesh": {"prim": "box", "size": [0.5, 1.2, 0.25]}, "mat": "red",

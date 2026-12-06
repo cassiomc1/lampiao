@@ -11,6 +11,17 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 3.5 Physical sky (Nishita) & HDRI importance sampling** (branch `ceu-fisico`):
+  - 🟡 3.5 Added `world.sky` (Nishita-style atmospheric single scattering: Rayleigh + Mie + ozone absorption +
+    anti-aliased solar disc + soft ground hemisphere, generated on CPU into a 512×256 equirectangular HDR texture in
+    ~15 ms; works in both `raster` with diffuse irradiance and `path`). Added 2D CDF importance sampling (`env_cdf`
+    storage buffer, up to 256×128, weighted by luminance × sin θ) with balance-heuristic MIS against the GGX/diffuse
+    BSDF in `path` (inactive for solid-colour 2×1 environments, so existing goldens stay byte-identical; respects
+    `env_rot` per frame). Checked on a light-free outdoor scene (`path_ceu`, 2 frames with `env_rot`): crisp sun
+    shadows, warm horizon, chrome reflections and clean convergence at 64 spp; unit tests for sky colours and CDF
+    normalisation; all goldens pass (also with `LAMPIAO_MESH_ROUNDTRIP=1`).
+  - Not yet: world node graph (reusing material nodes with a `direction` input).
+
 - **2026-12-06 — 3.3 Volumes in path** (branch `volumes-path`):
   - 🟡 3.3 `kind: "fog"` boxes now render in `path` with delta tracking (free-flight sampling against the sum of
     intersected boxes' max density), ratio tracking for heterogeneous shadow transmittance (exact analytic Beer-Lambert
@@ -348,7 +359,7 @@ following a path with track-to, renders from JSON only.
 | 3.2 🟡 | **Motion blur in path** | Time per sample; per-instance transform at shutter open/close (TLAS refit per time or two-level BVH with motion bounds); skinned meshes: vertex positions at two times, interpolated. | L |
 | 3.3 🟡 | **Volumes in path**: homogeneous (absorption, scattering, emission, HG anisotropy) in boxes/meshes, then heterogeneous from 3D textures/grids (phase 4 smoke) | Delta/ratio tracking, null scattering; NEE through volumes. Replaces the raster fog box semantics with the same parameters. | L |
 | 3.4 | **Light shapes and importance**: rectangle/disc/ellipse area lights (visible to camera, spread), emissive meshes as lights (light tree over emissive triangles), MIS for all lights, IES profiles, portals | Light tree (Conty/Kulla style) built on the CPU next to the BVH. | L |
-| 3.5 | **World**: HDRI importance sampling (2D CDF), physical sky (Nishita/Hosek-Wilkie, sun disc), world node graph (reuse material nodes with a `direction` input) | | M |
+| 3.5 🟡 | **World**: HDRI importance sampling (2D CDF), physical sky (Nishita/Hosek-Wilkie, sun disc), world node graph (reuse material nodes with a `direction` input) | | M |
 | 3.6 | **Principled BSDF complete**: IOR, specular tint, anisotropy (+ rotation, tangent), clearcoat, sheen, thin film, transmission roughness, emission strength, random-walk SSS (radius per channel) | Layered BSDF following the Principled v2 description (public Cycles docs/Apache kernel for reference). Raster gets the cheap approximations. Node graph gains matching outputs. | XL |
 | 3.7 | **Shader nodes still missing**: normal map, bump, AO, bevel (rounded edges), attribute, object info (random per object), geometry (pointiness), light path, magic texture, IES texture, gabor; Blender-matching noise | Noise matched to Blender by measurement (rule 6). | L |
 | 3.8 | **Passes**: shadow, diffuse/glossy/transmission direct+indirect+color, emission, environment, AO, mist, vector (motion), cryptomatte (object/material/asset) | Written as EXR layers (0.4). | M |

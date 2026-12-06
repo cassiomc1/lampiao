@@ -11,6 +11,17 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-06 — 0.3 Animated node inputs** (branch `nos-animados`):
+  - ✅ 0.3 Material node-graph inputs are animatable: `"mat": {"<m>": {"nodes": {"<node>": {"<input>": v}}}}` in
+    frames.jsonl and `anim` curves on `materials.<m>.nodes.<node>.<input>` (number or vector by the input's type). The
+    compiler turns only the inputs some frame changes into reads of a parameter buffer (`ngp`, one `vec4` each, starting
+    at the scene's value); every other input stays a constant, so scenes without animated inputs compile to the same
+    WGSL. The buffer is bound in raster (frame group), path and the displacement evaluator (scene values, at load) and
+    rewritten when a frame changes it. Linked inputs and surface-default inputs are load errors with the node's name.
+    Checked: noise scale by curve and an RGB colour by frame lines change alike in raster and path; unit test on the
+    generated code, the initial values and the errors; new golden `nos_animados`; other goldens unchanged (also with
+    `LAMPIAO_MESH_ROUNDTRIP=1`).
+
 - **2026-12-06 — 3.2 Motion blur in path** (branch `motion-blur-path`):
   - 🟡 3.2 `post.motion_blur` now works in `path`, continuous instead of the raster's sub-frames: each camera sample
     draws an instant τ in the shutter `[f - motion_blur, f]` (the raster's), used by every ray of that path. Moving
@@ -251,7 +262,7 @@ Newest first. Each entry names the plan items it moves; tables below carry a ✅
 |---|---|---|---|
 | 0.1 ✅ | **Golden suite** | `tests/golden/<scene>/` (one per feature) + `cargo test --release --test golden -- --ignored`: raster frames compared by hash, path by PSNR ≥ 40 dB against stored PNGs; contact sheet on failure. Runs locally (GPU needed); CI runs it on lavapipe (Vulkan CPU) at low res. | M |
 | 0.2 🟡 | **Polygon mesh core** (`src/mesh.rs`) | Today a mesh is a triangle soup with split vertices (`MeshData`). Add a half-edge mesh with n-gons, welded positions and per-corner attributes (UV, normal), per-edge attributes (crease, bevel weight, sharp, seam), per-vertex groups (weights) and per-face material index. Conversions: primitives/GLB/raw → half-edge (weld by position + attribute equality) and half-edge → `MeshData` (triangulate, split by sharp/seam, auto-smooth by angle). Everything in phases 1, 5 and 7 builds on this. | L |
-| 0.3 🟡 | **Animatable values** | One mechanism for "a number that changes over time": every numeric field in `frames.jsonl` can also be a key list `{"keys": [[t, v, "bezier"|"linear"|"constant", handles…]]}` in `scene.json`. Same evaluator used by F-Curves (phase 2) and by graph inputs (so node values stop being load-time constants). | M |
+| 0.3 ✅ | **Animatable values** | One mechanism for "a number that changes over time": every numeric field in `frames.jsonl` can also be a key list `{"keys": [[t, v, "bezier"|"linear"|"constant", handles…]]}` in `scene.json`. Same evaluator used by F-Curves (phase 2) and by graph inputs (so node values stop being load-time constants). | M |
 | 0.4 🟡 | **Float image pipeline** | Passes and beauty kept as `rgba32f` GPU buffers until the end; writers for PNG16, EXR (crate `exr`, pure Rust, multi-layer). Needed by passes, compositor and bake. | M |
 | 0.5 ✅ | **Engine parity matrix** | Table in FORMATO (feature × raster/path) generated from code (a `const` list the warn logic also reads), so docs and warnings never drift. | S |
 

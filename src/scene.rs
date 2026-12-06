@@ -454,6 +454,18 @@ pub enum Prim {
         #[serde(default)]
         up: crate::import::Up,
     },
+    /// USD ASCII (.usda, item 1.9)
+    Usda {
+        path: String,
+        #[serde(default = "d_up_y")]
+        up: crate::import::Up,
+    },
+    /// FBX ASCII (.fbx, item 1.10)
+    Fbx {
+        path: String,
+        #[serde(default = "d_up_y")]
+        up: crate::import::Up,
+    },
 }
 
 fn d_up_y() -> crate::import::Up { crate::import::Up::Y }
@@ -466,6 +478,8 @@ impl Prim {
             Prim::Obj { path, up } => Some((path, Fmt::Obj, *up)),
             Prim::Ply { path, up } => Some((path, Fmt::Ply, *up)),
             Prim::Stl { path, up } => Some((path, Fmt::Stl, *up)),
+            Prim::Usda { path, up } => Some((path, Fmt::Usda, *up)),
+            Prim::Fbx { path, up } => Some((path, Fmt::Fbx, *up)),
             _ => None,
         }
     }

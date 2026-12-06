@@ -29,10 +29,11 @@ pub const ALL_COMPOSITOR_NODES: &[&str] = &[
     "lens_distortion", "sharpen", "mix_color",
 ];
 
-/// Todos os passes AOV suportados pelo Lampião.
+/// Todos os 13 passes AOV suportados pelo Lampião (sincronizado com `crate::pt::AOV_NAMES`).
 pub const ALL_AOVS: &[&str] = &[
-    "object", "depth", "normal", "albedo", "material", "diffuse", "glossy",
-    "shadow", "ao", "emit", "env", "mist", "vector", "crypto_object", "crypto_material",
+    "object", "depth", "normal", "albedo", "material", "emission",
+    "environment", "ao", "shadow", "mist", "vector",
+    "cryptomatte_object", "cryptomatte_material",
 ];
 
 /// Aplica JSON Merge Patch (RFC 7396) recursivamente.
@@ -65,7 +66,10 @@ pub struct SceneDoc {
     undo_stack: Vec<Value>,
     redo_stack: Vec<Value>,
     pub dirty: bool,
+    /// Versão estrutural (recarrega `World::load` na GPU).
     pub version: u64,
+    /// Versão rápida de transformações/visibilidade/energia (atualiza via `frame.set` em ~1 ms sem recarregar `World`).
+    pub transform_version: u64,
     pub last_error: Option<String>,
     pub logs: Vec<String>,
 }
@@ -182,6 +186,7 @@ impl SceneDoc {
             redo_stack: Vec::new(),
             dirty: false,
             version: 1,
+            transform_version: 1,
             last_error: None,
             logs: vec!["Cena padrão criada.".into()],
         }
@@ -217,6 +222,7 @@ impl SceneDoc {
             redo_stack: Vec::new(),
             dirty: false,
             version: 1,
+            transform_version: 1,
             last_error: None,
             logs: vec![format!("Cena carregada: {}", path.display())],
         })
@@ -280,6 +286,12 @@ impl SceneDoc {
     pub fn mark_changed(&mut self) {
         self.dirty = true;
         self.version += 1;
+        self.transform_version += 1;
+    }
+
+    pub fn mark_transform_changed(&mut self) {
+        self.dirty = true;
+        self.transform_version += 1;
     }
 
     pub fn can_undo(&self) -> bool {
@@ -362,8 +374,32 @@ impl SceneDoc {
             o["loc"] = json!([loc.x, loc.y, loc.z]);
             o["rot"] = json!([rot.x, rot.y, rot.z]);
             o["scale"] = json!([scale.x, scale.y, scale.z]);
-            self.mark_changed();
+            self.mark_transform_changed();
         }
+    }
+
+    /// Monta o mapa `frame.set` com transformações/visibilidade/energia de todos os objetos para atualização em ~1 ms.
+    pub fn build_frame_set(&self) -> std::collections::HashMap<String, crate::scene::Delta> {
+        let mut map = std::collections::HashMap::new();
+        for (i, o) in self.objects().iter().enumerate() {
+            let loc = arr3(o.get("loc"), [0.0; 3]).to_array();
+            let rot = arr3(o.get("rot"), [0.0; 3]).to_array();
+            let scale = arr3(o.get("scale"), [1.0; 3]).to_array();
+            let hide = o.get("hide").and_then(|v| v.as_bool()).unwrap_or(false);
+            let energy = o.get("energy").and_then(|v| v.as_f64()).map(|v| v as f32);
+            map.insert(
+                i.to_string(),
+                crate::scene::Delta {
+                    loc: Some(loc),
+                    rot: Some(rot),
+                    scale: Some(scale),
+                    hide: Some(hide),
+                    energy,
+                    ..Default::default()
+                },
+            );
+        }
+        map
     }
 
     /// Cria um novo objeto por preset (cobre todas as primitivas, luzes, curva, cabelo, partículas, névoa, texto, etc.).

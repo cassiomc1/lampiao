@@ -127,8 +127,11 @@ impl OrbitCam {
     }
 
     pub fn set_view_front(&mut self) { self.yaw = 0.0; self.pitch = 0.0; }
+    pub fn set_view_back(&mut self) { self.yaw = std::f32::consts::PI; self.pitch = 0.0; }
     pub fn set_view_right(&mut self) { self.yaw = std::f32::consts::FRAC_PI_2; self.pitch = 0.0; }
+    pub fn set_view_left(&mut self) { self.yaw = -std::f32::consts::FRAC_PI_2; self.pitch = 0.0; }
     pub fn set_view_top(&mut self) { self.yaw = 0.0; self.pitch = 1.51; }
+    pub fn set_view_bottom(&mut self) { self.yaw = 0.0; self.pitch = -1.51; }
     pub fn frame_point(&mut self, p: Vec3) { self.target = p; self.dist = self.dist.clamp(1.5, 10.0); }
 
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
@@ -358,6 +361,125 @@ pub fn compute_modal_transform(
                 if m.z > 0.5 { fac } else { 1.0 },
             );
             (orig_loc, orig_rot, orig_scale * sf)
+        }
+    }
+}
+
+/// Cubo / gizmo de navegação 3D no canto superior direito do viewport.
+/// Retorna `true` se o usuário clicou em um eixo para alinhar a vista.
+pub fn draw_nav_gizmo(ui: &egui::Ui, painter: &egui::Painter, cam: &mut OrbitCam, rect: Rect) -> bool {
+    let center = Pos2::new(rect.right() - 52.0, rect.top() + 52.0);
+    let radius = 34.0;
+    let gizmo_rect = Rect::from_center_size(center, EguiVec2::splat(radius * 2.3));
+    let resp = ui.interact(gizmo_rect, ui.make_persistent_id("nav_axis_gizmo"), egui::Sense::click());
+
+    painter.circle_filled(center, radius + 6.0, theme::BG_FLOATING);
+    painter.circle_stroke(center, radius + 6.0, Stroke::new(1.0_f32, theme::BORDER));
+
+    let eye = cam.eye();
+    let fwd = (cam.target - eye).normalize_or_zero();
+    let up = if fwd.z.abs() > 0.995 { Vec3::Y } else { Vec3::Z };
+    let right = fwd.cross(up).normalize_or_zero();
+    let cam_up = right.cross(fwd).normalize_or_zero();
+
+    let mut handles = [
+        (Vec3::X, "+X", theme::AXIS_X, true, 0u8),
+        (-Vec3::X, "-X", theme::AXIS_X.gamma_multiply(0.55), false, 1u8),
+        (Vec3::Y, "+Y", theme::AXIS_Y, true, 2u8),
+        (-Vec3::Y, "-Y", theme::AXIS_Y.gamma_multiply(0.55), false, 3u8),
+        (Vec3::Z, "+Z", theme::AXIS_Z, true, 4u8),
+        (-Vec3::Z, "-Z", theme::AXIS_Z.gamma_multiply(0.55), false, 5u8),
+    ];
+    // Ordena do mais distante para o mais próximo da câmera
+    handles.sort_by(|a, b| {
+        let da = a.0.dot(fwd);
+        let db = b.0.dot(fwd);
+        db.partial_cmp(&da).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let hover = resp.hover_pos();
+    let mut clicked_id: Option<u8> = None;
+    for (dir, lbl, col, pos_axis, id) in handles {
+        let sx = dir.dot(right) * (radius - 7.0);
+        let sy = -dir.dot(cam_up) * (radius - 7.0);
+        let tip = center + EguiVec2::new(sx, sy);
+        if pos_axis {
+            painter.line_segment([center, tip], Stroke::new(1.8_f32, col));
+        }
+        let r_dot = if pos_axis { 8.0 } else { 5.5 };
+        let is_hov = hover.map(|m| m.distance(tip) <= r_dot + 3.0).unwrap_or(false);
+        if is_hov && resp.clicked() {
+            clicked_id = Some(id);
+        }
+        painter.circle_filled(tip, if is_hov { r_dot + 1.5 } else { r_dot }, col);
+        if is_hov {
+            painter.circle_stroke(tip, r_dot + 2.0, Stroke::new(1.2_f32, Color32::WHITE));
+        }
+        if pos_axis {
+            painter.text(tip, egui::Align2::CENTER_CENTER, &lbl[1..], egui::FontId::proportional(9.5), Color32::from_rgb(16, 16, 20));
+        }
+    }
+
+    if let Some(id) = clicked_id {
+        match id {
+            0 => cam.set_view_right(),
+            1 => cam.set_view_left(),
+            2 => cam.set_view_back(),
+            3 => cam.set_view_front(),
+            4 => cam.set_view_top(),
+            5 => cam.set_view_bottom(),
+            _ => {}
+        }
+        return true;
+    }
+    false
+}
+
+/// Picking exato por pixel usando o passe `object` da GPU (ID 0 = fundo, id = obj_idx + 1).
+pub fn pick_object_by_id(obj_ids: &[u16], w: u32, h: u32, mouse: Pos2, rect: Rect) -> Option<usize> {
+    if obj_ids.len() != (w * h) as usize || w == 0 || h == 0 {
+        return None;
+    }
+    let u = ((mouse.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 0.9999);
+    let v = ((mouse.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 0.9999);
+    let px = (u * w as f32) as u32;
+    let py = (v * h as f32) as u32;
+    let id = obj_ids[(py * w + px) as usize];
+    if id > 0 { Some((id - 1) as usize) } else { None }
+}
+
+/// Desenha contorno âmbar (2 px) sobre a textura RGBA do viewport ao redor dos objetos selecionados.
+pub fn composite_selection_outline(rgba: &mut [u8], w: u32, h: u32, obj_ids: &[u16], selected: &[usize]) {
+    if selected.is_empty() || obj_ids.len() != (w * h) as usize || rgba.len() != (w * h * 4) as usize {
+        return;
+    }
+    let (wi, hi) = (w as i32, h as i32);
+    let [ar, ag, ab] = [theme::ACCENT.r(), theme::ACCENT.g(), theme::ACCENT.b()];
+    for y in 0..hi {
+        for x in 0..wi {
+            let id = obj_ids[(y * wi + x) as usize];
+            if id == 0 || !selected.contains(&((id - 1) as usize)) {
+                continue;
+            }
+            let mut border = false;
+            'nbr: for dy in -2i32..=2 {
+                for dx in -2i32..=2 {
+                    if dx * dx + dy * dy > 4 { continue; }
+                    let nx = (x + dx).clamp(0, wi - 1);
+                    let ny = (y + dy).clamp(0, hi - 1);
+                    if obj_ids[(ny * wi + nx) as usize] != id {
+                        border = true;
+                        break 'nbr;
+                    }
+                }
+            }
+            if border {
+                let p = ((y * wi + x) as usize) * 4;
+                rgba[p] = ar;
+                rgba[p + 1] = ag;
+                rgba[p + 2] = ab;
+                rgba[p + 3] = 255;
+            }
         }
     }
 }

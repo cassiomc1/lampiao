@@ -4,6 +4,7 @@ mod dock;
 mod edit_mesh;
 mod node_editor;
 mod panels;
+mod prefs;
 mod state;
 mod theme;
 mod viewport;
@@ -12,11 +13,12 @@ use crate::scene::{Cam, Frame};
 use crate::ui::dock::DockState;
 use crate::ui::edit_mesh::{MeshEditSession, SubSelMode};
 use crate::ui::panels::PanelsState;
+use crate::ui::prefs::UiPrefs;
 use crate::ui::state::SceneDoc;
 use crate::ui::viewport::{
-    compute_modal_transform, draw_gizmo, draw_grid_overlay, draw_object_markers,
-    pick_object_fallback, AxisConstraint, EditMode, ModalTransform, OrbitCam, ShadingMode,
-    TransformOp,
+    composite_selection_outline, compute_modal_transform, draw_gizmo, draw_grid_overlay,
+    draw_nav_gizmo, draw_object_markers, pick_object_by_id, pick_object_fallback, AxisConstraint,
+    EditMode, ModalTransform, OrbitCam, ShadingMode, TransformOp,
 };
 use glam::Vec3;
 use std::path::PathBuf;
@@ -56,6 +58,7 @@ struct App {
     doc: SceneDoc,
     world: Option<crate::world::World>,
     loaded_version: u64,
+    loaded_transform_version: u64,
     cam: OrbitCam,
     shading: ShadingMode,
     edit_mode: EditMode,
@@ -65,10 +68,15 @@ struct App {
     mesh_edit: Option<MeshEditSession>,
     panels: PanelsState,
     dock: DockState,
+    prefs: UiPrefs,
     fullscreen_vp: bool,
     vp_tex: Option<egui::TextureHandle>,
+    vp_rgba_base: Vec<u8>,
+    vp_obj_ids: Vec<u16>,
     vp_size: (u32, u32),
     vp_dirty: bool,
+    outline_dirty: bool,
+    gpu_label: String,
     last_frame_time: Instant,
     fps_smooth: f32,
     last_hot_check: Instant,
@@ -76,11 +84,17 @@ struct App {
 
 impl App {
     fn new(doc: SceneDoc) -> Self {
+        let prefs = UiPrefs::load();
+        let mut panels = PanelsState::default();
+        panels.show_outliner = prefs.show_outliner;
+        panels.show_inspector = prefs.show_inspector;
+        panels.show_dock = prefs.show_dock;
         Self {
             gfx: None,
             doc,
             world: None,
             loaded_version: 0,
+            loaded_transform_version: 0,
             cam: OrbitCam::default(),
             shading: ShadingMode::Raster,
             edit_mode: EditMode::Object,
@@ -88,23 +102,37 @@ impl App {
             selected: vec![1],
             modal: None,
             mesh_edit: None,
-            panels: PanelsState::default(),
+            panels,
             dock: DockState::default(),
+            prefs,
             fullscreen_vp: false,
             vp_tex: None,
+            vp_rgba_base: Vec::new(),
+            vp_obj_ids: Vec::new(),
             vp_size: (640, 400),
             vp_dirty: true,
+            outline_dirty: false,
+            gpu_label: "wgpu".into(),
             last_frame_time: Instant::now(),
             fps_smooth: 60.0,
             last_hot_check: Instant::now(),
         }
     }
 
+    fn save_prefs(&mut self) {
+        self.prefs.show_outliner = self.panels.show_outliner;
+        self.prefs.show_inspector = self.panels.show_inspector;
+        self.prefs.show_dock = self.panels.show_dock;
+        self.prefs.save();
+    }
+
     fn init_gfx(&mut self, event_loop: &ActiveEventLoop) -> anyhow::Result<()> {
         let attrs = Window::default_attributes()
             .with_title("Lampião — Estúdio 3D")
-            .with_inner_size(LogicalSize::new(1360.0, 840.0));
+            .with_inner_size(LogicalSize::new(1440.0, 900.0))
+            .with_maximized(true);
         let window = Arc::new(event_loop.create_window(attrs)?);
+        window.set_maximized(true);
         let instance = wgpu::Instance::default();
         let surface = instance.create_surface(window.clone())?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -136,6 +164,9 @@ impl App {
 
         let egui_ctx = egui::Context::default();
         theme::apply(&egui_ctx);
+        egui_ctx.set_zoom_factor(self.prefs.ui_scale.clamp(0.85, 1.5));
+        let info = adapter.get_info();
+        self.gpu_label = format!("{} ({:?})", info.name, info.backend);
         let egui_state = egui_winit::State::new(
             egui_ctx.clone(),
             egui::ViewportId::ROOT,
@@ -149,12 +180,21 @@ impl App {
         Ok(())
     }
 
-    /// Recarrega o `World` do Lampião se a cena mudou e renderiza o quadro atual do viewport.
-    fn update_viewport_render(&mut self, ctx: &egui::Context, w: u32, h: u32) {
-        let rw = w.clamp(160, 1280) & !1;
-        let rh = h.clamp(120, 800) & !1;
+    /// Recarrega o `World` só em mudanças estruturais; transformações atualizam via `frame.set` em ~1 ms (60 FPS).
+    /// Suporta resolução física nativa HiDPI / Retina (até 3840×2400 em Raster).
+    fn update_viewport_render(&mut self, ctx: &egui::Context, logical_w: f32, logical_h: f32) {
+        let ppp = ctx.pixels_per_point().max(1.0);
+        let phys_w = (logical_w * ppp).round() as u32;
+        let phys_h = (logical_h * ppp).round() as u32;
+        let (max_w, max_h) = if self.shading == ShadingMode::Path { (1280, 800) } else { (3840, 2400) };
+        let rw = phys_w.clamp(160, max_w) & !1;
+        let rh = phys_h.clamp(120, max_h) & !1;
         if (rw, rh) != self.vp_size {
             self.vp_size = (rw, rh);
+            self.vp_dirty = true;
+        }
+        if self.loaded_transform_version != self.doc.transform_version {
+            self.loaded_transform_version = self.doc.transform_version;
             self.vp_dirty = true;
         }
         if self.loaded_version != self.doc.version {
@@ -169,16 +209,24 @@ impl App {
                 sc_val["post"]["engine"] = serde_json::json!("raster");
             }
             if self.shading == ShadingMode::Aov {
-                sc_val["post"]["aov"] = serde_json::json!([self.panels.aov_view]);
+                let mut aovs = vec!["object".to_string()];
+                if self.panels.aov_view != "object" {
+                    aovs.push(self.panels.aov_view.clone());
+                }
+                sc_val["post"]["aov"] = serde_json::json!(aovs);
+            } else {
+                // Passe `object` sempre ativo para seleção exata por pixel e contorno âmbar
+                sc_val["post"]["aov"] = serde_json::json!(["object"]);
             }
             match serde_json::from_value::<crate::scene::Scene>(sc_val) {
                 Ok(sc) => {
+                    // Marca todos os objetos como dinâmicos via `f0.set` para transformações em ~1 ms sem `World::load`
                     let f0 = Frame {
                         f: self.dock.current_frame as i64,
                         t: None,
                         cam: None,
                         env: None,
-                        set: Default::default(),
+                        set: self.doc.build_frame_set(),
                         mat: Default::default(),
                         width: None,
                         height: None,
@@ -189,6 +237,7 @@ impl App {
                         Ok(world) => {
                             self.world = Some(world);
                             self.loaded_version = self.doc.version;
+                            self.loaded_transform_version = self.doc.transform_version;
                             self.doc.last_error = None;
                             self.vp_dirty = true;
                         }
@@ -206,6 +255,16 @@ impl App {
         }
 
         if !self.vp_dirty {
+            if self.outline_dirty && !self.vp_rgba_base.is_empty() {
+                let (iw, ih) = self.vp_size;
+                let mut rgba = self.vp_rgba_base.clone();
+                composite_selection_outline(&mut rgba, iw, ih, &self.vp_obj_ids, &self.selected);
+                let img = egui::ColorImage::from_rgba_unmultiplied([iw as usize, ih as usize], &rgba);
+                if let Some(h) = &mut self.vp_tex {
+                    h.set(img, egui::TextureOptions::LINEAR);
+                }
+                self.outline_dirty = false;
+            }
             return;
         }
         let Some(world) = self.world.as_mut() else { return; };
@@ -223,7 +282,7 @@ impl App {
                 focus: None,
             }),
             env: None,
-            set: Default::default(),
+            set: self.doc.build_frame_set(),
             mat: Default::default(),
             width: Some(rw),
             height: Some(rh),
@@ -231,11 +290,45 @@ impl App {
             skip: false,
         };
         if let Some((iw, ih, pix)) = world.frame(&frame, true) {
-            let rgba = match pix {
-                crate::gpu::Pix::U8(v) => v,
-                crate::gpu::Pix::U16(v) => v.into_iter().map(|x| (x >> 8) as u8).collect(),
-                crate::gpu::Pix::F32(v) => v.into_iter().map(|x| (x.clamp(0.0, 1.0) * 255.0) as u8).collect(),
+            // Extrai passe `object` para picking exato por pixel e contorno âmbar
+            self.vp_obj_ids.clear();
+            if let Some(obj_aov) = world.aov_out.iter().find(|a| a.name == "object") {
+                if let Some(l16) = &obj_aov.l16 {
+                    self.vp_obj_ids = l16.clone();
+                }
+            }
+            let mut rgba = if self.shading == ShadingMode::Aov {
+                if let Some(aov) = world.aov_out.iter().find(|a| a.name == self.panels.aov_view) {
+                    if let Some(rgb) = &aov.rgb8 {
+                        let mut out = Vec::with_capacity((iw * ih * 4) as usize);
+                        for c in rgb.chunks_exact(3) {
+                            out.extend_from_slice(&[c[0], c[1], c[2], 255]);
+                        }
+                        out
+                    } else if let Some(l16) = &aov.l16 {
+                        let mut out = Vec::with_capacity((iw * ih * 4) as usize);
+                        for &v in l16 {
+                            let b = ((v.wrapping_mul(53) & 0xff) as u8).max(if v > 0 { 60 } else { 0 });
+                            let g = ((v.wrapping_mul(97) & 0xff) as u8).max(if v > 0 { 40 } else { 0 });
+                            let r = ((v.wrapping_mul(193) & 0xff) as u8).max(if v > 0 { 80 } else { 0 });
+                            out.extend_from_slice(&[r, g, b, 255]);
+                        }
+                        out
+                    } else {
+                        vec![24; (iw * ih * 4) as usize]
+                    }
+                } else {
+                    vec![24; (iw * ih * 4) as usize]
+                }
+            } else {
+                match pix {
+                    crate::gpu::Pix::U8(v) => v,
+                    crate::gpu::Pix::U16(v) => v.into_iter().map(|x| (x >> 8) as u8).collect(),
+                    crate::gpu::Pix::F32(v) => v.into_iter().map(|x| (x.clamp(0.0, 1.0) * 255.0) as u8).collect(),
+                }
             };
+            self.vp_rgba_base = rgba.clone();
+            composite_selection_outline(&mut rgba, iw, ih, &self.vp_obj_ids, &self.selected);
             let img = egui::ColorImage::from_rgba_unmultiplied([iw as usize, ih as usize], &rgba);
             match &mut self.vp_tex {
                 Some(h) => h.set(img, egui::TextureOptions::LINEAR),
@@ -244,6 +337,7 @@ impl App {
                 }
             }
             self.vp_dirty = false;
+            self.outline_dirty = false;
         }
     }
 
@@ -342,9 +436,28 @@ impl App {
                 if ui.button("Bake UV").clicked() { self.dock.show_bake_dialog = true; }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.colored_label(theme::TEXT_MUTED, format!("{:.0} fps", self.fps_smooth));
+                    // Controle de escala da UI salvo em preferências
+                    let mut scale_changed = false;
+                    egui::ComboBox::from_id_salt("ui_scale_pick")
+                        .width(56.0)
+                        .selected_text(format!("{}%", (self.prefs.ui_scale * 100.0).round() as u32))
+                        .show_ui(ui, |ui| {
+                            for (lbl, sc) in [("90%", 0.9), ("100%", 1.0), ("115%", 1.15), ("130%", 1.3)] {
+                                if ui.selectable_value(&mut self.prefs.ui_scale, sc, lbl).changed() {
+                                    scale_changed = true;
+                                }
+                            }
+                        });
+                    if scale_changed {
+                        ctx.set_zoom_factor(self.prefs.ui_scale);
+                        self.save_prefs();
+                    }
+                    if ui.selectable_label(self.prefs.show_grid, "Grid").on_hover_text("Mostrar/ocultar grid 3D").clicked() {
+                        self.prefs.show_grid = !self.prefs.show_grid;
+                        self.save_prefs();
+                    }
                     if self.doc.dirty {
-                        ui.colored_label(theme::ACCENT, "● não salvo");
+                        ui.colored_label(theme::ACCENT, "●");
                     }
                     if ui.add_enabled(self.doc.can_redo(), egui::Button::new("↪")).on_hover_text("Redo").clicked() {
                         self.doc.redo();
@@ -358,7 +471,37 @@ impl App {
             });
         });
 
-        // 2. Painel esquerdo retrátil (`T`): Outliner
+        // 2. Barra de status discreta no rodapé (22 px)
+        egui::TopBottomPanel::bottom("status_bar")
+            .exact_height(22.0)
+            .frame(egui::Frame::none().fill(theme::BG_PANEL).inner_margin(egui::Margin::symmetric(10.0, 2.0)))
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let sel_info = self
+                        .selected
+                        .first()
+                        .and_then(|&i| self.doc.objects().get(i))
+                        .map(|o| {
+                            let n = o.get("name").and_then(|v| v.as_str()).unwrap_or("Obj");
+                            let k = o.get("kind").and_then(|v| v.as_str()).unwrap_or("mesh");
+                            format!("{n} ({k})")
+                        })
+                        .unwrap_or_else(|| "Nenhum objeto selecionado".into());
+                    ui.colored_label(theme::ACCENT, sel_info);
+                    ui.separator();
+                    ui.colored_label(theme::TEXT_MUTED, "MMB orbit · Shift+MMB pan · G/R/S · Tab editar · Shift+A criar · Cmd+K buscar");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let ppp = ctx.pixels_per_point();
+                        ui.colored_label(
+                            theme::TEXT_MUTED,
+                            format!("{}  |  {}×{} @{:.1}x  |  {:.0} fps", self.gpu_label, self.vp_size.0, self.vp_size.1, ppp, self.fps_smooth),
+                        );
+                    });
+                });
+            });
+
+        // 3. Painel esquerdo retrátil (`T`): Outliner
+        let prev_sel = self.selected.clone();
         if !self.fullscreen_vp && self.panels.show_outliner {
             egui::SidePanel::left("outliner_panel")
                 .default_width(210.0)
@@ -366,6 +509,9 @@ impl App {
                 .show(ctx, |ui| {
                     panels::show_outliner(ui, &mut self.panels, &mut self.doc, &mut self.selected);
                 });
+        }
+        if self.selected != prev_sel {
+            self.outline_dirty = true;
         }
 
         // 3. Painel direito retrátil (`N`): Inspector completo
@@ -400,7 +546,7 @@ impl App {
             .frame(egui::Frame::none().fill(theme::BG_VIEWPORT))
             .show(ctx, |ui| {
                 let rect = ui.available_rect_before_wrap();
-                self.update_viewport_render(ctx, rect.width() as u32, rect.height() as u32);
+                self.update_viewport_render(ctx, rect.width(), rect.height());
                 let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
                 let painter = ui.painter_at(rect);
 
@@ -409,7 +555,9 @@ impl App {
                         painter.image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
                     }
                 }
-                draw_grid_overlay(&painter, &self.cam, rect);
+                if self.prefs.show_grid {
+                    draw_grid_overlay(&painter, &self.cam, rect);
+                }
                 draw_object_markers(&painter, &self.cam, rect, self.doc.objects(), &self.selected);
 
                 // Overlay do Modo Edição de Malha ou Gizmo de Objeto
@@ -428,17 +576,72 @@ impl App {
                     }
                 }
 
-                self.handle_viewport_input(ui, &resp, rect);
+                // Cubo de navegação 3D interativo (canto superior direito)
+                let nav_clicked = draw_nav_gizmo(ui, &painter, &mut self.cam, rect);
+                if nav_clicked {
+                    self.vp_dirty = true;
+                }
 
-                // HUD discreto no canto superior esquerdo do viewport
-                let hud = if let Some(mt) = &self.modal {
-                    format!("{:?} | {} | valor: {} (Enter confirma · Esc cancela)", mt.op, mt.axis.label(), if mt.num_input.is_empty() { "mouse" } else { &mt.num_input })
+                // Toolbar lateral flutuante no viewport (esquerda)
+                egui::Area::new(egui::Id::new("vp_floating_tools"))
+                    .fixed_pos(rect.left_top() + egui::vec2(12.0, 14.0))
+                    .show(ctx, |ui| {
+                        egui::Frame::none()
+                            .fill(theme::BG_FLOATING)
+                            .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
+                            .rounding(egui::Rounding::same(8.0))
+                            .inner_margin(egui::Margin::same(5.0))
+                            .show(ui, |ui| {
+                                ui.vertical(|ui| {
+                                    if ui.selectable_label(self.gizmo_op == TransformOp::Move && self.edit_mode == EditMode::Object, "✥").on_hover_text("Mover (G)").clicked() {
+                                        self.gizmo_op = TransformOp::Move;
+                                    }
+                                    if ui.selectable_label(self.gizmo_op == TransformOp::Rotate && self.edit_mode == EditMode::Object, "⟳").on_hover_text("Rotacionar (R)").clicked() {
+                                        self.gizmo_op = TransformOp::Rotate;
+                                    }
+                                    if ui.selectable_label(self.gizmo_op == TransformOp::Scale && self.edit_mode == EditMode::Object, "⤢").on_hover_text("Escalar (S)").clicked() {
+                                        self.gizmo_op = TransformOp::Scale;
+                                    }
+                                    ui.separator();
+                                    if ui.button("＋").on_hover_text("Adicionar Objeto (Shift+A)").clicked() {
+                                        self.panels.show_add_menu = true;
+                                    }
+                                    if ui.selectable_label(self.edit_mode == EditMode::EditMesh, "✎").on_hover_text("Modo Edição de Malha (Tab)").clicked() {
+                                        self.toggle_edit_mesh();
+                                    }
+                                    if ui.button("⌖").on_hover_text("Enquadrar Seleção (F)").clicked() {
+                                        if let Some(&idx) = self.selected.first() {
+                                            self.cam.frame_point(self.doc.object_loc(idx));
+                                            self.vp_dirty = true;
+                                        }
+                                    }
+                                    if ui.selectable_label(self.cam.ortho, "◫").on_hover_text("Perspectiva / Ortográfica (5)").clicked() {
+                                        self.cam.ortho = !self.cam.ortho;
+                                        self.vp_dirty = true;
+                                    }
+                                });
+                            });
+                    });
+
+                if !nav_clicked {
+                    self.handle_viewport_input(ui, &resp, rect);
+                }
+
+                // HUD flutuante discreto apenas quando transformação modal ou Modo Edição está ativo
+                let pill_text = if let Some(mt) = &self.modal {
+                    Some(format!("{:?} · {} · {} (Enter confirma · Esc cancela)", mt.op, mt.axis.label(), if mt.num_input.is_empty() { "mouse" } else { &mt.num_input }))
                 } else if let Some(sess) = &self.mesh_edit {
-                    format!("EDIÇÃO ({:?}) | V:{} F:{} | E extrude · I inset · Ctrl+B bevel · M weld · U unwrap · Tab sair", sess.mode, sess.mesh.pos.len(), sess.mesh.faces.len())
+                    Some(format!("EDIÇÃO ({:?}) · V:{} F:{} · E extrude · I inset · Cmd+B bevel · M weld · U unwrap · Tab sair", sess.mode, sess.mesh.pos.len(), sess.mesh.faces.len()))
                 } else {
-                    "MMB orbitar · Shift+MMB pan · Scroll zoom · G/R/S transformar · Tab editar malha · Shift+A criar · Ctrl+K buscar".into()
+                    None
                 };
-                painter.text(rect.left_top() + egui::vec2(10.0, 8.0), egui::Align2::LEFT_TOP, hud, egui::FontId::proportional(11.0), theme::TEXT_MUTED);
+                if let Some(txt) = pill_text {
+                    let pill_pos = egui::pos2(rect.center().x, rect.top() + 14.0);
+                    let galley = painter.layout_no_wrap(txt, egui::FontId::proportional(11.5), theme::TEXT_PRIMARY);
+                    let pill_rect = egui::Rect::from_center_size(pill_pos + egui::vec2(0.0, 10.0), galley.size() + egui::vec2(18.0, 10.0));
+                    painter.rect(pill_rect, egui::Rounding::same(12.0), theme::BG_FLOATING, egui::Stroke::new(1.0_f32, theme::ACCENT));
+                    painter.galley(pill_rect.left_top() + egui::vec2(9.0, 5.0), galley, theme::TEXT_PRIMARY);
+                }
             });
 
         // Menus rápidos e diálogos
@@ -485,12 +688,15 @@ impl App {
             }
             if i.key_pressed(egui::Key::T) && !cmd && self.modal.is_none() {
                 self.panels.show_outliner = !self.panels.show_outliner;
+                self.save_prefs();
             }
             if i.key_pressed(egui::Key::N) && !cmd && self.modal.is_none() {
                 self.panels.show_inspector = !self.panels.show_inspector;
+                self.save_prefs();
             }
             if i.key_pressed(egui::Key::Backtick) {
                 self.panels.show_dock = !self.panels.show_dock;
+                self.save_prefs();
             }
             if i.key_pressed(egui::Key::F) && self.modal.is_none() {
                 if let Some(&idx) = self.selected.first() {
@@ -608,18 +814,26 @@ impl App {
             return;
         }
 
-        // Seleção por clique no viewport
+        // Seleção por clique no viewport (exata por pixel via passe `object` + fallback para luzes/curvas)
         if resp.clicked_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.alt) {
             let add = ui.input(|i| i.modifiers.shift);
             if let Some(sess) = &mut self.mesh_edit {
                 sess.pick(&self.cam, rect, mouse, add);
-            } else if let Some(hit) = pick_object_fallback(&self.cam, rect, mouse, self.doc.objects()) {
-                if add {
-                    if !self.selected.contains(&hit) {
-                        self.selected.push(hit);
+            } else {
+                let hit = pick_object_by_id(&self.vp_obj_ids, self.vp_size.0, self.vp_size.1, mouse, rect)
+                    .or_else(|| pick_object_fallback(&self.cam, rect, mouse, self.doc.objects()));
+                if let Some(idx) = hit {
+                    if add {
+                        if !self.selected.contains(&idx) {
+                            self.selected.push(idx);
+                        }
+                    } else {
+                        self.selected = vec![idx];
                     }
-                } else {
-                    self.selected = vec![hit];
+                    self.outline_dirty = true;
+                } else if !add {
+                    self.selected.clear();
+                    self.outline_dirty = true;
                 }
             }
         }
@@ -757,6 +971,16 @@ impl ApplicationHandler for App {
                     gfx.config.height = sz.height.max(1);
                     gfx.surface.configure(&gfx.device, &gfx.config);
                 }
+                self.vp_dirty = true;
+            }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(gfx) = self.gfx.as_mut() {
+                    let sz = gfx.window.inner_size();
+                    gfx.config.width = sz.width.max(1);
+                    gfx.config.height = sz.height.max(1);
+                    gfx.surface.configure(&gfx.device, &gfx.config);
+                }
+                self.vp_dirty = true;
             }
             WindowEvent::RedrawRequested => {
                 self.render_frame();

@@ -4,7 +4,7 @@
 use glam::{Quat, Vec3};
 use serde::Deserialize;
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(untagged)]
 pub enum CurvePtIn {
     Simple([f32; 3]),

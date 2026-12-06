@@ -418,7 +418,7 @@ fn baseline() -> String { "BOTTOM_BASELINE".into() }
 fn d_rain_r() -> f32 { 0.003 }
 fn d_rain_len() -> f32 { 0.11 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "prim", rename_all = "lowercase")]
 pub enum Prim {
     Box { size: [f32; 3] },

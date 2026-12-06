@@ -31,5 +31,7 @@ Tips:
   16-bit) and `fNNNN.depth.png` (cm); id table in `aov_ids.json`. Works in both engines.
 - Objects that don't change in any frame are merged by material (cheap draw); any position/energy/emission change
   in a frame makes the object dynamic.
+- Need light values (compositing, exposure checks, comparing with Cycles)? `"format": "exr"` writes scene-linear EXR
+  with the `post.aov` passes as layers in the same file.
 - Relative paths in `scene.json` are relative to its folder.
 - Never write outputs inside production folders another process is using; use your own `--out`.

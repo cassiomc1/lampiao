@@ -14,7 +14,8 @@ checks), with its own deterministic format: the same file gives the same image.
   Full format in [`docs/FORMATO.md`](docs/FORMATO.md) or `lampiao spec` — meters, Z up, radians, lens in mm.
 - **Meshes:** GLB/glTF (texture, normal map, metal/roughness, skeleton, shape keys), primitives (box, plane,
   cone/cylinder, sphere), raw mesh (`prim: "raw"`), TTF text, grass, rain and instances (`kind: "instance"`).
-- **Output:** `<folder>/fNNNN.jpg` (JPEG) or `.png` (PNG with alpha, `post.transparent`), plus JSON events on stderr.
+- **Output:** `<folder>/fNNNN.jpg` (JPEG), `.png` (8 or 16-bit with alpha) or `.exr` (scene-linear float, passes as
+  layers), set by `"format"`, plus JSON events on stderr.
 - **Snapshot:** `lampiao snapshot snapshot.json --out frame.png` renders a `RemoteSceneSnapshot` from DuMalEngine
   (Three.js, Y up) or any JSON in the same format; accepts `-` to read from stdin.
 
@@ -92,7 +93,7 @@ per frame) for the 0 alpha of the background to appear — `.jpg` has no alpha.
   map_range, clamp, fresnel, layer_weight; outputs `base`/`alpha`/`rough`/`metal`/`emit`/`height`/`transm`;
   `height` enters as relief in raster (screen-space derivatives) and in path (finite differences); see full table in
   `docs/FORMATO.md` |
-| output | JPEG/PNG in parallel, `--skip-existing`, `--only A-B`, `--every N`, `--threads N`, per-frame resolution |
+| output | JPEG, PNG, PNG16, EXR (half/float, multi-layer with the AOV passes) in parallel, `--skip-existing`, `--only A-B`, `--every N`, `--threads N`, per-frame resolution |
 
 ## Speed (measured)
 
@@ -158,8 +159,8 @@ changes per frame is not tracked.
 
 ## Tests
 
-`cargo test --release` — 52 tests: WGSL validation of all shaders, material struct size in every shader, material node
-compiler, keyframe curves, engine parity table, MCP protocol, frame uniform field order, instances, ray visibility, PNG with
+`cargo test --release` — 60 tests: WGSL validation of all shaders, material struct size in every shader, material node
+compiler, keyframe curves, polygon mesh core (round trip, topology, normals), EXR and PNG16 writers, engine parity table, MCP protocol, frame uniform field order, instances, ray visibility, PNG with
 alpha, BVH, path tracer shader, pass encoding and screen-space derivatives before any output in fragment shaders.
 
 Golden images (needs a GPU): `cargo test --release --test golden -- --ignored` renders every scene in `tests/golden/`

@@ -19,13 +19,31 @@ use anyhow::Context;
 use std::io::Write;
 use std::sync::{mpsc, Arc, Mutex};
 
-type JpegJob = (String, u32, u32, Vec<u8>);
+type JpegJob = (String, u32, u32, OutImg);
+
+/// Formatos aceitos em `"format"` do scene.json.
+pub const FORMATS: [&str; 5] = ["jpg", "png", "png16", "exr", "exr32"];
+
+/// Uma imagem pronta para gravar: os pixels finais e, no EXR, os passes que entram como camadas no mesmo arquivo.
+struct OutImg {
+    pix: gpu::Pix,
+    aov: Vec<pt::AovImg>,
+    /// EXR em float 32 (senão meia precisão, o padrão do Blender)
+    full_float: bool,
+}
+
+impl From<Vec<u8>> for OutImg {
+    fn from(v: Vec<u8>) -> Self {
+        OutImg { pix: gpu::Pix::U8(v), aov: Vec::new(), full_float: false }
+    }
+}
 type JpegWorker = std::thread::JoinHandle<anyhow::Result<usize>>;
 
 const USO: &str = "lampiao — render 3D headless (wgpu: Metal/Vulkan) para agentes
 
 uso:
   lampiao render <scene.json> <frames.jsonl> --out <pasta> [--only A-B] [--every N] [--skip-existing] [--threads N]
+                      grava fNNNN.jpg, ou .png/.exr conforme \"format\" no scene.json (jpg, png, png16, exr, exr32)
   lampiao snapshot <snapshot.json|-> --out <img.jpg|img.png> [--width N] [--height N] [--samples N] [--quality N]
                       renderiza um RemoteSceneSnapshot do DuMalEngine (substitui o backend blender_cycles)
   lampiao spec        imprime o formato de entrada (para o agente ler)
@@ -34,7 +52,8 @@ uso:
 
 render regrava os quadros selecionados por padrão. --skip-existing é retomada explícita:
 use somente após validar que cena, quadros e parâmetros do render não mudaram.
-Saída .jpg = JPEG; .png = PNG com alfa (post.transparent, como o Film > Transparent do Cycles).
+Saída .jpg = JPEG; .png = PNG com alfa (post.transparent, como o Film > Transparent do Cycles);
+format png16 = PNG de 16 bits; exr/exr32 = EXR linear de cena com os passes (post.aov) como camadas.
 
 eventos no stderr (JSON por linha): load, frame (a cada 25), done, error";
 
@@ -149,6 +168,84 @@ fn write_aov(path: &str, a: &pt::AovImg) -> anyhow::Result<()> {
     std::fs::rename(&tmp, path).with_context(|| format!("passe {path}"))
 }
 
+/// Grava trocando no fim (temporário + rename), para nunca deixar um arquivo pela metade no destino.
+fn atomic_write(path: &str, what: &str, body: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> anyhow::Result<()>) -> anyhow::Result<()> {
+    static NEXT_TMP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let id = NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = format!("{path}.{}.{id}.tmp", std::process::id());
+    let mut created = false;
+    let result = (|| -> anyhow::Result<()> {
+        if let Some(d) = std::path::Path::new(path).parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(d).context("criar pasta de saída")?;
+        }
+        let f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).with_context(|| format!("criar {what} temporário"))?;
+        created = true;
+        let mut bw = std::io::BufWriter::new(f);
+        body(&mut bw)?;
+        bw.flush().with_context(|| format!("gravar {what} temporário"))?;
+        drop(bw);
+        std::fs::rename(&tmp, path).with_context(|| format!("renomear {what} temporário"))?;
+        Ok(())
+    })();
+    if created && result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.with_context(|| format!("{what} {path}"))
+}
+
+/// PNG RGBA 16 bits (valores de exibição, como o PNG 16 do Blender).
+fn write_png16(path: &str, w: u32, h: u32, rgba: &[u16]) -> anyhow::Result<()> {
+    anyhow::ensure!((w as usize) * (h as usize) * 4 == rgba.len(), "tamanho RGBA16 inválido para {w}x{h}");
+    atomic_write(path, "PNG16", |bw| {
+        let bytes: &[u8] = bytemuck::cast_slice(rgba);
+        image::write_buffer_with_format(bw, bytes, w, h, image::ExtendedColorType::Rgba16, image::ImageFormat::Png).context("codificar PNG16")
+    })
+}
+
+/// EXR linear de cena: RGBA + um canal por componente de cada passe (`Depth.Z`, `Normal.X`, …), numa parte só
+/// (o "multilayer" que Blender, Nuke e afins leem). Compressão ZIP; meia precisão salvo `full`.
+fn write_exr(path: &str, w: u32, h: u32, rgba: &[f32], aov: &[pt::AovImg], full: bool) -> anyhow::Result<()> {
+    use exr::prelude::*;
+    let n = (w as usize) * (h as usize);
+    anyhow::ensure!(n * 4 == rgba.len(), "tamanho RGBA float inválido para {w}x{h}");
+    let samples = |v: Vec<f32>, full: bool| if full { FlatSamples::F32(v) } else { FlatSamples::F16(v.into_iter().map(f16::from_f32).collect()) };
+    let mut chans: Vec<AnyChannel<FlatSamples>> = Vec::new();
+    for (c, name) in ["R", "G", "B", "A"].iter().enumerate() {
+        chans.push(AnyChannel::new(*name, samples((0..n).map(|k| rgba[k * 4 + c]).collect(), full)));
+    }
+    for a in aov {
+        anyhow::ensure!(a.w == w && a.h == h && a.f.len() == n * a.ch.len(), "passe {} com tamanho errado", a.name);
+        for (c, name) in a.ch.iter().enumerate() {
+            // passes de dado (profundidade, normal, ids) sempre em float 32, como o Blender: em meia precisão o id
+            // passa de 2048 e a distância perde centímetros; só a cor (albedo) segue a precisão escolhida
+            let exact = full || a.name != "albedo";
+            let v: Vec<f32> = (0..n).map(|k| a.f[k * a.ch.len() + c]).collect();
+            chans.push(AnyChannel::new(*name, samples(v, exact)));
+        }
+    }
+    let layer = Layer::new((w as usize, h as usize), LayerAttributes::default(), Encoding::SMALL_LOSSLESS, AnyChannels::sort(SmallVec::from_vec(chans)));
+    atomic_write(path, "EXR", |bw| Image::from_layer(layer).write().to_buffered(bw).map_err(|e| anyhow::anyhow!("codificar EXR: {e}")))
+}
+
+/// Grava no formato dos pixels; a extensão do caminho tem de bater (.exr para float, .png para 16 bits).
+fn write_out(path: &str, w: u32, h: u32, img: &OutImg, quality: u8) -> anyhow::Result<()> {
+    let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    match &img.pix {
+        gpu::Pix::F32(v) => {
+            anyhow::ensure!(ext == "exr", "{path}: format exr grava .exr");
+            write_exr(path, w, h, v, &img.aov, img.full_float)
+        }
+        gpu::Pix::U16(v) => {
+            anyhow::ensure!(ext == "png", "{path}: format png16 grava .png");
+            write_png16(path, w, h, v)
+        }
+        gpu::Pix::U8(v) => {
+            anyhow::ensure!(ext != "exr", "{path}: para .exr use \"format\": \"exr\" no scene.json");
+            write_image(path, w, h, v, quality)
+        }
+    }
+}
+
 fn write_image(path: &str, w: u32, h: u32, rgba: &[u8], quality: u8) -> anyhow::Result<()> {
     if path.to_ascii_lowercase().ends_with(".png") {
         write_png(path, w, h, rgba)
@@ -167,8 +264,8 @@ fn jpeg_workers(threads: usize, quality: u8) -> (mpsc::SyncSender<JpegJob>, Vec<
             let mut completed = 0;
             loop {
                 let job = rx.lock().unwrap().recv();
-                let Ok((path, w, h, rgba)) = job else { break };
-                write_image(&path, w, h, &rgba, quality)?;
+                let Ok((path, w, h, img)) = job else { break };
+                write_out(&path, w, h, &img, quality)?;
                 completed += 1;
             }
             Ok(completed)
@@ -220,6 +317,20 @@ fn render(a: &[String]) -> anyhow::Result<()> {
     curves::apply(&sc, &mut frames)?;
     let base = std::path::Path::new(sp).parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
     let quality = sc.quality;
+    let ext = match sc.format.as_str() {
+        "exr" | "exr32" => "exr",
+        "png" | "png16" => "png",
+        _ => "jpg",
+    };
+    let full_float = sc.format == "exr32";
+    // `out` de um quadro com extensão que não bate com o formato: erro já no carregamento, não no meio do render
+    for f in &frames {
+        if let Some(o) = &f.out {
+            let e = std::path::Path::new(o).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+            let ok = match ext { "jpg" => e != "exr", x => e == x };
+            anyhow::ensure!(ok, "quadro {}: out \"{o}\" não combina com \"format\": \"{}\" (use .{ext})", f.f, sc.format);
+        }
+    }
     let aov_ids = sc.post.aov.iter().any(|a| a == "object" || a == "material");
     let obj_names: Vec<String> = sc.objects.iter().map(|o| o.name.clone()).collect();
     let mut w = world::World::load(sc, &frames, &base)?;
@@ -235,13 +346,17 @@ fn render(a: &[String]) -> anyhow::Result<()> {
     let rendering = (|| -> anyhow::Result<()> {
         let mut queued = 0usize;
         for (k, f) in frames.iter().enumerate() {
-            let path = f.out.clone().unwrap_or_else(|| format!("{out}/f{:04}.jpg", f.f));
+            let path = f.out.clone().unwrap_or_else(|| format!("{out}/f{:04}.{ext}", f.f));
             let want = !f.skip && only.map_or(true, |(lo, hi)| f.f >= lo && f.f <= hi) && k % every == 0 && !(skip && std::path::Path::new(&path).exists());
             if let Some((fw, fh, img)) = w.frame(f, want) {
-                for a in std::mem::take(&mut w.aov_out) {
-                    write_aov(&aov_path(&path, a.name), &a)?;
+                let mut aov = std::mem::take(&mut w.aov_out);
+                if !matches!(img, gpu::Pix::F32(_)) {
+                    // fora do EXR, cada passe vira um PNG ao lado do quadro
+                    for a in aov.drain(..) {
+                        write_aov(&aov_path(&path, a.name), &a)?;
+                    }
                 }
-                tx.send((path, fw, fh, img)).map_err(|_| anyhow::anyhow!("workers JPEG encerraram antes de concluir o envio"))?;
+                tx.send((path, fw, fh, OutImg { pix: img, aov, full_float })).map_err(|_| anyhow::anyhow!("workers JPEG encerraram antes de concluir o envio"))?;
                 queued += 1;
                 if queued % 25 == 0 {
                     let el = t0.elapsed().as_secs_f64();
@@ -289,7 +404,8 @@ fn render_snapshot(a: &[String]) -> anyhow::Result<()> {
         let (sc, frame) = snapshot::convert(&snap, &opts, &hdr_s)?;
         let t0 = std::time::Instant::now();
         let mut w = world::World::load(sc, std::slice::from_ref(&frame), std::path::Path::new("."))?;
-        let (fw, fh, rgba) = w.frame(&frame, true).ok_or_else(|| anyhow::anyhow!("o quadro não foi renderizado"))?;
+        let (fw, fh, pix) = w.frame(&frame, true).ok_or_else(|| anyhow::anyhow!("o quadro não foi renderizado"))?;
+        let gpu::Pix::U8(rgba) = pix else { anyhow::bail!("snapshot grava só JPEG/PNG de 8 bits") };
         if out.to_ascii_lowercase().ends_with(".png") {
             if let Some(d) = std::path::Path::new(&out).parent().filter(|d| !d.as_os_str().is_empty()) {
                 std::fs::create_dir_all(d).context("criar pasta de saída")?;
@@ -341,6 +457,50 @@ mod jpeg_tests {
     }
 
     #[test]
+    fn exr_tem_rgba_e_passes_como_canais() {
+        use exr::prelude::*;
+        let dir = TempDir::new();
+        let (w, h) = (3u32, 2u32);
+        let rgba: Vec<f32> = (0..24).map(|i| i as f32 * 0.37).collect();
+        let depth = pt::AovImg { name: "depth", w, h, l16: None, rgb8: None, f: vec![1.25, 1e10, 3.0, 4.5, 123.456, 0.01], ch: &["Depth.Z"] };
+        let nrm = pt::AovImg { name: "normal", w, h, l16: None, rgb8: None, f: (0..18).map(|i| i as f32 / 9.0 - 1.0).collect(), ch: &["Normal.X", "Normal.Y", "Normal.Z"] };
+        for full in [false, true] {
+            let path = dir.file(&format!("a{full}.exr"));
+            write_exr(&path, w, h, &rgba, &[depth.clone(), nrm.clone()], full).unwrap();
+            let img = read_all_flat_layers_from_file(&path).unwrap();
+            let l = &img.layer_data[0];
+            assert_eq!((l.size.0, l.size.1), (3, 2));
+            let names: Vec<String> = l.channel_data.list.iter().map(|c| c.name.to_string()).collect();
+            assert_eq!(names, ["A", "B", "Depth.Z", "G", "Normal.X", "Normal.Y", "Normal.Z", "R"]);
+            let get = |n: &str| -> (Vec<f32>, bool) {
+                let c = l.channel_data.list.iter().find(|c| c.name.to_string() == n).unwrap();
+                (c.sample_data.values_as_f32().collect(), matches!(c.sample_data, FlatSamples::F32(_)))
+            };
+            let (r, r32) = get("R");
+            assert_eq!(r32, full);
+            for k in 0..6 {
+                let want = rgba[k * 4];
+                assert!((r[k] - want).abs() <= want.abs() * 1e-3, "{} {want}", r[k]);
+            }
+            let (z, z32) = get("Depth.Z");
+            assert!(z32, "profundidade sempre float 32");
+            assert_eq!(z, depth.f);
+            assert_eq!(get("Normal.Y").0[1], nrm.f[4]);
+        }
+    }
+
+    #[test]
+    fn png16_guarda_16_bits() {
+        let dir = TempDir::new();
+        let path = dir.file("x.png");
+        let v: Vec<u16> = vec![0, 1, 65535, 32768, 12345, 54321, 7, 65534];
+        write_png16(&path, 2, 1, &v).unwrap();
+        let im = image::open(&path).unwrap().to_rgba16();
+        assert_eq!(im.as_raw(), &v);
+        assert!(write_out(&dir.file("y.jpg"), 2, 1, &OutImg { pix: gpu::Pix::U16(v), aov: vec![], full_float: false }, 93).is_err());
+    }
+
+    #[test]
     fn writes_valid_jpeg_and_replaces_existing() {
         let dir = TempDir::new();
         let path = dir.file("nested/frame.jpg");
@@ -357,7 +517,7 @@ mod jpeg_tests {
         let dir = TempDir::new();
         let (tx, workers) = jpeg_workers(3, 93);
         for n in 0..17 {
-            tx.send((dir.file(&format!("{n}.jpg")), 2, 2, vec![128; 16])).unwrap();
+            tx.send((dir.file(&format!("{n}.jpg")), 2, 2, vec![128; 16].into())).unwrap();
         }
         drop(tx);
         assert_eq!(join_jpeg_workers(workers).unwrap(), 17);
@@ -396,7 +556,7 @@ mod jpeg_tests {
         let sentinel = Path::new(&path).join("keep");
         std::fs::write(&sentinel, b"existing").unwrap();
         let (tx, workers) = jpeg_workers(1, 93);
-        tx.send((path.clone(), 1, 1, vec![255; 4])).unwrap();
+        tx.send((path.clone(), 1, 1, vec![255; 4].into())).unwrap();
         drop(tx);
         let error = format!("{:#}", join_jpeg_workers(workers).unwrap_err());
         assert!(error.contains(&path), "{error}");
@@ -414,7 +574,7 @@ mod jpeg_tests {
         let (tx, workers) = jpeg_workers(1, 93);
         // JPEG só aceita dimensões até u16::MAX; RGBA é válido, o encoder falha.
         let width = u16::MAX as u32 + 1;
-        tx.send((path.clone(), width, 1, vec![0; width as usize * 4])).unwrap();
+        tx.send((path.clone(), width, 1, vec![0; width as usize * 4].into())).unwrap();
         drop(tx);
         let error = format!("{:#}", join_jpeg_workers(workers).unwrap_err());
         assert!(error.contains("codificar JPEG"), "{error}");
@@ -430,11 +590,11 @@ mod jpeg_tests {
         std::fs::create_dir(&path).unwrap();
         let (tx, workers) = jpeg_workers(2, 93);
         for _ in 0..2 {
-            tx.send((path.clone(), 1, 1, vec![255; 4])).unwrap();
+            tx.send((path.clone(), 1, 1, vec![255; 4].into())).unwrap();
         }
         // Ambos falham, mesmo com tx vivo; nenhum receiver órfão pode reter a fila.
         assert!(join_jpeg_workers(workers).is_err());
-        assert!(matches!(tx.try_send((path, 1, 1, vec![255; 4])), Err(mpsc::TrySendError::Disconnected(_))));
+        assert!(matches!(tx.try_send((path, 1, 1, vec![255; 4].into())), Err(mpsc::TrySendError::Disconnected(_))));
         assert_no_temps(&dir.0);
     }
 
@@ -454,7 +614,7 @@ mod jpeg_tests {
         let path = dir.file("shared.jpg");
         let (tx, workers) = jpeg_workers(4, 93);
         for _ in 0..12 {
-            tx.send((path.clone(), 32, 32, vec![128; 32 * 32 * 4])).unwrap();
+            tx.send((path.clone(), 32, 32, vec![128; 32 * 32 * 4].into())).unwrap();
         }
         drop(tx);
         assert_eq!(join_jpeg_workers(workers).unwrap(), 12);

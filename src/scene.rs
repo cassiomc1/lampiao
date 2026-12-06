@@ -10,6 +10,7 @@ fn white() -> [f32; 3] { [0.8, 0.8, 0.8] }
 fn d_rough() -> f32 { 0.5 }
 fn d_ss() -> u32 { 2 }
 fn d_quality() -> u8 { 93 }
+fn d_format() -> String { "jpg".into() }
 fn d_fps() -> f32 { 24.0 }
 fn d_bump() -> f32 { 0.6 }
 fn d_spot() -> f32 { 0.785 }
@@ -35,6 +36,10 @@ pub struct Scene {
     pub fps: f32,
     #[serde(default = "d_quality")]
     pub quality: u8,
+    /// formato dos quadros: "jpg" (padrão), "png" (8 bits com alfa), "png16" (16 bits de exibição),
+    /// "exr" (float linear de cena, meia precisão, com os passes de `post.aov` como camadas) ou "exr32" (float 32)
+    #[serde(default = "d_format")]
+    pub format: String,
     #[serde(default)]
     pub world: World,
     #[serde(default)]

@@ -20,7 +20,7 @@ fn files(dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(dir)
         .map(|r| r.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
         .unwrap_or_default();
-    v.retain(|n| n.ends_with(".jpg") || n.ends_with(".png") || n.ends_with(".json"));
+    v.retain(|n| n.ends_with(".jpg") || n.ends_with(".png") || n.ends_with(".exr") || n.ends_with(".json"));
     v.sort();
     v
 }
@@ -72,7 +72,7 @@ fn check(name: &str, update: bool, min_psnr: Option<f64>) -> Vec<String> {
         if std::fs::read(&a).unwrap() == std::fs::read(&b).unwrap() {
             continue;
         }
-        if f.ends_with(".json") {
+        if f.ends_with(".json") || f.ends_with(".exr") {
             probs.push(format!("{name}/{f}: conteúdo diferente"));
             continue;
         }

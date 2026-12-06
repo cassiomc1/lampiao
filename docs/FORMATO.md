@@ -89,10 +89,16 @@ from height texture (UV or box), procedural plaster, and GLB normal maps. Same l
 (AgX, bloom, exposure) as raster (measured: direct light only, point/sphere/area/sun match raster within ±1 8-bit level on average).
 
 - `samples`: samples per pixel (32–128 with denoiser on); `max_bounces`: indirect light bounces
-  (0 = direct light only; default 8);
+  (0 = direct light only; default 8); `caustics`: raises bounce budget for refractive caustics (default `false`);
 - `clamp`: indirect brightness clamp (anti-firefly, like Cycles "Clamp Indirect"; 0 disables).
-- `denoise`: à-trous filter guided by normal, albedo, and first-surface depth (on by default). Blurs sharp
-  reflections and what you see through glass; for those shots, turn it off and raise `samples`.
+- `denoise`: à-trous filter guided by normal, albedo, and first-surface depth (on by default); `denoise_passes`:
+  à-trous filter passes (1–5, default 5). Blurs sharp reflections and what you see through glass; for those shots,
+  turn it off and raise `samples`.
+- `noise_threshold`: adaptive sampling stop threshold per pixel (relative standard error after ≥8 samples; 0 disables).
+- `time_limit`: stop tracing additional passes after N seconds (0 disables).
+- `LAMPIAO_ADAPTER`: environment variable to pick a specific GPU adapter by index or substring (list with `lampiao probe`).
+- Visibility & light linking (path): `vis.holdout` cuts the object to alpha 0; `vis.shadow_catcher` outputs shadow alpha
+  only; `light.group` + `object.light_group` restrict direct light to matching group names.
 - Scene features the `path` engine still ignores produce `{"ev":"warn","what":[...]}` on load.
 - Textures keep their size up to 8192² (one array per size class: 1024, 2048, 4096, 8192; smaller images are
   stretched to 1024², larger ones reduced to 8192²; non-square images are resampled to a square). Mip levels
@@ -125,11 +131,11 @@ from height texture (UV or box), procedural plaster, and GLB normal maps. Same l
 | motion blur (`post.motion_blur`) | yes | yes |
 | ink outline (`post.outline`) | yes | yes |
 | depth of field (`fstop`) | approx. (post blur by depth) | yes |
-| `vis.cam`, `vis.shadow` | yes | yes |
+| `vis.cam`, `vis.shadow`, `vis.holdout`, `vis.shadow_catcher`, `light_group` | approx. (`cam`/`shadow` only) | yes |
 | `vis.diffuse`, `vis.glossy` | yes | **no** (warn) |
-| primitives, GLB (skin, shape keys), OBJ/PLY/STL, raw, text, grass, rain, instances | yes | yes |
+| primitives, GLB (skin, shape keys), OBJ/PLY/STL/USDA/FBX, raw, text, grass, hair, rain, particles, simulations, instances | yes | yes |
 | AOV passes (`post.aov`) | yes | yes |
-| bloom, exposure, AgX looks, transparent film | yes | yes |
+| bloom, exposure, AgX looks, transparent film, float compositor | yes | yes |
 <!-- parity:end -->
 
 "no (warn)" means the scene loads and the feature is skipped with `{"ev":"warn","msg":…,"what":[…]}` on stderr.
@@ -494,6 +500,7 @@ One line per frame. Everything that changes **persists** in following frames.
 - `--video <out.avi|out.y4m>` on `lampiao render`: writes pure-Rust MJPEG `.avi` or YUV4MPEG2 `.y4m` video without ffmpeg.
 - `"audio"`: list of audio tracks (`path` WAV PCM 16-bit or `tone_hz`, `start`, `duration`, `volume`, `pan`, `fade_in`, `fade_out`) mixed to 48 kHz stereo `audio.wav`.
 - `lampiao edit <edit.json> --out <dir>`: non-linear sequencer with `color`, `image`, `sequence` and `text` clips, `fade_in`/`fade_out`/`wipe` transitions, burned-in `.srt` subtitles, audio mixdown and optional `.avi`/`.y4m` output.
+- `lampiao edit-scene <scene.json> --patch <patch.json> --out <out.json>`: applies an RFC 7396 JSON Merge Patch to `scene.json` and validates the result against the scene schema.
 - `width`/`height`/`out`: only for this frame (covers). With `format` `jpg`, `out` ending in `.png` writes PNG with alpha;
   with the other formats `out` must end in the format's extension (`.png` for png16, `.exr` for exr).
 - `cam.fstop` enables depth of field (f/, focus at target); `cam.focus` = focus distance in m

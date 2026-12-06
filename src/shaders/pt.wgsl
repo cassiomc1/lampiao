@@ -74,6 +74,8 @@ struct Mat {
 const PI: f32 = 3.14159265;
 const F_CAM: u32 = 1u;
 const F_SHADOW: u32 = 2u;
+const F_HOLDOUT: u32 = 4u;
+const F_SHADOW_CATCHER: u32 = 8u;
 const BIG: f32 = 1e30;
 const TEX_SIDE: u32 = 1024u;
 
@@ -1157,7 +1159,7 @@ fn direct_vol(p: vec3f, rd: vec3f, g: f32) -> vec3f {
     return acc * wgt;
 }
 
-fn direct(s: Surf, v: vec3f) -> vec3f {
+fn direct(s: Surf, v: vec3f, o_grp: u32) -> vec3f {
     let nl = u32(u.res.w);
     if (nl == 0u) { return vec3f(0.0); }
     // até 8 luzes: todas; mais: uma sorteada (peso = nº de luzes)
@@ -1169,6 +1171,8 @@ fn direct(s: Surf, v: vec3f) -> vec3f {
         let l = lights[k];
         let t = u32(l.pos.w);
         if (t == 4u) { continue; }
+        let l_grp = u32(max(l.spot.z - 1.0, 0.0) + 0.5);
+        if (l_grp != o_grp) { continue; }
         var ld: vec3f; var e: vec3f; var dist = BIG;
         if (t == 2u) {   // sol: direção espalhada no disco angular (`size` = ângulo, rad)
             let fr = frame_of(-l.dir.xyz);
@@ -1415,6 +1419,40 @@ fn path(px: vec2f) -> vec4f {
             if (skips > 32u) { break; }
             continue;
         }
+        let t_flags = u32(tatt[hh.tri].o0.w);
+        let o_grp = u32(tatt[hh.tri].g0.w + 0.5);
+        if ((t_flags & F_HOLDOUT) != 0u) {
+            if (bounce == 0u) {
+                col = vec3f(0.0); alpha = 0.0;
+                a_alb = vec3f(1.0); a_nrm = s.n; a_dep = hh.t; a_dif = 0.0;
+            }
+            break;
+        }
+        if ((t_flags & F_SHADOW_CATCHER) != 0u && bounce == 0u) {
+            var lit = 0.0; var tot = 0.0;
+            let po_sc = s.p + s.ng * 1e-3 * max(1.0, length(s.p) * 1e-3);
+            let nl_sc = u32(u.res.w);
+            for (var k = 0u; k < nl_sc; k++) {
+                let l = lights[k];
+                let lt = u32(l.pos.w);
+                if (lt == 4u) { continue; }
+                let l_grp = u32(max(l.spot.z - 1.0, 0.0) + 0.5);
+                if (l_grp != o_grp) { continue; }
+                var ld: vec3f; var dist = BIG;
+                if (lt == 2u) { ld = normalize(-l.dir.xyz); }
+                else { let dv = l.pos.xyz - s.p; dist = length(dv); ld = dv / max(dist, 1e-6); }
+                let ndl = max(dot(s.n, ld), 0.0);
+                if (ndl <= 0.0) { continue; }
+                let wl = lum(l.col.rgb) * ndl;
+                tot += wl;
+                let tr = select(vec3f(1.0), shadow_tr(po_sc, ld, dist), l.col.w > -1.5);
+                lit += wl * lum(tr);
+            }
+            col = vec3f(0.0);
+            alpha = select(0.0, clamp(1.0 - lit / max(tot, 1e-6), 0.0, 1.0), tot > 1e-6);
+            a_alb = vec3f(1.0); a_nrm = s.n; a_dep = hh.t; a_dif = 0.0;
+            break;
+        }
         let v = -rd;
         if (bounce == 0u) {
             a_alb = select(s.albedo, vec3f(1.0), s.transm > 0.5 || s.unlit);
@@ -1443,7 +1481,7 @@ fn path(px: vec2f) -> vec4f {
             col += clampc(thr * s.emission * em_mis, u.prm.w);
         }
         if (s.unlit) { break; }
-        let dl = thr * direct(s, v);
+        let dl = thr * direct(s, v, o_grp);
         if (bounce == 0u) { col += dl; } else { col += clampc(dl, u.prm.w); }
         let use_mis = mats[s.mat].g.y <= 0.5 && s.transm * (1.0 - s.metal) <= 0.5;
         if (use_mis && u.env.w > 0.5) {
@@ -1486,6 +1524,13 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3u) {
     var acc = vec4f(0.0);
     var x0 = vec4f(0.0); var x1 = vec4f(0.0); var x2 = vec4f(0.0);
     if (ps.base > 0u) { acc = accum[ix]; x0 = aux[ix * 3u]; x1 = aux[ix * 3u + 1u]; x2 = aux[ix * 3u + 2u]; }
+    if (ps.base >= 8u && u.mb3.w > 0.0 && x1.w >= 8.0) {
+        let n_prev = x1.w;
+        let mean = x2.x / n_prev;
+        let var_ = max(x2.y / n_prev - mean * mean, 0.0);
+        let se = sqrt(var_ / n_prev) / max(mean, 0.05);
+        if (se < u.mb3.w) { return; }
+    }
     for (var k = 0u; k < ps.count; k++) {
         let si = ps.base + k;
         rng = pcg(gid.x + pcg(gid.y + pcg(si + pcg(u32(u.prm.z)))));
@@ -1571,7 +1616,8 @@ fn dn_out(@builtin(global_invocation_id) gid: vec3u) {
     let w = u32(u.res.x); let h = u32(u.res.y);
     if (gid.x >= w || gid.y >= h) { return; }
     let ix = gid.y * w + gid.x;
-    let a = accum[ix].a / max(u.res.z, 1.0);
+    let n_s = select(max(u.res.z, 1.0), max(aux[ix * 3u + 1u].w, 1.0), u.mb3.w > 0.0);
+    let a = accum[ix].a / n_s;
     textureStore(out_tex, vec2i(gid.xy), vec4f(ink(gid.xy, dn_src[ix].rgb * alb_of(ix)), a));
 }
 
@@ -1697,6 +1743,8 @@ fn ink(g: vec2u, c: vec3f) -> vec3f {
 fn resolve(@builtin(global_invocation_id) gid: vec3u) {
     let w = u32(u.res.x); let h = u32(u.res.y);
     if (gid.x >= w || gid.y >= h) { return; }
-    let a = accum[gid.y * w + gid.x] / max(u.res.z, 1.0);
+    let ix = gid.y * w + gid.x;
+    let n_s = select(max(u.res.z, 1.0), max(aux[ix * 3u + 1u].w, 1.0), u.mb3.w > 0.0);
+    let a = accum[ix] / n_s;
     textureStore(out_tex, vec2i(gid.xy), vec4f(ink(gid.xy, a.rgb), a.a));
 }

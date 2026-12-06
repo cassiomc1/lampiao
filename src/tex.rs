@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
 pub struct Tex {
+    #[allow(dead_code)]
     pub tex: wgpu::Texture,
     pub view: wgpu::TextureView,
 }

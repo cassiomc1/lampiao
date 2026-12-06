@@ -450,6 +450,10 @@ pub struct PtFrame<'a> {
     pub cam_bg: [f32; 4],
     pub transparent: bool,
     pub denoise: bool,
+    /// passos do denoiser à-trous (padrão 3, até 5; item 3.13)
+    pub denoise_passes: u32,
+    /// tempo limite em segundos no path tracer (0 = sem limite; item 3.14)
+    pub time_limit: f32,
     /// tempo do quadro (s), para o nó `time`
     pub time: f32,
     /// borrão de movimento: olho e alvo na abertura do obturador e sua duração (s)
@@ -851,6 +855,7 @@ impl Pt {
         let b = self.bufs.as_ref().unwrap();
         let (ab, ba) = (&b.ab, &b.ba);
         let (gx, gy) = (w.div_ceil(8), h.div_ceil(8));
+        let t0 = std::time::Instant::now();
         // uma submissão por passe: evita estourar o tempo limite da GPU em quadros pesados
         for p in 0..passes {
             let mut enc = dev.create_command_encoder(&Default::default());
@@ -863,6 +868,9 @@ impl Pt {
                 cp.dispatch_workgroups(gx, gy, 1);
             }
             q.submit(Some(enc.finish()));
+            if f.time_limit > 0.0 && p + 1 < passes && t0.elapsed().as_secs_f32() >= f.time_limit {
+                break;
+            }
         }
         let mut enc = dev.create_command_encoder(&Default::default());
         {
@@ -883,7 +891,8 @@ impl Pt {
                 cp.dispatch_workgroups(gx, gy, 1);
                 let mut in_a = true;
                 cp.set_pipeline(&self.pipe_dn[1]);
-                for i in 0..DN_STEPS {
+                let dn_n = f.denoise_passes.clamp(1, DN_STEPS);
+                for i in 0..dn_n {
                     cp.set_bind_group(1, &self.pass_bind, &[(passes + i) * 256]);
                     cp.set_bind_group(2, if in_a { ab } else { ba }, &[]);
                     cp.dispatch_workgroups(gx, gy, 1);

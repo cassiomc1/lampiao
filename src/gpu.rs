@@ -297,15 +297,46 @@ pub fn main_src(graphs: &str) -> String {
     format!("{}\n{}\n{graphs}\n{}", include_str!("shaders/common.wgsl"), crate::nodes::LIB, include_str!("shaders/main.wgsl"))
 }
 
+/// Lista todos os adaptadores gráficos/CPU disponíveis no sistema (item 3.15).
+pub fn list_adapters() -> Vec<String> {
+    let inst = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::all(), ..Default::default() });
+    inst.enumerate_adapters(wgpu::Backends::all())
+        .into_iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let ai = a.get_info();
+            format!("[{i}] {} ({:?}, {:?})", ai.name, ai.backend, ai.device_type)
+        })
+        .collect()
+}
+
 impl Gpu {
     pub fn new(shadow_res: u32, graphs: &str) -> anyhow::Result<Gpu> {
-        let inst = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::PRIMARY, ..Default::default() });
-        let adapter = pollster::block_on(inst.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-        }))
-        .ok_or_else(|| anyhow::anyhow!("nenhuma GPU encontrada (no Linux/Colab instale o driver Vulkan: libnvidia-gl + vulkan ICD)"))?;
+        let pick = std::env::var("LAMPIAO_ADAPTER").ok();
+        let backends = if pick.is_some() { wgpu::Backends::all() } else { wgpu::Backends::PRIMARY };
+        let inst = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..Default::default() });
+        let adapter = match pick.as_deref() {
+            Some("cpu") | Some("software") => pollster::block_on(inst.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: None,
+                force_fallback_adapter: true,
+            })),
+            Some(sel) => {
+                let all = inst.enumerate_adapters(wgpu::Backends::all());
+                if let Ok(ix) = sel.parse::<usize>() {
+                    all.into_iter().nth(ix)
+                } else {
+                    let lo = sel.to_ascii_lowercase();
+                    all.into_iter().find(|a| a.get_info().name.to_ascii_lowercase().contains(&lo))
+                }
+            }
+            None => pollster::block_on(inst.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+            })),
+        }
+        .ok_or_else(|| anyhow::anyhow!("nenhuma GPU encontrada (no Linux/Colab instale o driver Vulkan: libnvidia-gl + vulkan ICD; use LAMPIAO_ADAPTER=cpu para fallback)"))?;
         let ai = adapter.get_info();
         let info = format!("{} ({:?}, {:?})", ai.name, ai.backend, ai.device_type);
         let mut limits = wgpu::Limits::default();

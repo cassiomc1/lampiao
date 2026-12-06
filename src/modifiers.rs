@@ -21,6 +21,7 @@ fn d_angle() -> f32 { 30f32.to_radians() }
 fn d_levels() -> u32 { 1 }
 fn d_one() -> f32 { 1.0 }
 fn d_mid() -> f32 { 0.5 }
+fn d_bevel_w() -> f32 { 0.1 }
 
 /// Direção do `displace` (`direction` do Blender).
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Default)]
@@ -146,6 +147,21 @@ pub enum Modifier {
         #[serde(default = "d_quality")]
         quality: u32,
     },
+    /// chanfra arestas por ângulo diedro ou peso de bevel (`segments`, `profile`, `clamp_overlap`)
+    Bevel {
+        #[serde(default = "d_bevel_w")]
+        width: f32,
+        #[serde(default = "d_levels")]
+        segments: u32,
+        #[serde(default = "d_mid")]
+        profile: f32,
+        #[serde(default = "d_angle")]
+        angle: f32,
+        #[serde(default = "d_true")]
+        clamp_overlap: bool,
+        #[serde(default)]
+        smooth: Option<bool>,
+    },
 }
 
 /// Distância da soldagem automática antes da pilha: fecha as costuras e polos das primitivas (que diferem no último
@@ -212,6 +228,20 @@ pub fn apply_with(m: &mut Mesh, mods: &[Modifier], height: Option<HeightFn>) -> 
                     quality: *quality,
                 },
             ),
+            Modifier::Bevel { width, segments, profile, angle, clamp_overlap, smooth } => {
+                *m = crate::bevel::bevel(
+                    m,
+                    &crate::bevel::BevelOpts {
+                        width: *width,
+                        segments: *segments,
+                        profile: *profile,
+                        angle: *angle,
+                        clamp_overlap: *clamp_overlap,
+                        smooth: *smooth,
+                    },
+                );
+                Ok(())
+            }
         };
         r.and_then(|_| m.validate().map_err(|e| anyhow::anyhow!(e))).map_err(|e| anyhow::anyhow!("modificador {i} ({md:?}): {e}"))?;
     }

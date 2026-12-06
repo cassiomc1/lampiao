@@ -24,6 +24,7 @@ pub fn src(graphs: &str) -> String {
 @group(0) @binding(4) var h_extra: texture_2d<f32>;
 @group(0) @binding(5) var h_bump: texture_2d<f32>;
 @group(0) @binding(6) var h_samp: sampler;
+@group(0) @binding(7) var<storage, read> ngp: array<vec4f>;   // entradas animadas dos grafos (valores da cena)
 fn n_img(slot: u32, uv: vec2f, lk: u32, c: NCtx) -> vec4f {{
     if (slot == 1u) {{ return textureSampleLevel(h_extra, h_samp, uv, 0.0); }}
     if (slot == 2u) {{ return textureSampleLevel(h_bump, h_samp, uv, 0.0); }}
@@ -66,10 +67,12 @@ pub struct HeightEval {
     pipe: wgpu::ComputePipeline,
     bgl: wgpu::BindGroupLayout,
     samp: wgpu::Sampler,
+    ngp: wgpu::Buffer,
 }
 
 impl HeightEval {
-    pub fn new(gpu: &Gpu, graphs: &str) -> HeightEval {
+    /// `ngp`: valores das entradas animadas dos grafos (o deslocamento usa os da cena, avaliados no carregamento)
+    pub fn new(gpu: &Gpu, graphs: &str, ngp: &[[f32; 4]]) -> HeightEval {
         let dev = &gpu.dev;
         let sm = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("height"), source: wgpu::ShaderSource::Wgsl(src(graphs).into()) });
         let buf = |b, ro| wgpu::BindGroupLayoutEntry {
@@ -99,6 +102,7 @@ impl HeightEval {
                 tex(4),
                 tex(5),
                 wgpu::BindGroupLayoutEntry { binding: 6, visibility: wgpu::ShaderStages::COMPUTE, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+                buf(7, true),
             ],
         });
         let pl = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("height"), bind_group_layouts: &[&bgl], push_constant_ranges: &[] });
@@ -110,7 +114,8 @@ impl HeightEval {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        HeightEval { pipe, bgl, samp }
+        let ngp = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("h_ngp"), contents: bytemuck::cast_slice(if ngp.is_empty() { &[[0f32; 4]][..] } else { ngp }), usage: wgpu::BufferUsages::STORAGE });
+        HeightEval { pipe, bgl, samp, ngp }
     }
 
     /// Altura do grafo `id` em cada vértice. `tex`: texturas do material (albedo, emissão, relevo), como no raster.
@@ -147,6 +152,7 @@ impl HeightEval {
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(tex[1]) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(tex[2]) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.samp) },
+                wgpu::BindGroupEntry { binding: 7, resource: self.ngp.as_entire_binding() },
             ],
         });
         let groups = (n as u32).div_ceil(64);
@@ -181,7 +187,7 @@ mod tests {
         )
         .unwrap();
         let name = "m".to_string();
-        let c = crate::nodes::compile(&[(&name, &m)]).unwrap();
+        let c = crate::nodes::compile(&[(&name, &m)], &Default::default()).unwrap();
         let s = src(&c.wgsl);
         let module = naga::front::wgsl::parse_str(&s).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&s)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).unwrap();
@@ -204,9 +210,9 @@ mod gpu_tests {
                 "o": {"type": "separate", "vector": "t.object"}, "m": {"type": "math", "op": "multiply", "a": "s.z", "b": "o.y"}}, "out": {"height": "m"}}"#).unwrap()),
         ];
         let list: Vec<(&String, &crate::scene::Material)> = mats.iter().map(|(n, m)| (n, m)).collect();
-        let c = crate::nodes::compile(&list).unwrap();
+        let c = crate::nodes::compile(&list, &Default::default()).unwrap();
         let gpu = Gpu::new(256, &c.wgsl).unwrap();
-        let he = HeightEval::new(&gpu, &c.wgsl);
+        let he = HeightEval::new(&gpu, &c.wgsl, &[]);
         let w = crate::tex::solid(&gpu.dev, &gpu.q, [255; 4], true);
         let inp: Vec<HIn> = (0..1000)
             .map(|i| {

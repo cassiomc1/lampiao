@@ -396,6 +396,8 @@ pub struct Curve {
 enum Target {
     Obj(usize, ObjField),
     Mat(String, MatField),
+    /// entrada de nó do grafo: material, nó, entrada, nº de componentes
+    Node(String, String, String, usize),
     Cam(CamField),
     Env(EnvField),
 }
@@ -442,12 +444,13 @@ fn dim(t: &Target) -> usize {
         Target::Mat(_, MatField::Base) => 3,
         Target::Cam(CamField::Pos | CamField::Target) => 3,
         Target::Env(EnvField::CamColor) => 3,
+        Target::Node(.., d) => *d,
         _ => 1,
     }
 }
 
 const PATHS_HELP: &str = "objects.<nome>.{loc,rot,scale,energy,emit_k,anim_t,hide,morph.<chave>,bones.<osso>.rot,bones.<osso>.loc}, \
-materials.<nome>.{base,rough,alpha,emit_k}, camera.{pos,target,lens,fstop,focus}, env.{world,exposure,dawn,env_rot,cam_color}";
+materials.<nome>.{base,rough,alpha,emit_k,nodes.<nó>.<entrada>}, camera.{pos,target,lens,fstop,focus}, env.{world,exposure,dawn,env_rot,cam_color}";
 
 fn parse_target(sc: &Scene, path: &str) -> anyhow::Result<Target> {
     let bad = || anyhow!("alvo \"{path}\" inválido (use {PATHS_HELP})");
@@ -494,6 +497,12 @@ fn parse_target(sc: &Scene, path: &str) -> anyhow::Result<Target> {
             Ok(Target::Obj(oi, f))
         }
         "materials" => {
+            if let Some((name, nr)) = rest.split_once(".nodes.") {
+                let m = sc.materials.get(name).ok_or_else(|| anyhow!("alvo \"{path}\": material \"{name}\" não existe"))?;
+                let (node, input) = nr.rsplit_once('.').ok_or_else(bad)?;
+                let d = crate::nodes::input_dim(m, node, input).with_context(|| format!("alvo \"{path}\""))?;
+                return Ok(Target::Node(name.to_string(), node.to_string(), input.to_string(), d));
+            }
             let (name, field) = rest.rsplit_once('.').ok_or_else(bad)?;
             ensure!(sc.materials.contains_key(name), "alvo \"{path}\": material \"{name}\" não existe");
             let f = match field {
@@ -1493,6 +1502,10 @@ pub fn apply(sc: &Scene, frames: &mut [Frame]) -> anyhow::Result<()> {
                         MatField::Alpha => d.alpha = Some(v[0]),
                         MatField::EmitK => d.emit_k = Some(v[0]),
                     }
+                }
+                Target::Node(m, n, i, d) => {
+                    let val = if *d == 1 { crate::scene::NVal::N(v[0]) } else { crate::scene::NVal::V(v3(&v)) };
+                    fr.mat.entry(m.clone()).or_default().nodes.entry(n.clone()).or_default().insert(i.clone(), val);
                 }
                 Target::Env(f) => {
                     let e = fr.env.get_or_insert_with(Default::default);

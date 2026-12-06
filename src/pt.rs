@@ -402,6 +402,8 @@ pub struct Pt {
     nodes: Option<wgpu::Buffer>,
     tpos: Option<wgpu::Buffer>,
     tdel: Option<wgpu::Buffer>,
+    /// entradas animadas dos grafos de nós (reescritas a cada quadro)
+    ngp: wgpu::Buffer,
     tatt: Option<wgpu::Buffer>,
     n_nodes: u32,
     n_tris: u32,
@@ -443,6 +445,8 @@ pub struct PtFrame<'a> {
     pub time: f32,
     /// borrão de movimento: olho e alvo na abertura do obturador e sua duração (s)
     pub mb: Option<(Vec3, Vec3, f32)>,
+    /// valores do quadro das entradas animadas dos grafos de nós
+    pub ngp: &'a [[f32; 4]],
     pub lights: &'a [LightU],
     pub mats: &'a [MatU],
     pub env_view: &'a wgpu::TextureView,
@@ -454,7 +458,7 @@ pub fn pt_src(graphs: &str) -> String {
 }
 
 impl Pt {
-    pub fn new(gpu: &Gpu, imgs: &[[Option<std::rc::Rc<Img>>; 3]], graphs: &str) -> anyhow::Result<Pt> {
+    pub fn new(gpu: &Gpu, imgs: &[[Option<std::rc::Rc<Img>>; 3]], graphs: &str, n_ngp: usize) -> anyhow::Result<Pt> {
         let dev = &gpu.dev;
         let have = dev.limits().max_storage_buffers_per_shader_stage;
         anyhow::ensure!(have >= 11, "path tracer/passes precisam de 11 buffers de armazenamento por estágio; esta GPU dá {have}");
@@ -492,6 +496,7 @@ impl Pt {
                 st(12, false),
                 st(13, false),
                 st(21, true),
+                st(22, true),
             ],
         });
         let dn_bgl = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("pt_dn"), entries: &[st(0, true), st(1, false)] });
@@ -607,6 +612,7 @@ impl Pt {
             tex_views.push((v, vs));
         }
         let layers = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("pt_layers"), contents: bytemuck::cast_slice(&layers), usage: wgpu::BufferUsages::STORAGE });
+        let ngp = dev.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_ngp"), size: n_ngp.max(1) as u64 * 16, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let sampler = dev.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
@@ -615,7 +621,7 @@ impl Pt {
             mipmap_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Ok(Pt { pipe_trace, pipe_resolve, pipe_dn, pipe_aov, dummy_out, dn_bgl, bufs: None, bgl, u_buf, pass_buf, pass_bind, pass_cap, nodes: None, tpos: None, tdel: None, tatt: None, n_nodes: 0, n_tris: 0, geo_sig: 0, lights, mats: None, tex_views, layers, accum: None, sampler, pass_bgl })
+        Ok(Pt { pipe_trace, pipe_resolve, pipe_dn, pipe_aov, dummy_out, dn_bgl, bufs: None, bgl, u_buf, pass_buf, pass_bind, pass_cap, nodes: None, tpos: None, tdel: None, ngp, tatt: None, n_nodes: 0, n_tris: 0, geo_sig: 0, lights, mats: None, tex_views, layers, accum: None, sampler, pass_bgl })
     }
 
     /// Envia a geometria (se mudou desde o último quadro, pela assinatura `sig`).
@@ -722,6 +728,9 @@ impl Pt {
             u.mb1 = [g0.x, g0.y, g0.z, dur];
         }
         q.write_buffer(&self.u_buf, 0, bytemuck::bytes_of(&u));
+        if !f.ngp.is_empty() {
+            q.write_buffer(&self.ngp, 0, bytemuck::cast_slice(f.ngp));
+        }
         let passes = spp.div_ceil(SPP_PER_PASS);
         if passes + DN_STEPS > self.pass_cap {
             self.pass_cap = (passes + DN_STEPS).next_power_of_two();
@@ -753,6 +762,7 @@ impl Pt {
                 wgpu::BindGroupEntry { binding: 1, resource: self.nodes.as_ref().unwrap().as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: self.tpos.as_ref().unwrap().as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 21, resource: self.tdel.as_ref().unwrap().as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 22, resource: self.ngp.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: self.tatt.as_ref().unwrap().as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 4, resource: self.mats.as_ref().unwrap().as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 5, resource: self.lights.as_entire_binding() },

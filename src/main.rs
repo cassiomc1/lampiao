@@ -112,6 +112,7 @@ uso:
   lampiao montar <plano.json> <saida.mp4> [--threads N]
       montagem final sem ffmpeg (só macOS): clipes → escala Lanczos + CAS, camada de legendas,
       voz + SFX + room-tone + música com sidechain, -14 LUFS, H.264 (VideoToolbox) + AAC (AudioToolbox)
+  lampiao version     versão, commit e contrato da ponte (JSON)
   lampiao spec        imprime o formato de entrada (para o agente ler)
   lampiao probe       mostra a GPU encontrada (JSON)
   lampiao mcp [--read-only] [--compact]
@@ -141,6 +142,11 @@ fn main() {
         Some("edit") => edit_cli(&a),
         Some("edit-scene") => edit_scene_cli(&a),
         Some("montar") => montar_cli(&a),
+        Some("version") | Some("--version") => {
+            // PONTE: versão do contrato ponte ↔ binário (segmentos, recibo --hash, partículas da ponte)
+            println!("{}", serde_json::json!({"versao": env!("CARGO_PKG_VERSION"), "git": env!("LAMPIAO_GIT"), "ponte": 3}));
+            Ok(())
+        }
         Some("look") => look_cli(&a),
         Some("check") => check_cli(&a),
         Some("measure") => measure_cli(&a),

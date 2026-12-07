@@ -23,6 +23,8 @@ congelados no 1º quadro em que o objeto aparece; nós de material arbitrários 
 malha (troca de texto por quadro não é seguida).
 """
 import bpy, sys, os, json, struct, math, runpy, subprocess, hashlib
+
+PONTE_VERSAO = 3   # contrato com o pipeline: 2 = correções de materiais/acessórios (#61); 3 = segmentos, recibo.json, partículas
 import mathutils
 
 AQUI = os.path.dirname(os.path.abspath(__file__))

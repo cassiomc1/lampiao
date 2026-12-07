@@ -45,6 +45,10 @@ cargo run --release --features gui -- ui
 cargo run --release --features gui -- ui tests/golden/basico/scene.json
 ```
 
+`lampiao init <dir> --preset product|arch|anim` creates `scene.json` and `frames.jsonl` without overwriting either existing path (including symlinks). Choose another directory if either already exists; unrelated files are left untouched. Invalid preset names fail before creating the directory.
+
+`lampiao watch scene.json --out preview.jpg --once` renders once and exits nonzero on load or render errors, including strict-oracle failures with `--strict`. Without `--once`, errors emit a `watch_error` JSON event and the watcher continues waiting for scene/frame file changes.
+
 - **Scene Format:** [`docs/FORMATO.md`](docs/FORMATO.md) (or `lampiao spec`) — meters, Z-up, radians, lens in mm.
 - **3D Studio GUI Guide:** [`docs/GUI.md`](docs/GUI.md) — Blender-style shortcuts (`G`/`R`/`S`, `Tab` mesh editing, pixel-exact picking with amber outline, 3D navigation cube, visual Shader & Geometry Node editor, Timeline, Sequencer, Undo/Redo, and explicit `Leve`/`Balanceado`/`Final` preview profiles).
 - **Architecture & Roadmap:** [`docs/ROTEIRO.md`](docs/ROTEIRO.md) and [`docs/PLANO.md`](docs/PLANO.md) (100% of Phases 0–7 implemented).

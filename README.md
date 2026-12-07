@@ -118,6 +118,28 @@ An optional pure-Rust 3D studio (`winit` + `egui` + `egui-wgpu` on `wgpu 23`) wi
 claude mcp add lampiao -- /path/to/lampiao/target/release/lampiao mcp
 ```
 
+### Background jobs without polling
+
+The full MCP tool list includes `job` with `submit`, `status`, `wait`, `collect`, `cancel`, and `list` actions. Submit expensive exports, renders, conditioning, or simulations, then wait for one job or a group instead of repeatedly requesting status. This workflow is inspired by [FormFrame](https://github.com/sungkue/FormFrame); the implementation uses Rust's standard library and adds no dependencies.
+
+Example `tools/call` parameters (replace the paths and use IDs returned by `submit`):
+
+```json
+{"name":"job","arguments":{"action":"submit","tool":"export","args":{"scene":"/absolute/scene.json","out":"/absolute/asset.glb"}}}
+{"name":"job","arguments":{"action":"wait","job_id":"j1","timeout_ms":30000}}
+{"name":"job","arguments":{"action":"wait","job_ids":["j1","j2"],"any":true,"timeout_ms":30000}}
+{"name":"job","arguments":{"action":"collect","job_id":"j1"}}
+```
+
+- Use exactly one of `job_id` or `job_ids` (1–128 distinct, nonempty IDs). Unknown or already-collected IDs fail validation.
+- The default waits for **all** targets; `any: true` returns when at least one is terminal. `done`, `error`, and `canceled` are terminal—not necessarily successful.
+- `timeout_ms` is an integer from 0 to 60,000, defaulting to 30,000. Zero returns immediately. A timeout never cancels the jobs.
+- The `job_wait` JSON payload contains ordered `jobs` status snapshots, `completed_ids`, `all_done`, and `timed_out`. Inspect each job's `ok`; timeout or job failure does not itself make the wait call a tool error. Use `collect` for output and to remove a terminal job from the registry.
+- Up to 16 waits can be outstanding on one connection. Waits release the registry lock and do not block subsequent ping/status/cancel requests. Responses can arrive out of order; match JSON-RPC IDs. Accepted waits retain their snapshots even if another request collects a target.
+- Keep stdin open and drain stdout while waiting. Input EOF interrupts unfinished waits with a tool error, without canceling jobs; ready/zero-timeout waits still return snapshots. Timeouts bound condition-variable waiting, not blocked transport writes.
+- Jobs are process-local and disappear when the server exits. `cancel` remains **logical cancellation**: it marks a running job canceled and discards its eventual result, but does not terminate its subprocess or undo files it writes. Completed success/failure results cannot be changed by cancellation.
+- `job` is not advertised in the six-tool `--compact` schema and remains blocked by `--read-only`. The CLI/SDK worker interface is separate from this MCP queue.
+
 ## Blender Migration Bridge & Coverage (optional)
 
 If you already have a Blender Python scene script, the bridge evaluates it in headless Blender (`blender -b`) and exports `scene.json` + `frames.jsonl` (using [`py/lampiao_translate.py`](py/lampiao_translate.py)):
@@ -145,10 +167,10 @@ python3 py/lampiao_coverage.py <folder_or_script>
 ## Tests
 
 ```bash
-# Headless unit tests (162 tests, 0 compiler warnings)
+# Headless unit tests
 cargo test --release
 
-# Unit tests including GUI modules (169 tests, 0 compiler warnings)
+# Unit tests including GUI modules
 cargo test --release --features gui
 
 # GPU golden suite (33 scenes) + polygon mesh roundtrip check

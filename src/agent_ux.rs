@@ -127,7 +127,9 @@ const SPEC_MCP: &str = r#"# Lampião Topic: mcp
 Run: `lampiao mcp [--read-only] [--compact]` (JSON-RPC 2.0 stdio).
 - `--compact`: 6 cohesive tools (< 900 tokens): `inspect`, `edit_scene`, `tx`, `render`, `export`, `spec`.
 - Fused `edit_scene`: pass optional `look_out`, `check: true`, `export_out`, `auto_tx: true` to edit + auto-checkpoint + verify + preview in 1 turn, with delta-first diff + `sync` hash.
-- Async jobs: `job_submit` (render/bake_sim/condition), `job_status`, `job_collect`, `job_cancel`.
+- Async jobs: use the `job` tool with `action`: `submit|status|wait|collect|cancel|list` (full schema only; blocked by `--read-only`).
+- `job` + `action: "wait"`: pass exactly one `job_id` or `job_ids` (1..128 unique IDs), optional `any: true`, and integer `timeout_ms` (0..60000, default 30000). Returns ordered `jobs`, `completed_ids`, `all_done`, `timed_out`; done/error/canceled are terminal. Wait never collects output or cancels jobs on timeout.
+- Up to 16 concurrent waits keep MCP ping/status/cancel responsive; match responses by JSON-RPC ID, keep stdin open, and drain stdout. Input EOF interrupts unfinished waits. `cancel` is logical (does not stop the subprocess); jobs exist only within the server process.
 - Warm worker: `lampiao worker` reuses the `wgpu` GPU context across JSON-lines commands.
 - GUI collaboration: MCP `look`/`render` writes `.lampiao_presence.json` so `lampiao ui` draws Agent Presence Frusta.
 "#;

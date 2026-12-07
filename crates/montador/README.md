@@ -16,6 +16,7 @@ Montagem final do vídeo **sem ffmpeg**, só no macOS. Faz o mesmo que o passo `
 | cadeia da voz | `highpass=80,acompressor=...` | biquad RBJ + porte de `compressor()` (af_sidechaincompress.c) |
 | room-tone | `anoisesrc=color=brown` (semente aleatória) | mesmo filtro marrom, **semente fixa** (determinístico) |
 | música | `-stream_loop -1`, `afade`, `sidechaincompress` | loop, fades lineares, mesmo compressor com a voz de chave |
+| mixagem | `amix=inputs=4:normalize=0` (voz mono na 1ª entrada → mix **mono**: SFX/música entram como 0,5·(L+R)) | igual por padrão (`audio.mix_mono: true`); `false` dá estéreo de verdade |
 | loudness | `loudnorm=I=-14:TP=-1.5` (dinâmico, 1 passada) | ganho estático medido com `ebur128` + limitador de pico com lookahead (teto TP−0,7 dB antes do AAC) |
 | codificação | libx264 CRF 16 (segmentos) + CRF 18 (final) | VideoToolbox H.264 High, 1 geração só (6 Mb/s padrão) |
 | AAC | `aac` nativo (trava no ffmpeg 9.1) | AudioToolbox AAC-LC 192 kb/s; priming do `kAudioConverterPrimeInfo` no `elst` + `sgpd/sbgp roll` |
@@ -53,7 +54,7 @@ são no hardware). Para depuração: `MONTAR_PCM_DEBUG=arq.f32` grava o PCM fina
     "room_tone": {"amp": 0.010, "lowpass": 800, "vol": 0.1, "semente": 2026},
     "musica": {"src": "musica.wav", "vol": 0.22, "fade_in": 1.0, "fade_out": 2.5, "loop": true,
                "sidechain": {"threshold": 0.03, "ratio": 6, "attack": 40, "release": 450}},
-    "lufs": -14.0, "tp": -1.5, "bitrate": 192000
+    "lufs": -14.0, "tp": -1.5, "bitrate": 192000, "mix_mono": true
   }
 }
 ```

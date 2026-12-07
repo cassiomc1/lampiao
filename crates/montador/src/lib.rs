@@ -78,6 +78,10 @@ pub struct PlanoAudio {
     pub tp: f64,
     #[serde(default = "aac_padrao")]
     pub bitrate: u32,
+    /// reproduz o `amix` do ffmpeg da skill: com a voz mono na 1ª entrada a mixagem sai em mono
+    /// (SFX e música somados 0,5·(L+R)). `false` = estéreo de verdade.
+    #[serde(default = "verdadeiro")]
+    pub mix_mono: bool,
 }
 fn lufs_padrao() -> f64 { -14.0 }
 fn tp_padrao() -> f64 { -1.5 }

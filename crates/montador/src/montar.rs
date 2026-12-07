@@ -48,6 +48,7 @@ fn montar_audio(p: &Plano) -> Result<AudioPronto> {
             voz = v.pop().unwrap();
         }
     }
+    grava("vozp", &[&voz])?;
     let voz_st = audio::estereo(vec![voz]);
 
     // SFX (stem estéreo)
@@ -88,10 +89,20 @@ fn montar_audio(p: &Plano) -> Result<AudioPronto> {
             mu[0][i] *= g;
             mu[1][i] *= g;
         }
+        grava("mus_pre", &[&mu[0], &mu[1]])?;
         if let Some(sc) = &m.sidechain { audio::comprimir(&mut mu, &voz_st, comp(sc)); }
+        grava("mus", &[&mu[0], &mu[1]])?;
         for k in 0..2 { for (x, s) in mix[k].iter_mut().zip(&mu[k]) { *x += s; } }
     }
 
+    if a.mix_mono {
+        // como o amix do ffmpeg com a voz mono na 1ª entrada: tudo é somado em mono (estéreo → mono
+        // a -3 dB por canal) e duplicado nos dois lados
+        let r = std::f32::consts::FRAC_1_SQRT_2;
+        let m: Vec<f32> = mix[0].iter().zip(&mix[1]).map(|(l, rr)| (l + rr) * r * r).collect();
+        mix = vec![m.clone(), m];
+    }
+    grava("mix", &[&mix[0], &mix[1]])?;
     // loudness: ganho estático até o alvo + limitador de true peak com folga para o AAC
     let teto = a.tp - 0.7;
     let (i0, _) = audio::medir(&mix[0], &mix[1])?;

@@ -69,6 +69,9 @@ pub struct PlanoAudio {
     pub voz: Vec<Fala>,
     #[serde(default)]
     pub sfx: Vec<Efeito>,
+    /// outras faixas somadas no mix final sem processamento (ex.: vinheta.mp3)
+    #[serde(default)]
+    pub extras: Vec<Efeito>,
     pub voz_proc: Option<VozProc>,
     pub room_tone: Option<RoomTone>,
     pub musica: Option<Musica>,
@@ -139,6 +142,9 @@ pub struct Musica {
     pub fade_out: f64,
     #[serde(default = "verdadeiro")]
     pub r#loop: bool,
+    /// início da música em s (`adelay`); duração e fades contam a partir daqui
+    #[serde(default)]
+    pub ini: f64,
     pub sidechain: Option<CompJson>,
 }
 

@@ -72,22 +72,25 @@ fn montar_audio(p: &Plano) -> Result<AudioPronto> {
     }
     if let Some(m) = &a.musica {
         let c = audio::estereo(audio::carregar_48k(&m.src)?);
+        // como `atrim=0:(dur-ini),afade...,adelay=ini`: a música (e seus fades) ocupa [ini, dur)
+        let ini = amostra(m.ini).min(n);
+        let nm = n - ini;
         let mut mu = vec![vec![0f32; n], vec![0f32; n]];
         for k in 0..2 {
             let src = &c[k];
             if src.is_empty() { continue; }
-            for i in 0..n {
-                mu[k][i] = if i < src.len() { src[i] } else if m.r#loop { src[i % src.len()] } else { 0.0 };
+            for j in 0..nm {
+                mu[k][ini + j] = if j < src.len() { src[j] } else if m.r#loop { src[j % src.len()] } else { 0.0 };
             }
         }
         let fi = (m.fade_in * TAXA as f64) as usize;
         let fo = (m.fade_out * TAXA as f64) as usize;
-        for i in 0..n {
+        for j in 0..nm {
             let mut g = m.vol;
-            if fi > 0 && i < fi { g *= i as f32 / fi as f32; }
-            if fo > 0 && i + fo >= n { g *= ((n - i) as f32 / fo as f32).clamp(0.0, 1.0); }
-            mu[0][i] *= g;
-            mu[1][i] *= g;
+            if fi > 0 && j < fi { g *= j as f32 / fi as f32; }
+            if fo > 0 && j + fo >= nm { g *= ((nm - j) as f32 / fo as f32).clamp(0.0, 1.0); }
+            mu[0][ini + j] *= g;
+            mu[1][ini + j] *= g;
         }
         grava("mus_pre", &[&mu[0], &mu[1]])?;
         if let Some(sc) = &m.sidechain { audio::comprimir(&mut mu, &voz_st, comp(sc)); }
@@ -95,6 +98,11 @@ fn montar_audio(p: &Plano) -> Result<AudioPronto> {
         for k in 0..2 { for (x, s) in mix[k].iter_mut().zip(&mu[k]) { *x += s; } }
     }
 
+    // faixas extras (vinheta etc.), somadas como entradas a mais do amix final
+    for e in &a.extras {
+        let c = audio::estereo(audio::carregar_48k(&e.src)?);
+        for k in 0..2 { audio::somar(&mut mix[k], &c[k], amostra(e.ini), e.vol); }
+    }
     if a.mix_mono {
         // como o amix do ffmpeg com a voz mono na 1ª entrada: tudo é somado em mono (estéreo → mono
         // a -3 dB por canal) e duplicado nos dois lados

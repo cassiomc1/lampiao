@@ -22,7 +22,7 @@ pub fn carregar(path: &str) -> Result<(u32, Planar)> {
     let mss = MediaSourceStream::new(Box::new(f), Default::default());
     let mut hint = Hint::new();
     if let Some(e) = std::path::Path::new(path).extension().and_then(|e| e.to_str()) { hint.with_extension(e); }
-    let pr = symphonia::default::get_probe().format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default()).with_context(|| format!("formato de {path}"))?;
+    let pr = symphonia::default::get_probe().format(&hint, mss, &FormatOptions { enable_gapless: true, ..Default::default() }, &MetadataOptions::default()).with_context(|| format!("formato de {path}"))?;
     let mut fmt = pr.format;
     let trilha = fmt.default_track().context("sem trilha de áudio")?;
     let id = trilha.id;

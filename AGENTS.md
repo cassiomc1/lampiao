@@ -3,32 +3,31 @@
 Lampião is headless-first by default: everything is input file → command → output files + JSON on stderr (an optional
 minimalist dark-theme 3D GUI is available via `--features gui` with `lampiao ui [scene.json]` and hot-reloads changes on disk).
 
-1. `lampiao spec` prints the full format (`docs/FORMATO.md`), including the material node table.
-2. Build `scene.json` (full scene) and `frames.jsonl` (one line per frame, only what changes; changes persist).
-   For a Blender scene script: `blender -b -P py/lampiao_blender.py -- <script.py> --out <folder> -- <script args>`
-   (point the script's own outputs to a scratch folder: it receives provisional 1×1 JPEGs).
+1. `lampiao spec [--topic core|materials|modifiers|anim|physics|render|export|mcp|all]` prints the format (use `--topic core` for ~900 tokens). Use `lampiao doctor` to check GPU/tools, `lampiao init <dir>` to scaffold, `lampiao skills install` to install the bundled `SKILL.md`, and `lampiao watch` for headless hot-reload.
+2. Build `scene.json` (full scene; supports `units`: `m|cm|mm|in|ft`, `post.look`: `agx_punchy|agx|khronos_neutral`, material `dispersion`, audio-reactive drivers `audio.low/mid/high/energy`, `inertialize(...)`) and `frames.jsonl` (one line per frame, only what changes; changes persist). Typed SDKs in `sdk/python/lampiao.py` and `sdk/ts/lampiao.ts`.
+   For a Blender scene: pass `.blend` directly to `lampiao render file.blend` (cached via `py/lampiao_blender.py`) or run `blender -b -P py/lampiao_blender.py -- <script.py> --out <folder> -- <script args>`.
    Materials can have `preset` (32 calibrated PBR presets, or direct `"mat": "preset:brushed_steel"` — list with
-   `lampiao presets`), inline `shader` shorthand (`"g=noise(pos*6); rough=0.1+g*0.5"`), or full `nodes` + `out` JSON
-   graphs in both engines (`raster` and `path`). Objects support relational `place` (`{"on": "floor", "align": {"x": "center"}}`)
+   `lampiao presets`), inline `shader` shorthand (`"g=noise(pos*6); rough=0.1+g*0.5"`), full `nodes` + `out` JSON
+   graphs in both engines (`raster` and `path`), or be exported standalone via `lampiao export-shader`. Objects support relational `place` (`{"on": "floor", "align": {"x": "center"}}`)
    and semantic edge `selector` (`top`, `bottom`, `sides`, `vertical`, `top_rim`, `bottom_rim`, `outer_rim`) in `bevel`/`crease`. See `docs/FORMATO.md`.
-3. Run `lampiao render scene.json frames.jsonl --out <folder> [--strict]` and read stderr line by line:
+3. Run `lampiao render scene.json frames.jsonl --out <folder> [--profile previs|balanced|final|path_fast|path] [--video out.mp4|out.avi|out.y4m] [--strict]` and read stderr line by line:
    `{"ev":"load"}` → `{"ev":"frame"}`… → `{"ev":"done","ms_per_frame":..}`; `{"ev":"error","msg":..}` with non-zero exit code.
-   `--strict` evaluates mathematical render oracle invariants (exposure, contrast, edge energy, NaNs).
+   `--strict` evaluates the 9-invariant mathematical & spatial render oracle (exposure, contrast, edge energy, NaNs, camera clearance, wall clipping, framing, hero occlusion via `depth`/`object` AOVs).
    In `load`, `ms` includes node graph compilation + GPU shader compile (notice scenes with many graph materials).
-4. Need the scene as a model file (another tool, Blender, a 3D printer, QuickLook)? `lampiao export scene.json frames.jsonl
-   --frame N --out x.glb|x.obj|x.ply|x.stl|x.3mf|x.usda|x.usdz [--quantize]` writes it as evaluated at frame N (`--quantize`
-   enables `KHR_mesh_quantization` in `.glb`); use `lampiao condition` for weld/LODs/CoACD convex hulls/inertia/stability,
-   `lampiao draw` for 4-view dimensioned SVG blueprints, `lampiao trace` for PNG→Bezier 2D curves, and `lampiao check-level`
+4. Need the scene as a model file (another tool, Blender, a 3D printer, QuickLook, MuJoCo/ROS/Godot)? `lampiao export scene.json frames.jsonl
+   --frame N --out x.glb|x.obj|x.ply|x.stl|x.3mf|x.usda|x.usdz|x.xml|x.urdf|x.tscn|- [--quantize] [--validate]` writes it as evaluated at frame N (`--quantize`
+   enables full `KHR_mesh_quantization` i16/i8/u16 in `.glb`; `--validate` runs glTF 2.0 spec validation); use `lampiao condition` for weld/LODs/CoACD convex hulls/`--stabilize`/`--fair`/`--section`/self-intersections/wall thickness, `lampiao batch` for multi-core batch export,
+   `lampiao draw` for 4-view dimensioned SVG blueprints, `lampiao trace` for PNG→Bezier 2D curves, `lampiao check --anim` for animation lint, and `lampiao check-level`
    for voxel leak/navmesh/A*/LOS checks.
-5. Check results by images (`lampiao look --views iso,front,right,top` or temporal `--frames 1,8,16 --strict`), not just by exit code.
+5. Check results by images (`lampiao look --views iso,front,right,top [--lens pbr|clay|zebra|curvature]` or temporal `--frames 1,8,16 --strict`), not just by exit code. `look` also writes `.lampiao_presence.json` so `lampiao ui` displays Agent Presence Frusta (alongside `review.json` 3D pins and `.lampiao_selection.json`).
 
-As an MCP server: `lampiao mcp [--read-only] [--compact]` (stdio) exposes `spec`, `probe`, `presets`, `inspect`, `check`
-(with pairwise contact graph, Euler genus, exact Blow & Binstock inertia, and stability), `measure`, `look` (returns a
-labeled multi-angle or temporal JPEG contact sheet inline + render oracle), `stage`, `render` (`--video`, `--strict`),
-`snapshot`, `export` (`.glb`/`.3mf`/`.usdz`/`.obj`/`.ply`/`.stl` + `--quantize`), `bake` (`albedo|normal|ao|rough|emit|orm`),
-`bake_sim`, `condition`, `draw`, `trace`, `check_level`, `edit`, `edit_scene`, `tx` (O(1) in-memory transactional snapshots:
-`save|rollback|diff|list`), and modular voxel/Blockbench tools; `--compact` exposes a 6-tool schema (< 900 tokens). Use
-`lampiao worker` for persistent JSON-lines execution. Plus MCP prompts (`product_render`, `game_asset`, `print_ready`,
+As an MCP server: `lampiao mcp [--read-only] [--compact]` (stdio) exposes `spec` (with `topic`), `probe`, `doctor`, `presets`, `inspect`, `check`
+(with `--anim`, pairwise contact graph, Euler genus, exact Blow & Binstock inertia, and stability), `measure`, `look` (returns a
+labeled multi-angle or temporal JPEG contact sheet inline + diagnostic `lens` + render oracle), `stage`, `render` (`--profile`, `--video`, `--strict`),
+`snapshot`, `export` (`.glb`/`.3mf`/`.usdz`/`.obj`/`.ply`/`.stl`/`.xml`/`.urdf`/`.tscn` + `--quantize` + `--validate`), `bake` (`albedo|normal|ao|rough|emit|orm`),
+`bake_sim`, `condition`, `draw`, `trace`, `check_level`, `edit`, fused `edit_scene` (with `auto_tx`, `expected_sync` staleness guard, inline `check`/`look_out`/`export_out` + `sync` hash), `tx` (O(1) in-memory transactional snapshots:
+`save|rollback|diff|list`), `job` (async queue: `submit|status|collect|cancel|list`), and modular voxel/Blockbench tools; `--compact` exposes a 6-tool schema (< 900 tokens). Use
+`lampiao worker` for warm-GPU persistent JSON-lines execution. Plus MCP prompts (`product_render`, `game_asset`, `print_ready`,
 `review_scene`, `voxel_character`) and resources (`lampiao://spec`, `lampiao://probe`); use absolute paths.
 
 Animation: besides per-frame values in frames.jsonl, `scene.json` can carry `"anim"` keyframe curves (bezier, easings,

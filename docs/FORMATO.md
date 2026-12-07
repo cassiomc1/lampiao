@@ -140,6 +140,22 @@ from height texture (UV or box), procedural plaster, and GLB normal maps. Same l
 
 "no (warn)" means the scene loads and the feature is skipped with `{"ev":"warn","msg":…,"what":[…]}` on stderr.
 
+### triangle budget (raster)
+
+The raster engine is not limited by Blender/EEVEE's practical ceiling (~250k triangles per shot). Measured on an
+Apple M2 (8 GB), `ss: 2`, one shadowed sun, camera orbiting, 24 frames (`lampiao render`, `ms_per_frame`):
+
+| visible triangles | 1280×720 | 1920×1080 |
+|---|---|---|
+| 250k | 34 ms | 46 ms |
+| 1M | 108 ms | 170 ms |
+| 3M | 213 ms | 339 ms |
+
+Recommended per-shot budgets for QA gates (`lampiao check --max-tris N`, `QA_MAX_TRIS` in the Blender bridge):
+**1.5M at 720p drafts and 1080p finals** (≈ 0.25 s/frame on M2, ~1 h for a 5 min video at 24 fps) and **3M as a hard
+ceiling** (memory on 8 GB machines, not speed, becomes the limit). Vertical 1080×1920 costs the same as 1920×1080.
+`--profile game` keeps its own 100k default. `path` (path tracing) cost grows with samples, not triangles (BVH).
+
 ### passes (AOV), both engines
 
 ```json
@@ -494,6 +510,12 @@ One line per frame. Everything that changes **persists** in following frames.
 
 - `t`: time in seconds (rain, GLB animation, `time` node); default `f / fps`.
 - `env.world`: sky strength; `dawn`: blend with `dawn_color`; `env_rot`: HDRI rotation (rad); `exposure`: stops.
+- Frames are **cumulative**: a line only carries what changed. To isolate one frame keep the whole file and use
+  `--only N-N`; a frame where nothing is visible renders the background and emits `{"ev":"aviso","f":N,"msg":…}`.
+- `out` (absolute path) wins over `--out`. With `render --out-force` only its file name is kept, inside `--out`
+  (test renders never overwrite production frames).
+- `render --hash` emits `{"ev":"frame_out","path":…,"sha256":…}` on stderr for every file written, so callers can
+  rebuild receipts without re-reading the frames.
 
 ### compositor, video & audio (Phase 6)
 
@@ -547,6 +569,16 @@ project point that uses another program — a new scene goes straight into `scen
 
 `bpy.ops.render.render` becomes an exporter of the evaluated frame state: transforms (F-Curves, constraints, parenting), visibility, camera (lens, DOF), lights, materials (Principled/Emission/cel; textures), world (HDRI, Light Path "Is Camera Ray"), AgX look, bone pose of any armature (including code-built ones) and shape key weights. Common meshes become `prim: raw`; armatures (with child meshes) and meshes with shape keys become rest-pose GLB + `bones`/`morph` per frame. `add_ink` outline shells become post outline (`post.outline`). The path requested by the script gets a temporary 1×1 JPEG (the script can check the file); `--no-lugar` makes lampião write real frames there.
 Limits: animated modifiers other than armature/shape keys come out frozen; arbitrary material nodes (noise, procedural wood) become average color; per-frame 3D text change is not tracked.
+
+- **Several scenes per process:** when the script resets Blender (`wm.read_factory_settings` / `read_homefile` /
+  `open_mainfile`) the bridge closes a segment: `scene-NN.json` + `frames-NN.jsonl` (index in `segmentos.json`), all
+  rendered at the end. If the script fails, the complete segments are rendered and the interrupted one is dropped.
+- **Receipt:** real frame hashes go to `recibo.json` (`{path: sha256}`, from `render --hash`).
+- **Particles:** an EMPTY with a custom property `lampiao_particles` (JSON of a `particles` object; `mat` = Blender
+  material name) becomes a GPU-instanced emitter centred on the EMPTY (snow, rain, dust). Negative `start` prewarms.
+- **Look:** view transform `Khronos PBR Neutral` maps to `khronos_neutral` (keeps saturated emission hue);
+  env `LAMPIAO_LOOK` overrides it.
+- Procedural textures with an unlinked Vector use `generated` coordinates, as in Blender.
 
 ## Agent Extensions (Presets, Shader Shorthand, Placement, Conditioning & Verification)
 

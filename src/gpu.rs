@@ -985,7 +985,9 @@ impl Gpu {
         if let Some(mb) = &self.mats_buf {
             q.write_buffer(mb, 0, bytemuck::cast_slice(mats));
         }
-        if inst.len() > self.inst_cap {
+        // quadro sem nenhum objeto visível (ex.: frames.jsonl isolado, sem o histórico que liga os objetos):
+        // o buffer ainda precisa existir; desenha só o fundo em vez de panic
+        if inst.len() > self.inst_cap || self.inst_buf.is_none() {
             self.inst_cap = (inst.len() * 3 / 2).max(1024);
             self.inst_buf = Some(self.dev.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("inst"),

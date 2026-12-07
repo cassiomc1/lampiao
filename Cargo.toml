@@ -26,6 +26,9 @@ egui-winit = { version = "0.30", default-features = false, features = ["links", 
 egui-wgpu = { version = "0.30", optional = true }
 rfd = { version = "0.15", optional = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+lampiao-montador = { path = "crates/montador" }
+
 [features]
 default = []
 gui = ["dep:winit", "dep:egui", "dep:egui-winit", "dep:egui-wgpu", "dep:rfd"]

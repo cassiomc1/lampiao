@@ -90,6 +90,11 @@ def _lit(sock):
     return round(float(v), 5)
 
 
+def _ligada(node, nome):
+    """Entrada `nome` ligada a outro nó? Vetor de textura sem ligação usa a coordenada padrão (generated)."""
+    return any(x.is_linked for x in node.inputs if x.name == nome)
+
+
 def translate_node_tree(sh, mat_dict, img_path_fn=None):
     """Traduz os nós ligados a um BSDF Principled/Diffuse/Glossy para `mat_dict['nodes']` + `mat_dict['out']`.
 
@@ -157,13 +162,15 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
             d = {'type': 'noise'}
             for bk, lk in [('Vector', 'vector'), ('Scale', 'scale'), ('Detail', 'detail'),
                            ('Roughness', 'roughness'), ('Distortion', 'distortion'), ('Lacunarity', 'lacunarity')]:
+                if bk == 'Vector' and not _ligada(node, 'Vector'):
+                    continue   # sem ligação = coordenada generated (padrão do lampião), não [0,0,0]
                 v = inp(bk)
                 if v is not None:
                     d[lk] = v
             nodes[k] = d
         elif t == 'TEX_WHITE_NOISE':
             d = {'type': 'white_noise'}
-            v = inp('Vector')
+            v = inp('Vector') if _ligada(node, 'Vector') else None
             if v is not None:
                 d['vector'] = v
             nodes[k] = d
@@ -174,6 +181,8 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
             met = getattr(node, 'distance', 'EUCLIDEAN')
             d['metric'] = {'EUCLIDEAN': 'euclidean', 'MANHATTAN': 'manhattan', 'CHEBYCHEV': 'chebyshev'}.get(met, 'euclidean')
             for bk, lk in [('Vector', 'vector'), ('Scale', 'scale'), ('Randomness', 'randomness')]:
+                if bk == 'Vector' and not _ligada(node, 'Vector'):
+                    continue   # sem ligação = coordenada generated (padrão do lampião), não [0,0,0]
                 v = inp(bk)
                 if v is not None:
                     d[lk] = v
@@ -185,6 +194,8 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
             for bk, lk in [('Vector', 'vector'), ('Scale', 'scale'), ('Distortion', 'distortion'),
                            ('Detail', 'detail'), ('Detail Scale', 'detail_scale'),
                            ('Detail Roughness', 'detail_roughness'), ('Phase Offset', 'phase')]:
+                if bk == 'Vector' and not _ligada(node, 'Vector'):
+                    continue   # sem ligação = coordenada generated (padrão do lampião), não [0,0,0]
                 v = inp(bk)
                 if v is not None:
                     d[lk] = v
@@ -192,6 +203,8 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
         elif t == 'TEX_CHECKER':
             d = {'type': 'checker'}
             for bk, lk in [('Vector', 'vector'), ('Color1', 'color1'), ('Color2', 'color2'), ('Scale', 'scale')]:
+                if bk == 'Vector' and not _ligada(node, 'Vector'):
+                    continue   # sem ligação = coordenada generated (padrão do lampião), não [0,0,0]
                 v = inp(bk)
                 if v is not None:
                     d[lk] = v
@@ -200,7 +213,7 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
             d = {'type': 'gradient'}
             gt = getattr(node, 'gradient_type', 'LINEAR').lower()
             d['kind'] = gt if gt in ('linear', 'quadratic', 'easing', 'diagonal', 'spherical', 'quadratic_sphere', 'radial') else 'linear'
-            v = inp('Vector')
+            v = inp('Vector') if _ligada(node, 'Vector') else None
             if v is not None:
                 d['vector'] = v
             nodes[k] = d
@@ -209,6 +222,8 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
             for bk, lk in [('Vector', 'vector'), ('Color1', 'color1'), ('Color2', 'color2'), ('Mortar', 'mortar'),
                            ('Scale', 'scale'), ('Mortar Size', 'mortar_size'), ('Mortar Smooth', 'mortar_smooth'),
                            ('Bias', 'bias'), ('Brick Width', 'brick_width'), ('Row Height', 'row_height')]:
+                if bk == 'Vector' and not _ligada(node, 'Vector'):
+                    continue   # sem ligação = coordenada generated (padrão do lampião), não [0,0,0]
                 v = inp(bk)
                 if v is not None:
                     d[lk] = v
@@ -216,6 +231,8 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
         elif t == 'TEX_MAGIC':
             d = {'type': 'magic', 'depth': int(getattr(node, 'turbulence_depth', 2))}
             for bk, lk in [('Vector', 'vector'), ('Scale', 'scale'), ('Distortion', 'distortion')]:
+                if bk == 'Vector' and not _ligada(node, 'Vector'):
+                    continue   # sem ligação = coordenada generated (padrão do lampião), não [0,0,0]
                 v = inp(bk)
                 if v is not None:
                     d[lk] = v

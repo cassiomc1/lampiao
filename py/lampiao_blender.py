@@ -14,6 +14,10 @@ open_mainfile), cada trecho vira um segmento próprio (scene-NN.json + frames-NN
 todos são renderizados no fim; com um só segmento os nomes continuam scene.json / frames.jsonl. Os hashes reais dos
 quadros saem em recibo.json ({caminho: sha256}), vindos do `lampiao render --hash`.
 
+Partículas: um EMPTY com a propriedade `lampiao_particles` (JSON do objeto `particles` do lampião: count, start,
+end, lifetime, emit_size, vel, wind, turbulence, size, mat = nome do material no Blender…) vira um emissor
+instanciado na GPU; a posição do EMPTY é o centro da emissão.
+
 Limites: modificadores animados que não sejam armature/shape keys (ondas, geometry nodes no tempo) saem
 congelados no 1º quadro em que o objeto aparece; nós de material arbitrários viram cor média; texto 3D vira
 malha (troca de texto por quadro não é seguida).
@@ -465,6 +469,15 @@ def register(ob, dg):
         d = dict(name=root.name, kind='glb', path=rel, hide=True)
         add_obj(d, (root.name, 0), root, 'glb')
         St.src[-1] = (root, ('glb', [m for m in members if m.type == 'MESH']))
+        return
+    if ob.type == 'EMPTY' and ob.get('lampiao_particles'):
+        # emissor de partículas do lampião (neve, chuva, poeira): instâncias na GPU em vez de centenas de malhas
+        # paradas. A propriedade traz o ParticleSpec em JSON; "mat" é o nome de um material do Blender.
+        spec = json.loads(ob['lampiao_particles'])
+        if spec.get('mat'):
+            spec['mat'] = ensure_mat(bpy.data.materials.get(spec['mat']))
+        d = dict(name=ob.name, kind='particles', hide=True, **spec)
+        add_obj(d, (ob.name, 0), ob, 'particles')
         return
     if ob.type not in ('MESH', 'CURVE', 'FONT', 'SURFACE', 'META'):
         return

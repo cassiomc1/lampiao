@@ -570,6 +570,16 @@ project point that uses another program — a new scene goes straight into `scen
 `bpy.ops.render.render` becomes an exporter of the evaluated frame state: transforms (F-Curves, constraints, parenting), visibility, camera (lens, DOF), lights, materials (Principled/Emission/cel; textures), world (HDRI, Light Path "Is Camera Ray"), AgX look, bone pose of any armature (including code-built ones) and shape key weights. Common meshes become `prim: raw`; armatures (with child meshes) and meshes with shape keys become rest-pose GLB + `bones`/`morph` per frame. `add_ink` outline shells become post outline (`post.outline`). The path requested by the script gets a temporary 1×1 JPEG (the script can check the file); `--no-lugar` makes lampião write real frames there.
 Limits: animated modifiers other than armature/shape keys come out frozen; arbitrary material nodes (noise, procedural wood) become average color; per-frame 3D text change is not tracked.
 
+- **Several scenes per process:** when the script resets Blender (`wm.read_factory_settings` / `read_homefile` /
+  `open_mainfile`) the bridge closes a segment: `scene-NN.json` + `frames-NN.jsonl` (index in `segmentos.json`), all
+  rendered at the end. If the script fails, the complete segments are rendered and the interrupted one is dropped.
+- **Receipt:** real frame hashes go to `recibo.json` (`{path: sha256}`, from `render --hash`).
+- **Particles:** an EMPTY with a custom property `lampiao_particles` (JSON of a `particles` object; `mat` = Blender
+  material name) becomes a GPU-instanced emitter centred on the EMPTY (snow, rain, dust). Negative `start` prewarms.
+- **Look:** view transform `Khronos PBR Neutral` maps to `khronos_neutral` (keeps saturated emission hue);
+  env `LAMPIAO_LOOK` overrides it.
+- Procedural textures with an unlinked Vector use `generated` coordinates, as in Blender.
+
 ## Agent Extensions (Presets, Shader Shorthand, Placement, Conditioning & Verification)
 
 - **Calibrated PBR Presets (`preset:<name>`):** Any object can set `"mat": "preset:brushed_steel"` directly, or a material can inherit from `"preset": "ceramic_glazed"` and override fields. Run `lampiao presets` to list all 32 built-in materials.

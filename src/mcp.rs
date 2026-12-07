@@ -6,8 +6,9 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 const PROTOCOL: &str = "2024-11-05";
 const MAX_INLINE_IMAGE_BYTES: usize = 4 * 1024 * 1024;
@@ -25,68 +26,165 @@ fn sync_hash(s: &str) -> String {
     format!("{h:016x}")
 }
 
-/// Async job state in MCP (`job`: submit|status|collect|cancel|list).
 struct AsyncJob {
     tool: String,
-    status: String, // "running" | "done" | "error" | "canceled"
+    status: String,
     output: Option<String>,
     ok: Option<bool>,
 }
 
-fn job_store() -> &'static Mutex<HashMap<String, AsyncJob>> {
-    static JOBS: OnceLock<Mutex<HashMap<String, AsyncJob>>> = OnceLock::new();
-    JOBS.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Default)]
+struct JobStore {
+    jobs: Mutex<HashMap<String, Arc<Mutex<AsyncJob>>>>,
+    changed: Condvar,
 }
 
+impl JobStore {
+    fn complete(&self, id: &str, result: Result<(String, bool), String>) {
+        let jobs = self.jobs.lock().unwrap();
+        if let Some(job) = jobs.get(id) {
+            let mut job = job.lock().unwrap();
+            if job.status != "running" {
+                return;
+            }
+            let (output, ok) = result.unwrap_or_else(|error| (error, false));
+            job.status = if ok { "done" } else { "error" }.into();
+            job.output = Some(output);
+            job.ok = Some(ok);
+            self.changed.notify_all();
+        }
+    }
+}
+
+fn job_store() -> &'static JobStore {
+    static JOBS: OnceLock<JobStore> = OnceLock::new();
+    JOBS.get_or_init(JobStore::default)
+}
+
+const MAX_WAIT_MS: u64 = 60_000;
+const MAX_WAIT_JOBS: usize = 128;
+const MAX_PENDING_WAITS: usize = 16;
 static JOB_SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct JobWait {
+    targets: Vec<(String, Arc<Mutex<AsyncJob>>)>,
+    any: bool,
+    deadline: Instant,
+}
+
+impl JobWait {
+    fn prepare(args: &Map<String, Value>, store: &JobStore) -> Result<Self, String> {
+        if let Some(key) = args.keys().find(|key| !["action", "job_id", "job_ids", "any", "timeout_ms"].contains(&key.as_str())) {
+            return Err(format!("job wait: unknown argument \"{key}\""));
+        }
+        let ids: Vec<String> = match (args.get("job_id"), args.get("job_ids")) {
+            (Some(Value::String(id)), None) if !id.trim().is_empty() => vec![id.clone()],
+            (None, Some(Value::Array(ids))) if !ids.is_empty() && ids.len() <= MAX_WAIT_JOBS => {
+                ids.iter().map(|id| {
+                    id.as_str().filter(|s| !s.trim().is_empty()).map(str::to_owned)
+                        .ok_or_else(|| "job wait: job_ids must contain nonempty strings".to_string())
+                }).collect::<Result<_, _>>()?
+            }
+            _ => return Err(format!("job wait: supply either job_id or job_ids (1..={MAX_WAIT_JOBS} IDs), not both")),
+        };
+        let any = match args.get("any") {
+            None => false,
+            Some(Value::Bool(value)) => *value,
+            _ => return Err("job wait: any must be a boolean".into()),
+        };
+        let timeout_ms = match args.get("timeout_ms") {
+            None => 30_000,
+            Some(value) => value.as_u64().filter(|ms| *ms <= MAX_WAIT_MS)
+                .ok_or_else(|| format!("job wait: timeout_ms must be an integer in 0..={MAX_WAIT_MS}"))?,
+        };
+        for (index, id) in ids.iter().enumerate() {
+            if ids[..index].contains(id) {
+                return Err(format!("job wait: duplicate job_id \"{id}\""));
+            }
+        }
+        let jobs = store.jobs.lock().unwrap();
+        let targets = ids.into_iter().map(|id| {
+            jobs.get(&id).cloned().map(|job| (id.clone(), job))
+                .ok_or_else(|| format!("job wait: job_id \"{id}\" not found"))
+        }).collect::<Result<_, _>>()?;
+        Ok(Self { targets, any, deadline: Instant::now() + Duration::from_millis(timeout_ms) })
+    }
+
+    fn run(&self, store: &JobStore, closed: &AtomicBool) -> Value {
+        // The registry lock orders predicate checks, completion, and notifications to avoid lost wakeups.
+        let mut guard = store.jobs.lock().unwrap();
+        loop {
+            let mut completed_ids = Vec::new();
+            let jobs: Vec<Value> = self.targets.iter().map(|(id, job)| {
+                let job = job.lock().unwrap();
+                if job.status != "running" {
+                    completed_ids.push(id.clone());
+                }
+                json!({"job_id": id, "tool": job.tool, "status": job.status, "ok": job.ok})
+            }).collect();
+            let all_done = completed_ids.len() == self.targets.len();
+            let ready = if self.any { !completed_ids.is_empty() } else { all_done };
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            if ready || remaining.is_zero() {
+                return text(json!({
+                    "ev": "job_wait", "jobs": jobs, "completed_ids": completed_ids,
+                    "all_done": all_done, "timed_out": !ready
+                }).to_string(), false);
+            }
+            if closed.load(Ordering::Acquire) {
+                return text("job wait: interrupted because MCP input closed; jobs were not canceled", true);
+            }
+            guard = store.changed.wait_timeout(guard, remaining).unwrap().0;
+        }
+    }
+}
 
 fn handle_job(args: &Map<String, Value>, read_only: bool) -> Value {
     let action = match str_arg(args, "action") {
         Ok(Some(a)) => a,
-        Ok(None) => return text("job: missing \"action\" (submit|status|collect|cancel|list)", true),
+        Ok(None) => return text("job: missing \"action\" (submit|status|wait|collect|cancel|list)", true),
         Err(e) => return text(e, true),
     };
+    let store = job_store();
     match action.as_str() {
+        "wait" => match JobWait::prepare(args, store) {
+            Ok(wait) => wait.run(store, &AtomicBool::new(false)),
+            Err(error) => text(error, true),
+        },
         "list" => {
-            let st = job_store().lock().unwrap();
-            let list: Vec<Value> = st
-                .iter()
-                .map(|(id, j)| json!({"job_id": id, "tool": j.tool, "status": j.status}))
-                .collect();
+            let jobs = store.jobs.lock().unwrap();
+            let list: Vec<Value> = jobs.iter().map(|(id, job)| {
+                let job = job.lock().unwrap();
+                json!({"job_id": id, "tool": job.tool, "status": job.status})
+            }).collect();
             text(json!({"ev": "job_list", "jobs": list}).to_string(), false)
         }
-        "status" => {
+        "status" | "collect" | "cancel" => {
             let id = match need(args, "job_id") { Ok(s) => s, Err(e) => return text(e, true) };
-            let st = job_store().lock().unwrap();
-            match st.get(&id) {
-                Some(j) => text(json!({"ev": "job_status", "job_id": id, "tool": j.tool, "status": j.status, "ok": j.ok}).to_string(), false),
-                None => text(format!("job status: job_id \"{id}\" not found"), true),
-            }
-        }
-        "collect" => {
-            let id = match need(args, "job_id") { Ok(s) => s, Err(e) => return text(e, true) };
-            let mut st = job_store().lock().unwrap();
-            match st.get(&id) {
-                Some(j) if j.status == "running" => {
-                    text(json!({"ev": "job_running", "job_id": id, "tool": j.tool}).to_string(), false)
+            let mut jobs = store.jobs.lock().unwrap();
+            let Some(job) = jobs.get(&id).cloned() else {
+                return text(format!("job {action}: job_id \"{id}\" not found"), true);
+            };
+            let mut job = job.lock().unwrap();
+            match action.as_str() {
+                "status" => text(json!({"ev": "job_status", "job_id": id, "tool": job.tool, "status": job.status, "ok": job.ok}).to_string(), false),
+                "collect" if job.status == "running" => {
+                    text(json!({"ev": "job_running", "job_id": id, "tool": job.tool}).to_string(), false)
                 }
-                Some(_) => {
-                    let j = st.remove(&id).unwrap();
-                    let ok = j.ok.unwrap_or(false);
-                    text(json!({"ev": "job_collected", "job_id": id, "tool": j.tool, "status": j.status, "ok": ok, "output": j.output}).to_string(), !ok)
+                "collect" => {
+                    jobs.remove(&id);
+                    let ok = job.ok.unwrap_or(false);
+                    text(json!({"ev": "job_collected", "job_id": id, "tool": job.tool, "status": job.status, "ok": ok, "output": job.output}).to_string(), !ok)
                 }
-                None => text(format!("job collect: job_id \"{id}\" not found"), true),
-            }
-        }
-        "cancel" => {
-            let id = match need(args, "job_id") { Ok(s) => s, Err(e) => return text(e, true) };
-            let mut st = job_store().lock().unwrap();
-            match st.get_mut(&id) {
-                Some(j) => {
-                    j.status = "canceled".into();
+                _ if job.status == "done" || job.status == "error" => {
+                    text(format!("job cancel: job_id \"{id}\" already finished ({})", job.status), true)
+                }
+                _ => {
+                    job.status = "canceled".into();
+                    job.ok = Some(false);
+                    store.changed.notify_all();
                     text(json!({"ev": "job_canceled", "job_id": id}).to_string(), false)
                 }
-                None => text(format!("job cancel: job_id \"{id}\" not found"), true),
             }
         }
         "submit" => {
@@ -101,35 +199,14 @@ fn handle_job(args: &Map<String, Value>, read_only: bool) -> Value {
             };
             let seq = JOB_SEQ.fetch_add(1, Ordering::Relaxed);
             let job_id = format!("j{seq}");
-            {
-                let mut st = job_store().lock().unwrap();
-                st.insert(job_id.clone(), AsyncJob { tool: tool.clone(), status: "running".into(), output: None, ok: None });
-            }
+            store.jobs.lock().unwrap().insert(job_id.clone(), Arc::new(Mutex::new(AsyncJob {
+                tool: tool.clone(), status: "running".into(), output: None, ok: None,
+            })));
             let jid = job_id.clone();
-            std::thread::spawn(move || {
-                let res = run_self_raw(&cmd);
-                let mut st = job_store().lock().unwrap();
-                if let Some(j) = st.get_mut(&jid) {
-                    if j.status == "canceled" {
-                        return;
-                    }
-                    match res {
-                        Ok((out, ok)) => {
-                            j.status = if ok { "done".into() } else { "error".into() };
-                            j.output = Some(out);
-                            j.ok = Some(ok);
-                        }
-                        Err(e) => {
-                            j.status = "error".into();
-                            j.output = Some(e);
-                            j.ok = Some(false);
-                        }
-                    }
-                }
-            });
+            std::thread::spawn(move || store.complete(&jid, run_self_raw(&cmd)));
             text(json!({"ev": "job_submitted", "job_id": job_id, "tool": tool, "status": "running"}).to_string(), false)
         }
-        other => text(format!("job: invalid action \"{other}\" (use submit|status|collect|cancel|list)"), true),
+        other => text(format!("job: invalid action \"{other}\" (use submit|status|wait|collect|cancel|list)"), true),
     }
 }
 
@@ -418,14 +495,17 @@ fn tools() -> Value {
         },
         {
             "name": "job",
-            "description": "Async job queue for long renders/simulations (submit|status|collect|cancel|list).",
+            "description": "Async jobs: submit, status, wait (one/all/any without polling), collect, cancel, list. Wait does not collect output or cancel jobs on timeout.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "description": "submit|status|collect|cancel|list"},
+                    "action": {"type": "string", "enum": ["submit", "status", "wait", "collect", "cancel", "list"]},
                     "tool": {"type": "string", "description": "render|bake_sim|condition|export"},
                     "args": {"type": "object"},
-                    "job_id": {"type": "string"}
+                    "job_id": {"type": "string", "minLength": 1},
+                    "job_ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "maxItems": MAX_WAIT_JOBS, "uniqueItems": true, "description": "Wait only: use instead of job_id."},
+                    "any": {"type": "boolean", "default": false, "description": "Wait only: return when any target is terminal instead of all."},
+                    "timeout_ms": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_MS, "default": 30000, "description": "Wait only: zero returns an immediate snapshot; at most 16 concurrent waits per connection."}
                 },
                 "required": ["action"]
             }
@@ -1429,21 +1509,289 @@ pub fn run(read_only: bool) -> anyhow::Result<()> {
     run_opts(read_only, false)
 }
 
-pub fn run_opts(read_only: bool, compact: bool) -> anyhow::Result<()> {
-    let stdin = std::io::stdin();
-    let mut out = std::io::stdout().lock();
-    for line in stdin.lock().lines() {
-        if let Some(r) = handle_line_opts(&line?, read_only, compact) {
-            writeln!(out, "{r}")?;
-            out.flush()?;
+fn write_response(out: &Mutex<impl Write>, response: &Value) -> std::io::Result<()> {
+    let mut out = out.lock().unwrap();
+    writeln!(out, "{response}")?;
+    out.flush()
+}
+
+fn run_stream(input: impl BufRead, output: impl Write + Send, read_only: bool, compact: bool) -> anyhow::Result<()> {
+    let out = Mutex::new(output);
+    let closed = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let mut pending: Vec<std::thread::ScopedJoinHandle<'_, std::io::Result<()>>> = Vec::new();
+        let result = (|| -> anyhow::Result<()> {
+            for line in input.lines() {
+                let line = line?;
+                let mut index = 0;
+                while index < pending.len() {
+                    if pending[index].is_finished() {
+                        pending.swap_remove(index).join().map_err(|_| anyhow::anyhow!("MCP wait thread panicked"))??;
+                    } else {
+                        index += 1;
+                    }
+                }
+                if !read_only {
+                    if let Ok(req) = serde_json::from_str::<Value>(&line) {
+                        if req.get("id").is_some() && req["method"] == "tools/call"
+                            && req["params"]["name"] == "job"
+                            && req["params"]["arguments"]["action"] == "wait"
+                        {
+                            let args = req["params"]["arguments"].as_object().unwrap();
+                            let wait = if pending.len() >= MAX_PENDING_WAITS {
+                                Err(format!("job wait: at most {MAX_PENDING_WAITS} concurrent waits per connection"))
+                            } else {
+                                JobWait::prepare(args, job_store())
+                            };
+                            match wait {
+                                Ok(wait) => {
+                                    let out = &out;
+                                    let closed = &closed;
+                                    pending.push(scope.spawn(move || {
+                                        let response = wait.run(job_store(), closed);
+                                        write_response(out, &reply(req["id"].clone(), response))
+                                    }));
+                                }
+                                Err(error) => write_response(&out, &reply(req["id"].clone(), text(error, true)))?,
+                            }
+                            continue;
+                        }
+                    }
+                }
+                if let Some(response) = handle_line_opts(&line, read_only, compact) {
+                    write_response(&out, &response)?;
+                }
+            }
+            Ok(())
+        })();
+        {
+            let _guard = job_store().jobs.lock().unwrap();
+            closed.store(true, Ordering::Release);
+            job_store().changed.notify_all();
         }
-    }
-    Ok(())
+        for thread in pending {
+            thread.join().map_err(|_| anyhow::anyhow!("MCP wait thread panicked"))??;
+        }
+        result
+    })
+}
+
+pub fn run_opts(read_only: bool, compact: bool) -> anyhow::Result<()> {
+    run_stream(std::io::stdin().lock(), std::io::stdout(), read_only, compact)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn insert_test_job(store: &JobStore) -> String {
+        let id = format!("test{}", JOB_SEQ.fetch_add(1, Ordering::Relaxed));
+        store.jobs.lock().unwrap().insert(id.clone(), Arc::new(Mutex::new(AsyncJob {
+            tool: "export".into(), status: "running".into(), output: None, ok: None,
+        })));
+        id
+    }
+
+    fn wait_args(value: Value) -> Map<String, Value> {
+        value.as_object().unwrap().clone()
+    }
+
+    fn job_payload(result: Value) -> Value {
+        assert_eq!(result["isError"], false, "{result}");
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn job_wait_validates_inputs_and_schema() {
+        let store = JobStore::default();
+        let id = insert_test_job(&store);
+        for args in [
+            json!({}), json!({"job_id":""}), json!({"job_ids":[]}),
+            json!({"job_id":id,"job_ids":[id]}), json!({"job_ids":[id,id]}),
+            json!({"job_ids":[null]}), json!({"job_id":"unknown"}),
+            json!({"job_id":id,"any":1}), json!({"job_id":id,"timeout_ms":-1}),
+            json!({"job_id":id,"timeout_ms":1.5}), json!({"job_id":id,"timeout_ms":60001}),
+            json!({"job_id":id,"timeout_ms":null}), json!({"job_id":id,"timeout_ms":"100"}),
+            json!({"job_id":id,"timeout_mss":100}),
+            json!({"job_ids":vec![id.clone(); MAX_WAIT_JOBS + 1]}),
+        ] {
+            assert!(JobWait::prepare(&wait_args(args.clone()), &store).is_err(), "{args}");
+        }
+        let schema = tools();
+        let job = schema.as_array().unwrap().iter().find(|tool| tool["name"] == "job").unwrap();
+        assert!(job["inputSchema"]["properties"]["action"]["enum"].as_array().unwrap().contains(&json!("wait")));
+        assert_eq!(job["inputSchema"]["properties"]["timeout_ms"]["maximum"], MAX_WAIT_MS);
+    }
+
+    #[test]
+    fn job_wait_any_all_timeout_and_collection_snapshots() {
+        let store = JobStore::default();
+        let first = insert_test_job(&store);
+        let second = insert_test_job(&store);
+        let args = wait_args(json!({"job_ids":[second,first],"timeout_ms":0}));
+        let wait = JobWait::prepare(&args, &store).unwrap();
+        let closed = AtomicBool::new(false);
+        let initial = job_payload(wait.run(&store, &closed));
+        assert_eq!(initial["timed_out"], true);
+        assert_eq!(initial["completed_ids"], json!([]));
+        store.complete(&first, Ok(("large output".into(), true)));
+        let partial = job_payload(wait.run(&store, &closed));
+        assert_eq!(partial["timed_out"], true);
+        assert_eq!(partial["all_done"], false);
+        assert_eq!(partial["completed_ids"], json!([first]));
+        let any = JobWait::prepare(&wait_args(json!({"job_ids":[second,first],"any":true,"timeout_ms":0})), &store).unwrap();
+        assert_eq!(job_payload(any.run(&store, &closed))["timed_out"], false);
+        store.complete(&second, Err("failed to start".into()));
+        store.jobs.lock().unwrap().remove(&first);
+        let complete = job_payload(wait.run(&store, &closed));
+        assert_eq!(complete["all_done"], true);
+        assert_eq!(complete["timed_out"], false);
+        assert_eq!(complete["completed_ids"], json!([second,first]));
+        assert_eq!(complete["jobs"][0]["status"], "error");
+        assert_eq!(complete["jobs"][0]["ok"], false);
+        assert_eq!(complete["jobs"][1]["ok"], true);
+        assert!(complete["jobs"][1].get("output").is_none());
+    }
+
+    #[test]
+    fn job_wait_notifies_multiple_waiters_and_respects_deadlines() {
+        let store = JobStore::default();
+        let id = insert_test_job(&store);
+        let closed = AtomicBool::new(false);
+        let start = Instant::now();
+        let timeout = JobWait::prepare(&wait_args(json!({"job_id":id,"timeout_ms":10})), &store).unwrap();
+        assert_eq!(job_payload(timeout.run(&store, &closed))["timed_out"], true);
+        assert!(start.elapsed() >= Duration::from_millis(10));
+        assert_eq!(store.jobs.lock().unwrap()[&id].lock().unwrap().status, "running");
+        let waits: Vec<_> = (0..3).map(|_| JobWait::prepare(&wait_args(json!({"job_id":id,"timeout_ms":2000})), &store).unwrap()).collect();
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = waits.iter().map(|wait| scope.spawn(|| wait.run(&store, &closed))).collect();
+            store.complete(&id, Ok(("done".into(), true)));
+            for handle in handles {
+                assert_eq!(job_payload(handle.join().unwrap())["timed_out"], false);
+            }
+        });
+    }
+
+    #[test]
+    fn job_cancel_preserves_terminal_results_and_wakes_waiters() {
+        let store = job_store();
+        let id = insert_test_job(store);
+        let wait = JobWait::prepare(&wait_args(json!({"job_id":id,"timeout_ms":2000})), store).unwrap();
+        std::thread::scope(|scope| {
+            let handle = scope.spawn(|| wait.run(store, &AtomicBool::new(false)));
+            assert_eq!(handle_job(&wait_args(json!({"action":"cancel","job_id":id})), false)["isError"], false);
+            store.complete(&id, Ok(("late result".into(), true)));
+            let result = job_payload(handle.join().unwrap());
+            assert_eq!(result["jobs"][0]["status"], "canceled");
+            assert_eq!(result["jobs"][0]["ok"], false);
+            assert_eq!(result["timed_out"], false);
+        });
+        store.jobs.lock().unwrap().remove(&id);
+        for ok in [true, false] {
+            let id = insert_test_job(store);
+            store.complete(&id, Ok(("result".into(), ok)));
+            assert_eq!(handle_job(&wait_args(json!({"action":"cancel","job_id":id})), false)["isError"], true);
+            let collected = handle_job(&wait_args(json!({"action":"collect","job_id":id})), false);
+            let payload: Value = serde_json::from_str(collected["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(payload["status"], if ok { "done" } else { "error" });
+            assert_eq!(payload["output"], "result");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn job_wait_keeps_transport_responsive_and_bounds_concurrency() {
+        use std::os::unix::net::UnixStream;
+        let id = insert_test_job(job_store());
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut reader = std::io::BufReader::new(client.try_clone().unwrap());
+        let handle = std::thread::spawn(move || run_stream(std::io::BufReader::new(server.try_clone().unwrap()), server, false, false));
+        for request in 0..=MAX_PENDING_WAITS {
+            writeln!(client, "{}", json!({"id":request,"method":"tools/call","params":{"name":"job","arguments":{"action":"wait","job_id":id,"timeout_ms":60000}}})).unwrap();
+        }
+        writeln!(client, "{}", json!({"id":"ping","method":"ping"})).unwrap();
+        let mut receive = || {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        let rejected = receive();
+        assert_eq!(rejected["id"], MAX_PENDING_WAITS);
+        assert_eq!(rejected["result"]["isError"], true);
+        assert_eq!(receive()["id"], "ping");
+        writeln!(client, "{}", json!({"id":"cancel","method":"tools/call","params":{"name":"job","arguments":{"action":"cancel","job_id":id}}})).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..=MAX_PENDING_WAITS {
+            let response = receive();
+            assert!(seen.insert(response["id"].to_string()));
+            if response["id"] != "cancel" {
+                let payload = job_payload(response["result"].clone());
+                assert_eq!(payload["timed_out"], false);
+                assert_eq!(payload["jobs"][0]["status"], "canceled");
+            }
+        }
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        handle.join().unwrap().unwrap();
+        job_store().jobs.lock().unwrap().remove(&id);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn job_wait_disconnect_releases_waiters() {
+        use std::os::unix::net::UnixStream;
+        let id = insert_test_job(job_store());
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let result = run_stream(std::io::BufReader::new(server.try_clone().unwrap()), server, false, false);
+            done_tx.send(result).unwrap();
+        });
+        writeln!(client, "{}", json!({"id":1,"method":"tools/call","params":{"name":"job","arguments":{"action":"wait","job_id":id,"timeout_ms":60000}}})).unwrap();
+        writeln!(client, "{}", json!({"id":2,"method":"ping"})).unwrap();
+        let mut reader = std::io::BufReader::new(client.try_clone().unwrap());
+        let mut response = String::new();
+        reader.read_line(&mut response).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&response).unwrap()["id"], 2);
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        response.clear();
+        reader.read_line(&mut response).unwrap();
+        let interrupted: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(interrupted["id"], 1);
+        assert_eq!(interrupted["result"]["isError"], true);
+        done_rx.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
+        handle.join().unwrap();
+        assert_eq!(job_store().jobs.lock().unwrap()[&id].lock().unwrap().status, "running");
+        job_store().jobs.lock().unwrap().remove(&id);
+    }
+
+    #[test]
+    fn job_wait_zero_timeout_returns_snapshot_after_input_eof() {
+        let id = insert_test_job(job_store());
+        let request = json!({"id":1,"method":"tools/call","params":{"name":"job","arguments":{"action":"wait","job_id":id,"timeout_ms":0}}});
+        let mut output = Vec::new();
+        run_stream(std::io::Cursor::new(request.to_string()), &mut output, false, false).unwrap();
+        let result: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(job_payload(result["result"].clone())["timed_out"], true);
+        job_store().jobs.lock().unwrap().remove(&id);
+    }
+
+    #[test]
+    fn job_wait_read_only_and_notifications_preserve_protocol() {
+        let request = json!({"id":1,"method":"tools/call","params":{"name":"job","arguments":{"action":"wait","job_id":"unknown","timeout_ms":0}}});
+        let mut output = Vec::new();
+        run_stream(std::io::Cursor::new(request.to_string()), &mut output, true, false).unwrap();
+        let result: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(result["result"]["isError"], true);
+        assert!(result["result"]["content"][0]["text"].as_str().unwrap().contains("read-only"));
+        let mut notification = request;
+        notification.as_object_mut().unwrap().remove("id");
+        output.clear();
+        run_stream(std::io::Cursor::new(notification.to_string()), &mut output, false, false).unwrap();
+        assert!(output.is_empty());
+    }
 
     #[test]
     fn base64_rfc4648() {

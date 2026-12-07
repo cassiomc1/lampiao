@@ -11,6 +11,7 @@ fn d_rough() -> f32 { 0.5 }
 fn d_ss() -> u32 { 2 }
 fn d_quality() -> u8 { 93 }
 fn d_format() -> String { "jpg".into() }
+fn d_units() -> String { "m".into() }
 fn d_fps() -> f32 { 24.0 }
 fn d_bump() -> f32 { 0.6 }
 fn d_spot() -> f32 { 0.785 }
@@ -41,6 +42,9 @@ pub struct Scene {
     /// "exr" (float linear de cena, meia precisão, com os passes de `post.aov` como camadas) ou "exr32" (float 32)
     #[serde(default = "d_format")]
     pub format: String,
+    /// model unit: "m" (default), "cm", "mm", "in", "ft" (used in .3mf/.glb/.svg export)
+    #[serde(default = "d_units")]
+    pub units: String,
     #[serde(default)]
     pub world: World,
     #[serde(default)]
@@ -63,6 +67,19 @@ pub struct Scene {
     /// trilhas de áudio mixadas para `audio.wav` (item 6.4)
     #[serde(default)]
     pub audio: Vec<crate::video::AudioTrack>,
+}
+
+impl Scene {
+    /// Scale factor to convert scene units to meters (e.g. "mm" -> 0.001).
+    pub fn unit_scale(&self) -> f32 {
+        match self.units.to_ascii_lowercase().as_str() {
+            "mm" => 0.001,
+            "cm" => 0.01,
+            "in" | "inch" => 0.0254,
+            "ft" | "foot" => 0.3048,
+            _ => 1.0,
+        }
+    }
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -299,6 +316,9 @@ pub struct Material {
     pub aniso: f32,
     #[serde(default)]
     pub thin_film: f32,
+    /// Cauchy spectral dispersion for glass/transmission (`KHR_materials_dispersion`, 0 = disabled)
+    #[serde(default)]
+    pub dispersion: f32,
     /// preset PBR calibrado (ex.: "brushed_steel", "oak_wood", "glass_clear") — `lampiao presets` lista todos
     #[serde(default)]
     pub preset: Option<String>,

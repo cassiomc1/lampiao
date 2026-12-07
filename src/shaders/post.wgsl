@@ -97,12 +97,37 @@ fn fs_lin(i: FsOut) -> @location(0) vec4f {
     return vec4f(c * s.a, s.a);
 }
 
+// ---- Khronos PBR Neutral tone mapper (preserves brand/e-commerce colors without hue shift)
+fn khronos_pbr_neutral(color_in: vec3f) -> vec3f {
+    let start_compression = 0.8 - 0.04;
+    let desaturation = 0.15;
+    var color = max(color_in, vec3f(0.0));
+    let x = min(color.r, min(color.g, color.b));
+    let offset = select(0.04, x - 6.25 * x * x, x < 0.08);
+    color -= vec3f(offset);
+    let peak = max(color.r, max(color.g, color.b));
+    if (peak >= start_compression) {
+        let d = 1.0 - start_compression;
+        let new_peak = 1.0 - d * d / (peak + d - start_compression);
+        color *= new_peak / peak;
+        let g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
+        color = mix(color, vec3f(new_peak), g);
+    }
+    // linear -> sRGB display
+    let lo = color * 12.92;
+    let hi = 1.055 * pow(max(color, vec3f(0.0)), vec3f(1.0 / 2.4)) - 0.055;
+    return clamp(select(hi, lo, color <= vec3f(0.0031308)), vec3f(0.0), vec3f(1.0));
+}
+
 @fragment
 fn fs_tone(i: FsOut) -> @location(0) vec4f {
     let s = textureSampleLevel(src, smp, i.uv, 0.);
     var c = s.rgb * pp.prm.w;
     if (pp.prm.z != 0.0) {
         c += textureSampleLevel(bloom, smp, i.uv, 0.).rgb * pp.prm.z;
+    }
+    if (pp.prm.y < -0.5) {
+        return vec4f(khronos_pbr_neutral(c), s.a);
     }
     // LUT 3D exata do Blender (shaper log2 em [-12.47393, 6.5]); a fórmula agx() fica como referência
     let n = f32(textureDimensions(lut).x);

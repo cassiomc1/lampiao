@@ -16,9 +16,9 @@ use crate::ui::panels::PanelsState;
 use crate::ui::prefs::{PreviewQuality, UiPrefs};
 use crate::ui::state::SceneDoc;
 use crate::ui::viewport::{
-    composite_selection_outline, compute_modal_transform, draw_gizmo, draw_grid_overlay,
-    draw_nav_gizmo, draw_object_markers, pick_object_by_id, pick_object_fallback, AxisConstraint,
-    EditMode, ModalTransform, OrbitCam, ShadingMode, TransformOp,
+    composite_selection_outline, compute_modal_transform, draw_agent_presence_and_pins, draw_gizmo,
+    draw_grid_overlay, draw_nav_gizmo, draw_object_markers, pick_object_by_id, pick_object_fallback,
+    write_selection_scope, AxisConstraint, EditMode, ModalTransform, OrbitCam, ShadingMode, TransformOp,
 };
 use glam::Vec3;
 use std::path::PathBuf;
@@ -628,6 +628,11 @@ impl App {
                     draw_grid_overlay(&painter, &self.cam, rect);
                 }
                 draw_object_markers(&painter, &self.cam, rect, self.doc.objects(), &self.selected);
+                let scene_dir = self.doc.path.as_deref().and_then(|p| p.parent());
+                draw_agent_presence_and_pins(&painter, &self.cam, rect, scene_dir);
+                if self.outline_dirty {
+                    write_selection_scope(scene_dir, self.doc.objects(), &self.selected);
+                }
 
                 // Overlay do Modo Edição de Malha ou Gizmo de Objeto
                 if let Some(sess) = &self.mesh_edit {

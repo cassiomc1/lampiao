@@ -22,6 +22,10 @@ pub struct DriverSpec {
 pub enum Prop {
     Time,
     Frame,
+    AudioLow,
+    AudioMid,
+    AudioHigh,
+    AudioEnergy,
     ObjLoc(usize, usize),
     ObjRot(usize, usize),
     ObjScale(usize, usize),
@@ -75,6 +79,10 @@ pub fn parse_prop(sc: &Scene, path: &str, writable: bool) -> anyhow::Result<Prop
         match path {
             "t" | "time" => return Ok(Prop::Time),
             "f" | "frame" => return Ok(Prop::Frame),
+            "audio.low" => return Ok(Prop::AudioLow),
+            "audio.mid" => return Ok(Prop::AudioMid),
+            "audio.high" => return Ok(Prop::AudioHigh),
+            "audio.energy" | "audio.all" => return Ok(Prop::AudioEnergy),
             _ => {}
         }
     }
@@ -394,6 +402,7 @@ pub fn eval(e: &Expr, env: &HashMap<&str, f64>) -> f64 {
             let a0 = args.first().map(|x| eval(x, env)).unwrap_or(0.0);
             let a1 = args.get(1).map(|x| eval(x, env)).unwrap_or(0.0);
             let a2 = args.get(2).map(|x| eval(x, env)).unwrap_or(0.0);
+            let a3 = args.get(3).map(|x| eval(x, env)).unwrap_or(0.0);
             match name.as_str() {
                 "sin" => a0.sin(),
                 "cos" => a0.cos(),
@@ -423,6 +432,7 @@ pub fn eval(e: &Expr, env: &HashMap<&str, f64>) -> f64 {
                 }
                 "rad" | "radians" => a0.to_radians(),
                 "deg" | "degrees" => a0.to_degrees(),
+                "inertialize" => crate::anim::bollo_inertialize(a0 as f32, a1 as f32, a2 as f32, a3 as f32) as f64,
                 _ => 0.0,
             }
         }

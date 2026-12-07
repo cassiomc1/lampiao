@@ -152,6 +152,105 @@ pub struct LookOpts<'a> {
     pub quality: u8,
     /// Oráculo matemático `--strict`: verifica invariantes de exposição/contraste/bordas.
     pub strict: bool,
+    /// Optional diagnostic lens: `pbr` (default), `clay` (warm alabaster clay), `zebra` (continuity stripes), or `curvature`.
+    pub lens: Option<String>,
+}
+
+/// Applies a diagnostic lens (`clay`, `zebra`, `curvature`) by overriding materials on the scene copy.
+pub fn apply_diagnostic_lens(sc: &mut scene::Scene, lens: &str) -> Result<()> {
+    match lens.to_ascii_lowercase().as_str() {
+        "" | "pbr" | "default" => Ok(()),
+        "clay" => {
+            let clay_mat: scene::Material = serde_json::from_value(json!({
+                "base": [0.86, 0.83, 0.78],
+                "rough": 0.58,
+                "metal": 0.0
+            }))?;
+            for m in sc.materials.values_mut() {
+                *m = clay_mat.clone();
+            }
+            sc.materials.entry("__lens_clay".into()).or_insert(clay_mat);
+            for o in &mut sc.objects {
+                if let scene::Kind::Mesh { mat, .. } = &mut o.kind {
+                    if mat.is_none() {
+                        *mat = Some("__lens_clay".into());
+                    }
+                }
+            }
+            Ok(())
+        }
+        "zebra" => {
+            let zebra_mat: scene::Material = serde_json::from_value(json!({
+                "base": [0.92, 0.94, 0.98],
+                "rough": 0.08,
+                "metal": 0.0,
+                "unlit": true,
+                "shader": "s=wave(normal*14.0); base=mix(rgb(0.08,0.09,0.12), rgb(0.95,0.97,1.0), s)"
+            }))?;
+            for m in sc.materials.values_mut() {
+                *m = zebra_mat.clone();
+            }
+            sc.materials.entry("__lens_zebra".into()).or_insert(zebra_mat);
+            for o in &mut sc.objects {
+                if let scene::Kind::Mesh { mat, .. } = &mut o.kind {
+                    if mat.is_none() {
+                        *mat = Some("__lens_zebra".into());
+                    }
+                }
+            }
+            Ok(())
+        }
+        "curvature" => {
+            let curv_mat: scene::Material = serde_json::from_value(json!({
+                "base": [0.5, 0.5, 0.5],
+                "rough": 0.35,
+                "unlit": true,
+                "shader": "h=wave(normal*2.0); base=mix(rgb(0.12,0.32,0.85), rgb(0.95,0.35,0.12), h)"
+            }))?;
+            for m in sc.materials.values_mut() {
+                *m = curv_mat.clone();
+            }
+            sc.materials.entry("__lens_curv".into()).or_insert(curv_mat);
+            for o in &mut sc.objects {
+                if let scene::Kind::Mesh { mat, .. } = &mut o.kind {
+                    if mat.is_none() {
+                        *mat = Some("__lens_curv".into());
+                    }
+                }
+            }
+            Ok(())
+        }
+        other => bail!("invalid diagnostic lens \"{other}\". Fix: use --lens pbr|clay|zebra|curvature"),
+    }
+}
+
+/// Writes agent camera presence frusta to `<scene_dir>/.lampiao_presence.json` for `lampiao ui`.
+fn write_agent_presence(base_dir: &Path, view_frames: &[(String, scene::Frame)]) {
+    let agent_id = std::env::var("LAMPIAO_AGENT_ID").unwrap_or_else(|_| "A1".into());
+    let mut cams = Vec::new();
+    for (label, vf) in view_frames {
+        if let Some(c) = &vf.cam {
+            cams.push(json!({
+                "label": label,
+                "pos": c.pos,
+                "target": c.target,
+                "lens": c.lens,
+            }));
+        }
+    }
+    if cams.is_empty() {
+        return;
+    }
+    let payload = json!({
+        "agent_id": agent_id,
+        "timestamp_s": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        "cameras": cams,
+    });
+    let path = base_dir.join(".lampiao_presence.json");
+    let _ = std::fs::write(path, payload.to_string());
 }
 
 pub fn run_look(opts: LookOpts<'_>) -> Result<Value> {
@@ -180,6 +279,9 @@ pub fn run_look(opts: LookOpts<'_>) -> Result<Value> {
 
     // 2. Carrega cena para rasterização rápida dos tiles
     let mut sc = ctx.scene.clone();
+    if let Some(ref lens) = opts.lens {
+        apply_diagnostic_lens(&mut sc, lens)?;
+    }
     sc.width = opts.tile_size.clamp(64, 1024);
     sc.height = opts.tile_size.clamp(64, 1024);
     sc.ss = 1;
@@ -312,6 +414,7 @@ pub fn run_look(opts: LookOpts<'_>) -> Result<Value> {
     }
 
     let sheet = compose_contact_sheet(&tiles, opts.max_side)?;
+    write_agent_presence(&base_dir, &view_frames);
     let (sw, sh) = sheet.dimensions();
     let oracle_rep = crate::oracle::eval_u8(sw, sh, sheet.as_raw(), 3);
     if opts.strict && !oracle_rep.ok() {

@@ -26,6 +26,7 @@ mod mesh_ops;
 mod modifiers;
 mod particles;
 mod sequencer;
+mod sha256;
 mod sim;
 mod subdiv;
 mod heighteval;
@@ -72,7 +73,7 @@ type JpegWorker = std::thread::JoinHandle<anyhow::Result<usize>>;
 const USO: &str = "lampiao — render 3D headless (wgpu: Metal/Vulkan) para agentes
 
 uso:
-  lampiao render <scene.json> <frames.jsonl> --out <pasta> [--only A-B] [--every N] [--skip-existing] [--threads N] [--video out.avi|out.y4m] [--strict]
+  lampiao render <scene.json> <frames.jsonl> --out <pasta> [--only A-B] [--every N] [--skip-existing] [--threads N] [--video out.avi|out.y4m] [--strict] [--hash] [--out-force]
                       grava fNNNN.jpg, ou .png/.exr conforme \"format\" no scene.json (jpg, png, png16, exr, exr32)
   lampiao edit <edit.json> --out <pasta>
                       monta clipes, transições, legendas SRT, áudio WAV e vídeo sem ffmpeg
@@ -626,7 +627,7 @@ fn write_image(path: &str, w: u32, h: u32, rgba: &[u8], quality: u8) -> anyhow::
     }
 }
 
-fn jpeg_workers(threads: usize, quality: u8) -> (mpsc::SyncSender<JpegJob>, Vec<JpegWorker>) {
+fn jpeg_workers(threads: usize, quality: u8, hash: bool) -> (mpsc::SyncSender<JpegJob>, Vec<JpegWorker>) {
     let (tx, rx) = mpsc::sync_channel::<JpegJob>(threads * 2);
     let rx = Arc::new(Mutex::new(rx));
     let mut workers = Vec::with_capacity(threads);
@@ -638,6 +639,11 @@ fn jpeg_workers(threads: usize, quality: u8) -> (mpsc::SyncSender<JpegJob>, Vec<
                 let job = rx.lock().unwrap().recv();
                 let Ok((path, w, h, img)) = job else { break };
                 write_out(&path, w, h, &img, quality)?;
+                if hash {
+                    // recibo do arquivo real (o chamador não precisa reler os quadros para refazer hashes)
+                    let sha = sha256::file_hex(&path)?;
+                    eprintln!("{}", serde_json::json!({"ev": "frame_out", "path": path, "sha256": sha}));
+                }
                 completed += 1;
             }
             Ok(completed)
@@ -771,6 +777,10 @@ fn render(a: &[String]) -> anyhow::Result<()> {
     let threads = arg(a, "--threads").and_then(|s| s.parse().ok()).unwrap_or(4usize).max(1);
     let video_out = arg(a, "--video");
     let profile = arg(a, "--profile");
+    let hash = a.iter().any(|x| x == "--hash");
+    // --out-force: o "out" de cada quadro vira só o nome do arquivo dentro de --out (render de teste não
+    // sobrescreve os quadros de produção apontados por caminhos absolutos no frames.jsonl)
+    let out_force = a.iter().any(|x| x == "--out-force");
 
     let mut sc: scene::Scene = serde_json::from_str(&std::fs::read_to_string(sp)?)
         .map_err(|e| anyhow::anyhow!("{sp}: {}", agent_ux::format_scene_error(&e.to_string())))?;
@@ -807,16 +817,29 @@ fn render(a: &[String]) -> anyhow::Result<()> {
     }
 
     // codificação JPEG em paralelo (a GPU segue renderizando), com fila limitada
-    let (tx, workers) = jpeg_workers(threads, quality);
+    let (tx, workers) = jpeg_workers(threads, quality, hash);
     let mut vw: Option<video::VideoWriter> = None;
     let t0 = std::time::Instant::now();
     let strict = a.iter().any(|x| x == "--strict");
     let rendering = (|| -> anyhow::Result<()> {
         let mut queued = 0usize;
+        let mut avisou_vazio = false;
         for (k, f) in frames.iter().enumerate() {
-            let path = f.out.clone().unwrap_or_else(|| format!("{out}/f{:04}.{ext}", f.f));
+            let path = match (&f.out, out_force) {
+                (Some(o), true) => {
+                    let nome = std::path::Path::new(o).file_name().map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| format!("f{:04}.{ext}", f.f));
+                    format!("{out}/{nome}")
+                }
+                (Some(o), false) => o.clone(),
+                (None, _) => format!("{out}/f{:04}.{ext}", f.f),
+            };
             let want = !f.skip && only.map_or(true, |(lo, hi)| f.f >= lo && f.f <= hi) && k % every == 0 && !(skip && std::path::Path::new(&path).exists());
             if let Some((fw, fh, img)) = w.frame(f, want) {
+                if w.visible_count() == 0 && !avisou_vazio {
+                    avisou_vazio = true;
+                    eprintln!("{}", serde_json::json!({"ev": "aviso", "f": f.f, "msg": "quadro sem nenhum objeto visível: os quadros do frames.jsonl são cumulativos (cada linha só traz o que mudou); para isolar um quadro use o arquivo inteiro com --only N-N"}));
+                }
                 if strict {
                     let mut rep = match &img {
                         gpu::Pix::U8(raw) => oracle::eval_u8(fw, fh, raw, 4),
@@ -1019,7 +1042,7 @@ mod jpeg_tests {
     #[test]
     fn drains_workers_and_counts_completed_files() {
         let dir = TempDir::new();
-        let (tx, workers) = jpeg_workers(3, 93);
+        let (tx, workers) = jpeg_workers(3, 93, false);
         for n in 0..17 {
             tx.send((dir.file(&format!("{n}.jpg")), 2, 2, vec![128; 16].into())).unwrap();
         }
@@ -1047,7 +1070,7 @@ mod jpeg_tests {
 
     #[test]
     fn empty_queue_completes_zero_frames() {
-        let (tx, workers) = jpeg_workers(2, 93);
+        let (tx, workers) = jpeg_workers(2, 93, false);
         drop(tx);
         assert_eq!(join_jpeg_workers(workers).unwrap(), 0);
     }
@@ -1059,7 +1082,7 @@ mod jpeg_tests {
         std::fs::create_dir(&path).unwrap();
         let sentinel = Path::new(&path).join("keep");
         std::fs::write(&sentinel, b"existing").unwrap();
-        let (tx, workers) = jpeg_workers(1, 93);
+        let (tx, workers) = jpeg_workers(1, 93, false);
         tx.send((path.clone(), 1, 1, vec![255; 4].into())).unwrap();
         drop(tx);
         let error = format!("{:#}", join_jpeg_workers(workers).unwrap_err());
@@ -1075,7 +1098,7 @@ mod jpeg_tests {
         let path = dir.file("frame.jpg");
         write_jpeg(&path, 1, 1, &[128; 4], 93).unwrap();
         let original = std::fs::read(&path).unwrap();
-        let (tx, workers) = jpeg_workers(1, 93);
+        let (tx, workers) = jpeg_workers(1, 93, false);
         // JPEG só aceita dimensões até u16::MAX; RGBA é válido, o encoder falha.
         let width = u16::MAX as u32 + 1;
         tx.send((path.clone(), width, 1, vec![0; width as usize * 4].into())).unwrap();
@@ -1092,7 +1115,7 @@ mod jpeg_tests {
         let dir = TempDir::new();
         let path = dir.file("directory.jpg");
         std::fs::create_dir(&path).unwrap();
-        let (tx, workers) = jpeg_workers(2, 93);
+        let (tx, workers) = jpeg_workers(2, 93, false);
         for _ in 0..2 {
             tx.send((path.clone(), 1, 1, vec![255; 4].into())).unwrap();
         }
@@ -1116,7 +1139,7 @@ mod jpeg_tests {
     fn parallel_writes_to_same_path_use_separate_temps() {
         let dir = TempDir::new();
         let path = dir.file("shared.jpg");
-        let (tx, workers) = jpeg_workers(4, 93);
+        let (tx, workers) = jpeg_workers(4, 93, false);
         for _ in 0..12 {
             tx.send((path.clone(), 32, 32, vec![128; 32 * 32 * 4].into())).unwrap();
         }

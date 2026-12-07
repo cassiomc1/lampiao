@@ -140,6 +140,22 @@ from height texture (UV or box), procedural plaster, and GLB normal maps. Same l
 
 "no (warn)" means the scene loads and the feature is skipped with `{"ev":"warn","msg":…,"what":[…]}` on stderr.
 
+### triangle budget (raster)
+
+The raster engine is not limited by Blender/EEVEE's practical ceiling (~250k triangles per shot). Measured on an
+Apple M2 (8 GB), `ss: 2`, one shadowed sun, camera orbiting, 24 frames (`lampiao render`, `ms_per_frame`):
+
+| visible triangles | 1280×720 | 1920×1080 |
+|---|---|---|
+| 250k | 34 ms | 46 ms |
+| 1M | 108 ms | 170 ms |
+| 3M | 213 ms | 339 ms |
+
+Recommended per-shot budgets for QA gates (`lampiao check --max-tris N`, `QA_MAX_TRIS` in the Blender bridge):
+**1.5M at 720p drafts and 1080p finals** (≈ 0.25 s/frame on M2, ~1 h for a 5 min video at 24 fps) and **3M as a hard
+ceiling** (memory on 8 GB machines, not speed, becomes the limit). Vertical 1080×1920 costs the same as 1920×1080.
+`--profile game` keeps its own 100k default. `path` (path tracing) cost grows with samples, not triangles (BVH).
+
 ### passes (AOV), both engines
 
 ```json
@@ -494,6 +510,12 @@ One line per frame. Everything that changes **persists** in following frames.
 
 - `t`: time in seconds (rain, GLB animation, `time` node); default `f / fps`.
 - `env.world`: sky strength; `dawn`: blend with `dawn_color`; `env_rot`: HDRI rotation (rad); `exposure`: stops.
+- Frames are **cumulative**: a line only carries what changed. To isolate one frame keep the whole file and use
+  `--only N-N`; a frame where nothing is visible renders the background and emits `{"ev":"aviso","f":N,"msg":…}`.
+- `out` (absolute path) wins over `--out`. With `render --out-force` only its file name is kept, inside `--out`
+  (test renders never overwrite production frames).
+- `render --hash` emits `{"ev":"frame_out","path":…,"sha256":…}` on stderr for every file written, so callers can
+  rebuild receipts without re-reading the frames.
 
 ### compositor, video & audio (Phase 6)
 

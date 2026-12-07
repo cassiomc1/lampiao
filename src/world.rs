@@ -1130,6 +1130,11 @@ impl World {
     }
 
     /// Aplica as mudanças do quadro e, se `render`, devolve a imagem RGBA (w, h, bytes).
+    /// Objetos visíveis no estado atual (depois de aplicar o último quadro).
+    pub fn visible_count(&self) -> usize {
+        self.st.iter().filter(|s| !s.hide).count()
+    }
+
     pub fn frame(&mut self, f: &Frame, render: bool) -> Option<(u32, u32, crate::gpu::Pix)> {
         let prev_cam = self.cam.clone();
         self.apply(f);

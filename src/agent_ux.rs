@@ -10,6 +10,7 @@
 use crate::{gpu, look, nodes, scene};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
@@ -375,8 +376,6 @@ pub fn run_init_cli(args: &[String]) -> Result<()> {
         .map(|s| s.as_str())
         .unwrap_or("product");
 
-    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-
     let (scene_json, frames_jsonl) = match preset {
         "product" => (
             json!({
@@ -451,8 +450,24 @@ pub fn run_init_cli(args: &[String]) -> Result<()> {
 
     let scene_path = dir.join("scene.json");
     let frames_path = dir.join("frames.jsonl");
-    std::fs::write(&scene_path, serde_json::to_string_pretty(&scene_json)?)?;
-    std::fs::write(&frames_path, frames_jsonl)?;
+    for path in [&scene_path, &frames_path] {
+        anyhow::ensure!(
+            !path.try_exists()? && !path.is_symlink(),
+            "init: refusing to overwrite {}. Fix: choose a directory without scene.json or frames.jsonl.",
+            path.display()
+        );
+    }
+    let scene_text = serde_json::to_string_pretty(&scene_json)?;
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    for (path, contents) in [(&scene_path, scene_text.as_str()), (&frames_path, frames_jsonl)] {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .with_context(|| format!("creating {} without overwriting existing files", path.display()))?;
+        file.write_all(contents.as_bytes())
+            .with_context(|| format!("writing {}", path.display()))?;
+    }
     eprintln!(
         "{}",
         json!({
@@ -530,7 +545,12 @@ pub fn run_watch_cli(args: &[String]) -> Result<()> {
             });
             match res {
                 Ok(v) => eprintln!("{}", json!({"ev": "watch_render", "iter": iter, "out": out, "result": v})),
-                Err(e) => eprintln!("{}", json!({"ev": "watch_error", "iter": iter, "msg": format_scene_error(&format!("{e:#}"))})),
+                Err(e) => {
+                    eprintln!("{}", json!({"ev": "watch_error", "iter": iter, "msg": format_scene_error(&format!("{e:#}"))}));
+                    if once {
+                        return Err(e);
+                    }
+                },
             }
             if once {
                 break;
@@ -701,6 +721,73 @@ mod tests {
         let msg = format_scene_error("missing field `width` at line 1 column 2");
         assert!(msg.contains("Fix:"));
         assert!(msg.contains("width"));
+    }
+
+    fn test_dir(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "lampiao_{name}_{}_{}",
+            std::process::id(),
+            SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()
+        ))
+    }
+
+    #[test]
+    fn init_preserves_existing_files_and_does_not_create_siblings() {
+        let tmp = test_dir("init_preserve");
+        for (existing, missing) in [("scene.json", "frames.jsonl"), ("frames.jsonl", "scene.json")] {
+            let dir = tmp.join(existing);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(existing), "user content").unwrap();
+            let args = vec!["lampiao".into(), "init".into(), dir.display().to_string()];
+            let err = run_init_cli(&args).unwrap_err();
+            assert!(err.to_string().contains("refusing to overwrite"));
+            assert_eq!(std::fs::read_to_string(dir.join(existing)).unwrap(), "user content");
+            assert!(!dir.join(missing).exists());
+        }
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn init_preserves_dangling_symlinks() {
+        let dir = test_dir("init_symlink");
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("missing.json");
+        std::os::unix::fs::symlink(&target, dir.join("frames.jsonl")).unwrap();
+        let args = vec!["lampiao".into(), "init".into(), dir.display().to_string()];
+        assert!(run_init_cli(&args).is_err());
+        assert!(dir.join("frames.jsonl").is_symlink());
+        assert!(!target.exists());
+        assert!(!dir.join("scene.json").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn init_invalid_preset_leaves_no_directory() {
+        let dir = test_dir("init_invalid");
+        let args = vec![
+            "lampiao".into(), "init".into(), dir.display().to_string(),
+            "--preset".into(), "unknown".into(),
+        ];
+        assert!(run_init_cli(&args).is_err());
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn watch_once_propagates_load_errors() {
+        let dir = test_dir("watch_once");
+        std::fs::create_dir_all(&dir).unwrap();
+        let scene = dir.join("scene.json");
+        let out = dir.join("preview.jpg");
+        let args = vec![
+            "lampiao".into(), "watch".into(), scene.display().to_string(),
+            "--once".into(), "--out".into(), out.display().to_string(),
+        ];
+        assert!(run_watch_cli(&args).is_err());
+        std::fs::write(&scene, "not JSON").unwrap();
+        assert!(run_watch_cli(&args).is_err());
+        assert!(!out.exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

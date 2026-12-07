@@ -13,6 +13,9 @@ Structured audit inspired by formal verification and systems audit lenses (`deep
 - **Transactional Snapshots (`tx`):** `save`/`rollback`/`diff`/`list` operations isolated per scene path in memory behind a `Mutex`, with optional `auto_tx` and `expected_sync` staleness guards on fused `edit_scene`.
 - **JSON Merge Patch (`edit-scene`):** Every resulting scene is deserialized and validated against `scene::Scene` with actionable fix hints before atomic disk write.
 
+- **Scaffold Safety (`init`):** Checks both output paths before writing and uses exclusive creation to avoid overwriting existing files, including symlinks. Invalid presets create no directory. The two-file scaffold is not transactional: an I/O failure or concurrent writer can leave a partial scaffold, but existing files are not overwritten.
+- **One-Shot Watch (`watch --once`):** Propagates load/render errors to the CLI's nonzero exit status; continuous watch logs errors and remains available for subsequent file changes. Regression tests cover missing and malformed scene inputs without requiring a GPU.
+
 ## 3. Geometric, Animation & Physics Integrity
 - **Topological Analysis (`src/inspect.rs`):** `check` reports boundary edges, non-manifold edges, inverted faces, Euler genus `g`, exact polyhedral inertia (Blow & Binstock), `Make-It-Stand` stability margin, and pairwise contact graphs (`INTERSECTING`, `CONTACT`, `NEAR_GAP`).
 - **Compound Colliders (`src/physics.rs` + `src/condition.rs`):** `shape: "convex_hulls"` decomposes concave geometry into CoACD-style convex hulls for `rapier3d`.

@@ -9,6 +9,11 @@ uso:
   blender -b -P py/lampiao_blender.py -- <script.py> --out <pasta> [--frames-dir <pasta> | --no-lugar] [--so-exportar]
           [--bin <lampiao>] -- <argumentos do script>
 
+Várias cenas num processo: se o script zera o Blender entre cenas (wm.read_factory_settings / read_homefile /
+open_mainfile), cada trecho vira um segmento próprio (scene-NN.json + frames-NN.jsonl, índice em segmentos.json) e
+todos são renderizados no fim; com um só segmento os nomes continuam scene.json / frames.jsonl. Os hashes reais dos
+quadros saem em recibo.json ({caminho: sha256}), vindos do `lampiao render --hash`.
+
 Limites: modificadores animados que não sejam armature/shape keys (ondas, geometry nodes no tempo) saem
 congelados no 1º quadro em que o objeto aparece; nós de material arbitrários viram cor média; texto 3D vira
 malha (troca de texto por quadro não é seguida).
@@ -36,6 +41,8 @@ TEX_DIR = os.path.join(OUT, 'tex')
 os.makedirs(TEX_DIR, exist_ok=True)
 
 R = 5  # casas decimais no JSON
+SEG_PREFIX = ['']   # prefixo dos GLB/texturas do segmento atual (nomes se repetem entre cenas depois de um reset)
+SEGS = []           # segmentos já fechados: dict(scene=..., frames=[...])
 rnd = lambda v: [round(float(x), R) for x in v]
 
 
@@ -70,7 +77,7 @@ def _img_path(img):
         p = ''
     if p and os.path.isfile(p) and not img.packed_file and not img.is_dirty:
         return p
-    safe = ''.join(c if c.isalnum() else '_' for c in img.name)
+    safe = SEG_PREFIX[0] + ''.join(c if c.isalnum() else '_' for c in img.name)
     if img.packed_file is not None:     # bytes originais (PNG/JPEG/WEBP…) com a extensão certa
         data = bytes(img.packed_file.data)
         ext = '.png' if data[:4] == b'\x89PNG' else '.jpg' if data[:2] == b'\xff\xd8' else '.webp' if data[8:12] == b'WEBP' else '.bin'
@@ -328,7 +335,7 @@ def _rigged(ob):
 
 def export_glb(root, members):
     """Exporta `root` (+ filhos) em repouso, na origem, como GLB; devolve o caminho relativo."""
-    safe = ''.join(c if c.isalnum() else '_' for c in root.name)
+    safe = SEG_PREFIX[0] + ''.join(c if c.isalnum() else '_' for c in root.name)
     rel = f'malhas/{safe}.glb'
     path = os.path.join(OUT, rel)
     mw = root.matrix_world.copy()
@@ -610,8 +617,11 @@ def sample(S, out_path, dg):
               'AgX - Low Contrast': 'agx_low_contrast'}.get(look, 'agx')
         if vt == 'Standard':
             lk = 'standard'
+        elif vt == 'Khronos PBR Neutral':
+            lk = 'khronos_neutral'     # mantém o matiz de cores saturadas e emissões (AgX lava amarelo para bege)
         elif vt != 'AgX':
             log(f'aviso: view transform {vt} sem LUT; usando AgX')
+        lk = os.environ.get('LAMPIAO_LOOK', lk)   # ex.: LAMPIAO_LOOK=khronos_neutral sem mexer na cena do Blender
         St.post = dict(bloom=0.0, look=lk,
                        motion_blur=float(os.environ.get('LAMPIAO_MB', mb)), mb_samples=int(os.environ.get('LAMPIAO_MB_N', 5)))
         St.world_strength = strength if hdr else 1.0
@@ -715,18 +725,47 @@ def _out_name(p):
     return p
 
 
-def _final_out():
+def _final_out(frames):
     """Mesmo nome de arquivo que o script pediu, sempre .jpg, dentro de FRAMES_DIR; se o script grava em várias
     pastas (uma por cena), mantém o nome da pasta como subpasta."""
     if '--no-lugar' in ours:       # quadros reais exatamente onde o script pediu (só .jpg)
-        for fr in St.frames:
+        for fr in frames:
             fr['out'] = os.path.splitext(fr['out'])[0] + '.jpg'
         return
-    dirs = {os.path.dirname(fr['out']) for fr in St.frames}
-    for fr in St.frames:
+    dirs = {os.path.dirname(fr['out']) for fr in frames}
+    for fr in frames:
         b = os.path.splitext(os.path.basename(fr['out']))[0] + '.jpg'
         sub = os.path.basename(os.path.dirname(fr['out'])) if len(dirs) > 1 else ''
         fr['out'] = os.path.join(FRAMES_DIR, sub, b) if sub else os.path.join(FRAMES_DIR, b)
+
+
+def _segmento_atual():
+    w, h, fps = St.base
+    scene = dict(version=1, width=w, height=h, ss=int(os.environ.get('LAMPIAO_SS', '2')), fps=fps, quality=93,
+                 world=St.world, materials=St.mats, objects=St.objs, post=St.post)
+    return dict(scene=scene, frames=St.frames)
+
+
+def _flush():
+    """Fecha o segmento atual (se tem quadros) e zera o estado para a próxima cena; o cache de malhas (por
+    conteúdo) continua valendo."""
+    if St.frames:
+        SEGS.append(_segmento_atual())
+        log(f'segmento {len(SEGS)}: {len(St.frames)} quadros, {len(St.objs)} objetos')
+    St.base, St.world, St.post = None, None, None
+    St.objs, St.by_key, St.src, St.mats, St.mat_sig, St.prev, St.frames = [], {}, [], {}, {}, {}, []
+    St.n = 0
+    St.in_glb = set()
+    St.prev_env = {}
+    St.ink = False
+    SEG_PREFIX[0] = f's{len(SEGS):02d}_' if SEGS else ''
+
+
+def _antes_de_zerar(orig):
+    def f(*a, **k):
+        _flush()
+        return orig(*a, **k)
+    return f
 
 
 # ---------------------------------------------------------------- troca o render e roda o script
@@ -738,6 +777,9 @@ def _ga(name):
     m = _orig_ga(name)
     if name == 'render':
         m.render = fake_render
+    elif name == 'wm':
+        for op in ('read_factory_settings', 'read_homefile', 'open_mainfile'):
+            setattr(m, op, _antes_de_zerar(getattr(m, op)))
     return m
 
 
@@ -746,6 +788,8 @@ _ops.__getattr__ = _ga
 sys.argv = [bpy.app.binary_path, '-b', '-P', SCRIPT, '--', *theirs]
 sys.path.insert(0, os.path.dirname(SCRIPT))
 code = 0
+SO_EXPORTAR = '--so-exportar' in ours
+falhou = False
 try:
     runpy.run_path(SCRIPT, run_name='__main__')
 except SystemExit as e:
@@ -753,28 +797,55 @@ except SystemExit as e:
 except Exception:
     import traceback
     traceback.print_exc()
-    log('o script falhou; gravando os quadros já coletados (sem renderizar)')
     code = 1
-    ours.append('--so-exportar')
+    falhou = True
 _ops.__getattr__ = _orig_ga
 
-if not St.frames:
+# falha numa cena: sem segmento completo antes dela, como antes só exporta o que coletou; com segmentos já
+# fechados (cenas anteriores completas), renderiza esses e descarta o interrompido
+renderizar = not SO_EXPORTAR and (not falhou or bool(SEGS))
+if falhou:
+    log('o script falhou; ' + ('renderizando só as cenas completas' if renderizar else 'gravando os quadros já coletados (sem renderizar)'))
+if St.frames:
+    if falhou and SEGS:
+        log(f'segmento interrompido pela falha ({len(St.frames)} quadros) não é renderizado')
+    else:
+        SEGS.append(_segmento_atual())
+if not SEGS:
     log('nenhum quadro pedido pelo script')
     raise SystemExit(code or 1)
 
-_final_out()
-w, h, fps = St.base
-scene = dict(version=1, width=w, height=h, ss=int(os.environ.get('LAMPIAO_SS', '2')), fps=fps, quality=93,
-             world=St.world, materials=St.mats, objects=St.objs, post=St.post)
-json.dump(scene, open(os.path.join(OUT, 'scene.json'), 'w'), separators=(',', ':'))
-with open(os.path.join(OUT, 'frames.jsonl'), 'w') as fh:
-    for fr in St.frames:
-        fh.write(json.dumps(fr, separators=(',', ':')) + '\n')
-log(f'{len(St.frames)} quadros, {len(St.objs)} objetos, {len(St.mats)} materiais → {OUT}')
+nomes = []
+for k, sg in enumerate(SEGS):
+    _final_out(sg['frames'])
+    suf = '' if len(SEGS) == 1 else f'-{k + 1:02d}'
+    sp, fp = os.path.join(OUT, f'scene{suf}.json'), os.path.join(OUT, f'frames{suf}.jsonl')
+    json.dump(sg['scene'], open(sp, 'w'), separators=(',', ':'))
+    with open(fp, 'w') as fh:
+        for fr in sg['frames']:
+            fh.write(json.dumps(fr, separators=(',', ':')) + '\n')
+    nomes.append((sp, fp))
+    log(f"{len(sg['frames'])} quadros, {len(sg['scene']['objects'])} objetos, {len(sg['scene']['materials'])} materiais → {sp}")
+if len(SEGS) > 1:
+    json.dump([dict(scene=os.path.basename(a), frames=os.path.basename(b)) for a, b in nomes],
+              open(os.path.join(OUT, 'segmentos.json'), 'w'), indent=1)
 
-if '--so-exportar' not in ours:
+if renderizar:
     binp = opt('--bin') or os.environ.get('LAMPIAO_BIN') or os.path.join(AQUI, '..', 'target', 'release', 'lampiao')
     os.makedirs(FRAMES_DIR, exist_ok=True)
-    r = subprocess.run([binp, 'render', os.path.join(OUT, 'scene.json'), os.path.join(OUT, 'frames.jsonl'), '--out', FRAMES_DIR])
-    code = code or r.returncode
+    recibo = {}
+    for sp, fp in nomes:
+        pr = subprocess.Popen([binp, 'render', sp, fp, '--out', FRAMES_DIR, '--hash'], stderr=subprocess.PIPE, text=True)
+        for linha in pr.stderr:
+            if linha.startswith('{"ev":"frame_out"'):
+                try:
+                    ev = json.loads(linha)
+                    recibo[os.path.abspath(ev['path'])] = ev['sha256']
+                    continue
+                except (ValueError, KeyError):
+                    pass
+            sys.stderr.write(linha)
+        code = code or pr.wait()
+    if recibo:
+        json.dump(recibo, open(os.path.join(OUT, 'recibo.json'), 'w'), indent=0, sort_keys=True)
 sys.exit(code)

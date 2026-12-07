@@ -233,6 +233,10 @@ def convert_mat(m):
                 d['sss'] = round(sss, 4)
                 d['sss_radius'] = round(_val(sh, 'Subsurface Scale', 0.01), 5)
         translate_node_tree(sh, d, _img_path)
+        # com grafo, o lampião ignora as texturas fixas: a cor-base vinda de imagem precisa entrar no grafo
+        if d.get('out') and 'base' not in d['out'] and d.get('albedo_tex'):
+            d.setdefault('nodes', {})['albedo_img'] = {'type': 'image', 'tex': 'albedo'}
+            d['out']['base'] = 'albedo_img.color'
         return d
     if sh.type == 'BSDF_TRANSPARENT':
         d['alpha'] = 0.0
@@ -293,10 +297,27 @@ def write_raw(me, mat_index=None):
     return rel
 
 
+def _nested_arm(arm):
+    """Armature presa (direta ou indiretamente) a outra armature: acessório importado (cabelo do Sketchfab) que
+    o exportador glTF não posiciona certo dentro do GLB do personagem. Sai como malha fixa que segue o osso."""
+    p = arm.parent if arm is not None else None
+    while p is not None:
+        if p.type == 'ARMATURE':
+            return True
+        p = p.parent
+    return False
+
+
+def _mesh_arm(ob):
+    return next((m.object for m in ob.modifiers if m.type == 'ARMATURE' and m.object), None)
+
+
 def _rigged(ob):
     """Objeto que precisa ir como GLB: armature, ou malha com shape keys / modificador armature."""
     if ob.type == 'ARMATURE':
-        return True
+        return not _nested_arm(ob)
+    if ob.type == 'MESH' and _nested_arm(_mesh_arm(ob)) and not (ob.data.shape_keys and len(ob.data.shape_keys.key_blocks) > 1):
+        return False
     if ob.type == 'MESH':
         if ob.data.shape_keys and len(ob.data.shape_keys.key_blocks) > 1:
             return True
@@ -426,7 +447,9 @@ def register(ob, dg):
                 root = ob.parent
         if (root.name, 0) in St.by_key:
             return
-        members = [root] + [c for c in root.children_recursive if c.type in ('MESH', 'ARMATURE')]
+        members = [root] + [c for c in root.children_recursive if c.type in ('MESH', 'ARMATURE', 'EMPTY')
+                            and not (c.type == 'ARMATURE' and _nested_arm(c))
+                            and not (c.type == 'MESH' and _nested_arm(_mesh_arm(c)))]
         rel = export_glb(root, members)
         for m in members:
             St.in_glb.add(m.name)
@@ -437,6 +460,8 @@ def register(ob, dg):
         St.src[-1] = (root, ('glb', [m for m in members if m.type == 'MESH']))
         return
     if ob.type not in ('MESH', 'CURVE', 'FONT', 'SURFACE', 'META'):
+        return
+    if ob.type == 'ARMATURE':
         return
     mats = [sl.material for sl in ob.material_slots]
     if mats and all(m is not None and convert_mat(m).get('_ink') for m in mats):

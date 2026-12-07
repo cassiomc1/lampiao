@@ -100,10 +100,14 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
     id_map = {}
     unsupported = []
 
+    def key(node):
+        # id() do wrapper Python do Blender é reaproveitado entre nós diferentes; o ponteiro C é estável
+        return node.as_pointer() if hasattr(node, 'as_pointer') else id(node)
+
     def nid(node):
-        if id(node) not in id_map:
-            id_map[id(node)] = f'n{len(id_map)}'
-        return id_map[id(node)]
+        if key(node) not in id_map:
+            id_map[key(node)] = f'n{len(id_map)}'
+        return id_map[key(node)]
 
     def resolve(sock, depth=0):
         if sock is None or depth > 24:
@@ -123,13 +127,16 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
     def visit(node, depth=0):
         if depth > 24:
             return None
-        if id(node) in id_map and id_map[id(node)] in nodes:
-            return id_map[id(node)]
+        if key(node) in id_map and id_map[key(node)] in nodes:
+            return id_map[key(node)]
         t = node.type
         k = nid(node)
 
         def inp(nm, idx=None):
-            s = node.inputs.get(nm) if hasattr(node.inputs, 'get') else None
+            # nós como o Mix têm várias entradas com o mesmo nome (Float/Vector/Color): use a ligada, senão a ativa
+            same = [x for x in node.inputs if x.name == nm]
+            s = (next((x for x in same if x.is_linked), None) or next((x for x in same if getattr(x, 'enabled', True)), None)
+                 or (same[0] if same else None))
             if s is None and idx is not None and idx < len(node.inputs):
                 s = node.inputs[idx]
             return resolve(s, depth + 1) if s is not None else None
@@ -227,7 +234,8 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
                 mat_dict['bump_tex'] = path
                 slot = 'bump'
             d = {'type': 'image', 'tex': slot}
-            v = inp('Vector')
+            vs = node.inputs.get('Vector')
+            v = inp('Vector') if (vs is not None and vs.is_linked) else None   # sem ligação = UV do objeto
             if v is not None:
                 d['vector'] = v
             nodes[k] = d

@@ -516,6 +516,104 @@ fn dist_seg(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     p.distance(a + ab * t)
 }
 
+/// Draws agent presence camera frusta (`<scene_dir>/.lampiao_presence.json`, written by `lampiao look` / MCP)
+/// and 3D pinned review comments (`<scene_dir>/review.json`) directly in the 3D viewport.
+pub fn draw_agent_presence_and_pins(
+    painter: &egui::Painter,
+    cam: &OrbitCam,
+    rect: Rect,
+    scene_dir: Option<&std::path::Path>,
+) {
+    let Some(dir) = scene_dir else { return };
+
+    // 1. Agent Presence Frusta (inspired by dsh-blender-plugin)
+    let pres_path = dir.join(".lampiao_presence.json");
+    if let Ok(txt) = std::fs::read_to_string(&pres_path) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
+            let aid = v.get("agent_id").and_then(|s| s.as_str()).unwrap_or("A1");
+            if let Some(cams) = v.get("cameras").and_then(|c| c.as_array()) {
+                let col = Color32::from_rgba_unmultiplied(72, 198, 255, 190);
+                let stroke = Stroke::new(1.25_f32, col);
+                for c in cams.iter().take(4) {
+                    let pos = crate::ui::state::arr3(c.get("pos"), [0.0; 3]);
+                    let tgt = crate::ui::state::arr3(c.get("target"), [0.0; 3]);
+                    let label = c.get("label").and_then(|s| s.as_str()).unwrap_or("cam");
+                    let fwd = (tgt - pos).normalize_or_zero();
+                    if fwd.length_squared() < 0.5 { continue; }
+                    let up_ref = if fwd.z.abs() < 0.95 { Vec3::Z } else { Vec3::Y };
+                    let right = fwd.cross(up_ref).normalize_or_zero();
+                    let up = right.cross(fwd).normalize_or_zero();
+                    let d = 0.45f32;
+                    let w = 0.28f32;
+                    let h = 0.18f32;
+                    let c_far = pos + fwd * d;
+                    let corners = [
+                        c_far - right * w + up * h,
+                        c_far + right * w + up * h,
+                        c_far + right * w - up * h,
+                        c_far - right * w - up * h,
+                    ];
+                    if let Some(p0) = cam.project(pos, rect) {
+                        let proj: Vec<Option<Pos2>> = corners.iter().map(|&pt| cam.project(pt, rect)).collect();
+                        for cp in proj.iter().flatten() {
+                            painter.line_segment([p0, *cp], stroke);
+                        }
+                        for k in 0..4 {
+                            if let (Some(a), Some(b)) = (proj[k], proj[(k + 1) % 4]) {
+                                painter.line_segment([a, b], stroke);
+                            }
+                        }
+                        painter.text(
+                            p0 + EguiVec2::new(6.0, -8.0),
+                            egui::Align2::LEFT_CENTER,
+                            format!("{aid}·{label}"),
+                            egui::FontId::monospace(10.0),
+                            col,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. 3D Pinned Review Comments (`review.json`, inspired by raea)
+    let rev_path = dir.join("review.json");
+    if let Ok(txt) = std::fs::read_to_string(&rev_path) {
+        if let Ok(pins) = serde_json::from_str::<Vec<serde_json::Value>>(&txt) {
+            let pin_col = Color32::from_rgb(245, 168, 45);
+            for (i, pin) in pins.iter().enumerate() {
+                let pos = crate::ui::state::arr3(pin.get("pos"), [0.0; 3]);
+                let msg = pin.get("text").and_then(|s| s.as_str()).unwrap_or("");
+                if let Some(sp) = cam.project(pos, rect) {
+                    painter.circle_filled(sp, 5.0, pin_col);
+                    painter.circle_stroke(sp, 6.5, Stroke::new(1.0_f32, Color32::BLACK));
+                    painter.text(
+                        sp + EguiVec2::new(9.0, 0.0),
+                        egui::Align2::LEFT_CENTER,
+                        format!("#{} {}", i + 1, msg),
+                        egui::FontId::proportional(11.0),
+                        pin_col,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Exports the current GUI selection scope to `<scene_dir>/.lampiao_selection.json` (for agent scoped edits).
+pub fn write_selection_scope(scene_dir: Option<&std::path::Path>, objects: &[serde_json::Value], selected: &[usize]) {
+    let Some(dir) = scene_dir else { return };
+    let names: Vec<&str> = selected
+        .iter()
+        .filter_map(|&i| objects.get(i).and_then(|o| o.get("name")).and_then(|n| n.as_str()))
+        .collect();
+    let payload = serde_json::json!({
+        "selected_indices": selected,
+        "selected_names": names,
+    });
+    let _ = std::fs::write(dir.join(".lampiao_selection.json"), payload.to_string());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

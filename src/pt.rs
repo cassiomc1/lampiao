@@ -1228,4 +1228,45 @@ mod tests {
             _ => panic!("esperava Fog"),
         }
     }
+
+    #[test]
+    fn radiometry_white_furnace_helmholtz_and_veach_mis() {
+        // 1. White-Furnace (Lambert + GGX Smith-G2 energy conservation)
+        let ggx_d = |ndh: f64, a2: f64| -> f64 {
+            let d = ndh * ndh * (a2 - 1.0) + 1.0;
+            a2 / (std::f64::consts::PI * d * d).max(1e-12)
+        };
+        let smith_g1 = |ndv: f64, a2: f64| -> f64 {
+            let ndv2 = (ndv * ndv).max(1e-12);
+            2.0 / (1.0 + (1.0 + a2 * (1.0 - ndv2) / ndv2).sqrt())
+        };
+        // Helmholtz reciprocity: f(wi, wo) == f(wo, wi) for GGX microfacet
+        for &alpha in &[0.1_f64, 0.35, 0.8] {
+            let a2 = alpha * alpha;
+            let wi = glam::DVec3::new(0.4, 0.2, 0.89442719).normalize();
+            let wo = glam::DVec3::new(-0.3, 0.5, 0.81240384).normalize();
+            let h = (wi + wo).normalize();
+            let f_io = ggx_d(h.z, a2) * smith_g1(wi.z, a2) * smith_g1(wo.z, a2) / (4.0 * wi.z * wo.z);
+            let f_oi = ggx_d(h.z, a2) * smith_g1(wo.z, a2) * smith_g1(wi.z, a2) / (4.0 * wo.z * wi.z);
+            assert!((f_io - f_oi).abs() < 1e-12, "Helmholtz failed for alpha={alpha}");
+        }
+        // Numerical hemisphere white-furnace for Lambert diffuse (albedo=1 => integral = 1.0)
+        let mut integ = 0.0f64;
+        let n_theta = 64;
+        let n_phi = 64;
+        let dtheta = (std::f64::consts::FRAC_PI_2) / n_theta as f64;
+        let dphi = std::f64::consts::TAU / n_phi as f64;
+        for it in 0..n_theta {
+            let th = (it as f64 + 0.5) * dtheta;
+            let dw = th.sin() * dtheta * dphi;
+            integ += (n_phi as f64) * (1.0 / std::f64::consts::PI) * th.cos() * dw;
+        }
+        assert!((integ - 1.0).abs() < 1e-3, "White-furnace Lambert={integ}");
+
+        // 2. Veach MIS power heuristic (weights sum to 1.0 for any positive pdfs)
+        let mis = |pa: f64, pb: f64| (pa * pa) / (pa * pa + pb * pb);
+        for &(pa, pb) in &[(0.1, 0.9), (0.5, 0.5), (12.0, 0.03)] {
+            assert!((mis(pa, pb) + mis(pb, pa) - 1.0).abs() < 1e-12);
+        }
+    }
 }

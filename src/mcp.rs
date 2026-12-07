@@ -13,7 +13,236 @@ const PROTOCOL: &str = "2024-11-05";
 const MAX_INLINE_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-const READ_ONLY_TOOLS: &[&str] = &["spec", "probe", "presets", "inspect", "check", "measure", "look", "check_level", "voxel_info"];
+const READ_ONLY_TOOLS: &[&str] = &["spec", "probe", "doctor", "presets", "inspect", "check", "measure", "look", "check_level", "voxel_info"];
+
+/// Compact 64-bit FNV-1a hash for tracking `scene.json` staleness (`sync`) across MCP and GUI edits.
+fn sync_hash(s: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in s.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+/// Async job state in MCP (`job`: submit|status|collect|cancel|list).
+struct AsyncJob {
+    tool: String,
+    status: String, // "running" | "done" | "error" | "canceled"
+    output: Option<String>,
+    ok: Option<bool>,
+}
+
+fn job_store() -> &'static Mutex<HashMap<String, AsyncJob>> {
+    static JOBS: OnceLock<Mutex<HashMap<String, AsyncJob>>> = OnceLock::new();
+    JOBS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+static JOB_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn handle_job(args: &Map<String, Value>, read_only: bool) -> Value {
+    let action = match str_arg(args, "action") {
+        Ok(Some(a)) => a,
+        Ok(None) => return text("job: missing \"action\" (submit|status|collect|cancel|list)", true),
+        Err(e) => return text(e, true),
+    };
+    match action.as_str() {
+        "list" => {
+            let st = job_store().lock().unwrap();
+            let list: Vec<Value> = st
+                .iter()
+                .map(|(id, j)| json!({"job_id": id, "tool": j.tool, "status": j.status}))
+                .collect();
+            text(json!({"ev": "job_list", "jobs": list}).to_string(), false)
+        }
+        "status" => {
+            let id = match need(args, "job_id") { Ok(s) => s, Err(e) => return text(e, true) };
+            let st = job_store().lock().unwrap();
+            match st.get(&id) {
+                Some(j) => text(json!({"ev": "job_status", "job_id": id, "tool": j.tool, "status": j.status, "ok": j.ok}).to_string(), false),
+                None => text(format!("job status: job_id \"{id}\" not found"), true),
+            }
+        }
+        "collect" => {
+            let id = match need(args, "job_id") { Ok(s) => s, Err(e) => return text(e, true) };
+            let mut st = job_store().lock().unwrap();
+            match st.get(&id) {
+                Some(j) if j.status == "running" => {
+                    text(json!({"ev": "job_running", "job_id": id, "tool": j.tool}).to_string(), false)
+                }
+                Some(_) => {
+                    let j = st.remove(&id).unwrap();
+                    let ok = j.ok.unwrap_or(false);
+                    text(json!({"ev": "job_collected", "job_id": id, "tool": j.tool, "status": j.status, "ok": ok, "output": j.output}).to_string(), !ok)
+                }
+                None => text(format!("job collect: job_id \"{id}\" not found"), true),
+            }
+        }
+        "cancel" => {
+            let id = match need(args, "job_id") { Ok(s) => s, Err(e) => return text(e, true) };
+            let mut st = job_store().lock().unwrap();
+            match st.get_mut(&id) {
+                Some(j) => {
+                    j.status = "canceled".into();
+                    text(json!({"ev": "job_canceled", "job_id": id}).to_string(), false)
+                }
+                None => text(format!("job cancel: job_id \"{id}\" not found"), true),
+            }
+        }
+        "submit" => {
+            if read_only {
+                return text("job submit blocked in --read-only mode", true);
+            }
+            let tool = match need(args, "tool") { Ok(s) => s, Err(e) => return text(e, true) };
+            let sub_args = args.get("args").and_then(|v| v.as_object()).cloned().unwrap_or_default();
+            let cmd = match command_args(&tool, &sub_args) {
+                Ok(c) => c,
+                Err(e) => return text(format!("job submit ({tool}): {e}"), true),
+            };
+            let seq = JOB_SEQ.fetch_add(1, Ordering::Relaxed);
+            let job_id = format!("j{seq}");
+            {
+                let mut st = job_store().lock().unwrap();
+                st.insert(job_id.clone(), AsyncJob { tool: tool.clone(), status: "running".into(), output: None, ok: None });
+            }
+            let jid = job_id.clone();
+            std::thread::spawn(move || {
+                let res = run_self_raw(&cmd);
+                let mut st = job_store().lock().unwrap();
+                if let Some(j) = st.get_mut(&jid) {
+                    if j.status == "canceled" {
+                        return;
+                    }
+                    match res {
+                        Ok((out, ok)) => {
+                            j.status = if ok { "done".into() } else { "error".into() };
+                            j.output = Some(out);
+                            j.ok = Some(ok);
+                        }
+                        Err(e) => {
+                            j.status = "error".into();
+                            j.output = Some(e);
+                            j.ok = Some(false);
+                        }
+                    }
+                }
+            });
+            text(json!({"ev": "job_submitted", "job_id": job_id, "tool": tool, "status": "running"}).to_string(), false)
+        }
+        other => text(format!("job: invalid action \"{other}\" (use submit|status|collect|cancel|list)"), true),
+    }
+}
+
+/// Fused `edit_scene`: auto-checkpoint `tx`, optimistic `expected_sync` guard, delta-first patch + diff,
+/// and optional inline `check` / `look_out` / `export_out` in a single turn.
+fn handle_edit_scene_fused(args: &Map<String, Value>, read_only: bool) -> Value {
+    if read_only {
+        return text("edit_scene blocked in --read-only mode", true);
+    }
+    let scene = match need(args, "scene") { Ok(s) => s, Err(e) => return text(e, true) };
+    let patch = match need(args, "patch") { Ok(s) => s, Err(e) => return text(e, true) };
+    let out_p = str_arg(args, "out").ok().flatten().unwrap_or_else(|| scene.clone());
+    let expected_sync = str_arg(args, "expected_sync").ok().flatten();
+    let do_check = bool_arg(args, "check", false).unwrap_or(false);
+    let look_out = str_arg(args, "look_out").ok().flatten();
+    let export_out = str_arg(args, "export_out").ok().flatten();
+    let auto_tx = bool_arg(args, "auto_tx", do_check || look_out.is_some() || export_out.is_some()).unwrap_or(false);
+
+    // 1. Check staleness and save auto-checkpoint in tx
+    if let Ok(before_txt) = std::fs::read_to_string(&scene) {
+        let cur_sync = sync_hash(&before_txt);
+        if let Some(exp) = expected_sync {
+            if exp != cur_sync {
+                return text(
+                    json!({"ev": "stale_scene", "expected_sync": exp, "actual_sync": cur_sync, "fix": "Re-read the scene with inspect before applying the patch."}).to_string(),
+                    true,
+                );
+            }
+        }
+        if auto_tx {
+            let mut store = tx_store().lock().unwrap();
+            let list = store.entry(scene.clone()).or_default();
+            let tag = format!("auto_{}", list.len() + 1);
+            list.push((tag, before_txt));
+        }
+    }
+
+    // 2. Apply edit-scene
+    let mut cmd = vec!["edit-scene".into(), scene.clone(), "--patch".into(), patch];
+    if out_p != scene {
+        cmd.extend(["--out".into(), out_p.clone()]);
+    }
+    let (edit_txt, ok) = match run_self_raw(&cmd) {
+        Ok(r) => r,
+        Err(e) => return text(e, true),
+    };
+    if !ok {
+        return text(edit_txt, true);
+    }
+
+    let new_sync = std::fs::read_to_string(&out_p).map(|s| sync_hash(&s)).unwrap_or_default();
+    let mut summary = json!({
+        "ev": "edit_scene_fused",
+        "scene": out_p,
+        "sync": new_sync,
+        "auto_tx": auto_tx,
+        "edit": edit_txt.trim(),
+    });
+
+    // 3. Optional geometry check (0-token when clean)
+    if do_check {
+        match crate::inspect::run_check(&out_p, None, None, "general", None, &[]) {
+            Ok(chk) => {
+                let issues = chk.get("issues").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+                if issues == 0 {
+                    summary["check"] = json!("clean");
+                } else {
+                    summary["check"] = chk;
+                }
+            }
+            Err(e) => {
+                summary["check_error"] = json!(format!("{e:#}"));
+            }
+        }
+    }
+
+    // 4. Optional same-turn export
+    if let Some(eo) = export_out {
+        let mut ecmd = vec!["export".into(), out_p.clone(), "--out".into(), eo.clone()];
+        if bool_arg(args, "quantize", false).unwrap_or(false) {
+            ecmd.push("--quantize".into());
+        }
+        match run_self_raw(&ecmd) {
+            Ok((et, true)) => summary["export"] = json!({"ok": true, "out": eo, "detail": et.trim()}),
+            Ok((et, false)) => summary["export"] = json!({"ok": false, "out": eo, "error": et.trim()}),
+            Err(e) => summary["export"] = json!({"ok": false, "error": e}),
+        }
+    }
+
+    // 5. Optional inline look preview in the same turn
+    if let Some(lo) = look_out {
+        let mut lcmd = vec!["look".into(), out_p.clone(), "--out".into(), lo.clone()];
+        if let Some(vs) = csv_arg(args, "views").ok().flatten() {
+            lcmd.extend(["--views".into(), vs]);
+        }
+        if let Some(lens) = str_arg(args, "lens").ok().flatten() {
+            lcmd.extend(["--lens".into(), lens]);
+        }
+        if bool_arg(args, "strict", false).unwrap_or(false) {
+            lcmd.push("--strict".into());
+        }
+        if let Ok((lt, true)) = run_self_raw(&lcmd) {
+            summary["look"] = json!(lt.trim());
+            if let Ok(bytes) = std::fs::read(&lo) {
+                if bytes.len() <= MAX_INLINE_IMAGE_BYTES {
+                    return text_with_image(summary.to_string(), &bytes, mime_for_path(&lo));
+                }
+            }
+        }
+    }
+
+    text(summary.to_string(), false)
+}
 
 /// Snapshots transacionais O(1) em memória por caminho de cena (ação `tx`: save | rollback | diff | list).
 fn tx_store() -> &'static Mutex<HashMap<String, Vec<(String, String)>>> {
@@ -175,8 +404,31 @@ fn tools() -> Value {
     json!([
         {
             "name": "spec",
-            "description": "Formato completo de entrada (scene.json + frames.jsonl, nós de material, motores). Leia antes de montar uma cena.",
+            "description": "Input format by topic (core|materials|modifiers|anim|physics|render|export|mcp|all). Use topic='core' to save tokens.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"topic": {"type": "string", "description": "core|materials|modifiers|anim|physics|render|export|mcp|all"}},
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "doctor",
+            "description": "Environment diagnostics (wgpu GPU, adapters, ffmpeg, blender, gltf_validator).",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        },
+        {
+            "name": "job",
+            "description": "Async job queue for long renders/simulations (submit|status|collect|cancel|list).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "submit|status|collect|cancel|list"},
+                    "tool": {"type": "string", "description": "render|bake_sim|condition|export"},
+                    "args": {"type": "object"},
+                    "job_id": {"type": "string"}
+                },
+                "required": ["action"]
+            }
         },
         {
             "name": "probe",
@@ -705,6 +957,7 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             if let Some(p) = str_arg(a, "profile")? { v.extend(["--profile".into(), p]); }
             if let Some(m) = int_arg(a, "max_tris")? { v.extend(["--max-tris".into(), m.to_string()]); }
             if let Some(o) = csv_arg(a, "objects")? { v.extend(["--objects".into(), o]); }
+            if bool_arg(a, "anim", false)? { v.push("--anim".into()); }
         }
         "measure" => {
             v.extend(["measure".into(), need(a, "scene")?]);
@@ -725,6 +978,7 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             if let Some(n) = int_arg(a, "max_side")? { v.extend(["--max-side".into(), n.to_string()]); }
             if let Some(n) = int_arg(a, "quality")? { v.extend(["--quality".into(), n.to_string()]); }
             if bool_arg(a, "strict", false)? { v.push("--strict".into()); }
+            if let Some(l) = str_arg(a, "lens")? { v.extend(["--lens".into(), l]); }
         }
         "stage" => {
             v.extend(["stage".into(), need(a, "scene")?]);
@@ -741,6 +995,7 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             if bool_arg(a, "skip_existing", false)? { v.push("--skip-existing".into()); }
             if let Some(n) = int_arg(a, "threads")? { v.extend(["--threads".into(), n.to_string()]); }
             if let Some(vp) = str_arg(a, "video")? { v.extend(["--video".into(), vp]); }
+            if let Some(pr) = str_arg(a, "profile")? { v.extend(["--profile".into(), pr]); }
             if bool_arg(a, "strict", false)? { v.push("--strict".into()); }
         }
         "snapshot" => {
@@ -756,6 +1011,7 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             v.extend(["--out".into(), need(a, "out")?]);
             if let Some(n) = i64_arg(a, "frame")? { v.extend(["--frame".into(), n.to_string()]); }
             if bool_arg(a, "quantize", false)? { v.push("--quantize".into()); }
+            if bool_arg(a, "validate", false)? { v.push("--validate".into()); }
         }
         "bake" => {
             v.extend(["bake".into(), need(a, "scene")?, "--object".into(), need(a, "object")?, "--out".into(), need(a, "out")?]);
@@ -832,13 +1088,13 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
 fn tool_keys(name: &str) -> &'static [&'static str] {
     match name {
         "inspect" => &["scene", "frames", "frame", "object"],
-        "check" => &["scene", "frames", "frame", "profile", "max_tris", "objects"],
+        "check" => &["scene", "frames", "frame", "profile", "max_tris", "objects", "anim"],
         "measure" => &["scene", "frames", "frame", "action", "objects"],
-        "look" => &["scene", "frames", "frame", "frames_list", "out", "views", "objects", "size", "max_side", "quality", "strict"],
+        "look" => &["scene", "frames", "frame", "frames_list", "out", "views", "objects", "size", "max_side", "quality", "strict", "lens"],
         "stage" => &["scene", "out", "frames_out", "view", "preset", "objects"],
-        "render" => &["scene", "frames", "out", "only", "every", "skip_existing", "threads", "video", "strict"],
+        "render" => &["scene", "frames", "out", "only", "every", "skip_existing", "threads", "video", "profile", "strict"],
         "snapshot" => &["scene", "out", "width", "height", "samples", "quality", "return_image"],
-        "export" => &["scene", "frames", "out", "frame", "quantize"],
+        "export" => &["scene", "frames", "out", "frame", "quantize", "validate"],
         "draw" => &["scene", "frames", "frame", "out", "objects"],
         "trace" => &["image", "out"],
         "condition" => &["scene", "out", "lods", "hulls", "quantize"],
@@ -846,7 +1102,7 @@ fn tool_keys(name: &str) -> &'static [&'static str] {
         "bake" => &["scene", "object", "pass", "size", "out"],
         "bake_sim" => &["scene", "frames", "out"],
         "edit" => &["spec", "out"],
-        "edit_scene" => &["scene", "patch", "out"],
+        "edit_scene" => &["scene", "patch", "out", "auto_tx", "expected_sync", "check", "look_out", "export_out", "views", "lens", "strict", "quantize"],
         "voxel_init" => &["model", "name"],
         "voxel_info" => &["model"],
         "voxel_equip" => &["model", "slot", "item"],
@@ -898,8 +1154,34 @@ fn call_tool(name: &str, args: &Map<String, Value>, read_only: bool) -> Value {
         }
     }
     match name {
-        "spec" => text(include_str!("../docs/FORMATO.md"), false),
+        "spec" => {
+            let topic = str_arg(args, "topic").ok().flatten();
+            match crate::agent_ux::get_spec(topic.as_deref()) {
+                Ok(s) => text(s, false),
+                Err(e) => text(format!("{e:#}"), true),
+            }
+        }
         "probe" => run_self(&["probe".into()]),
+        "doctor" => match crate::agent_ux::run_doctor() {
+            Ok(v) => text(serde_json::to_string_pretty(&v).unwrap_or_default(), false),
+            Err(e) => text(format!("{e:#}"), true),
+        },
+        "job" => handle_job(args, read_only),
+        "edit_scene" => {
+            let fused = args.contains_key("auto_tx")
+                || args.contains_key("expected_sync")
+                || args.contains_key("check")
+                || args.contains_key("look_out")
+                || args.contains_key("export_out");
+            if fused {
+                handle_edit_scene_fused(args, read_only)
+            } else {
+                match command_args(name, args) {
+                    Ok(a) => run_self(&a),
+                    Err(e) => text(e, true),
+                }
+            }
+        }
         "look" => {
             let mut cmd = match command_args("look", args) {
                 Ok(a) => a,
@@ -1005,7 +1287,7 @@ fn call_tool(name: &str, args: &Map<String, Value>, read_only: bool) -> Value {
             }
         }
         "check" | "measure" | "stage" | "bake" | "bake_sim" | "edit"
-        | "edit_scene" | "draw" | "trace" | "condition" | "check_level"
+        | "draw" | "trace" | "condition" | "check_level"
         | "voxel_init" | "voxel_info" | "voxel_equip" | "voxel_add_cube" | "voxel_add_accessory"
         | "voxel_paint" | "voxel_export" | "voxel_import_bbmodel" => match command_args(name, args) {
             Ok(a) => run_self(&a),
@@ -1296,6 +1578,37 @@ mod tests {
         let rb = handle_line(&json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"tx","arguments":{"action":"rollback","scene":p,"tag":"v0"}}}).to_string(), false).unwrap();
         assert_eq!(rb["result"]["isError"], false);
         assert_eq!(std::fs::read_to_string(&tmp).unwrap(), orig);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn mcp_spec_topic_job_list_e_stale_sync() {
+        let sp = handle_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"spec","arguments":{"topic":"core"}}}"#,
+            true,
+        )
+        .unwrap();
+        assert_eq!(sp["result"]["isError"], false);
+        assert!(sp["result"]["content"][0]["text"].as_str().unwrap().contains("Lampião Core Spec"));
+
+        let jl = handle_line(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"job","arguments":{"action":"list"}}}"#,
+            false,
+        )
+        .unwrap();
+        assert_eq!(jl["result"]["isError"], false);
+
+        // Stale sync guard
+        let tmp = std::env::temp_dir().join(format!("lampiao_stale_test_{}.json", std::process::id()));
+        std::fs::write(&tmp, r#"{"width":64,"height":64,"objects":[]}"#).unwrap();
+        let p = tmp.to_string_lossy().to_string();
+        let stale = handle_line(
+            &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"edit_scene","arguments":{"scene":p,"patch":"{}","expected_sync":"0000000000000000"}}}).to_string(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(stale["result"]["isError"], true);
+        assert!(stale["result"]["content"][0]["text"].as_str().unwrap().contains("stale_scene"));
         let _ = std::fs::remove_file(&tmp);
     }
 }

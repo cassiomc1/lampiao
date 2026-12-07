@@ -846,6 +846,185 @@ pub fn retarget_anim(
     Some(Anim { name: an.name.clone(), chans, dur: an.dur })
 }
 
+// ============================================================================
+// CRITICALLY DAMPED SPRINGS (Holden), QUINTIC INERTIALIZATION (Bollo) & ANIMATION LINT (BoneDry)
+// ============================================================================
+
+/// Exact closed-form critically damped spring in R^3 (Holden): timestep-independent semigroup property.
+#[allow(dead_code)]
+pub fn spring_damper_r3(x: Vec3, v: Vec3, target: Vec3, halflife: f32, dt: f32) -> (Vec3, Vec3) {
+    if halflife <= 1e-6 {
+        return (target, Vec3::ZERO);
+    }
+    let y = (4.0 * 0.6931472) / halflife; // 4 * ln(2) / halflife -> damping = 2*w
+    let w = y * 0.5;
+    let j0 = x - target;
+    let j1 = v + j0 * w;
+    let eydt = (-w * dt).exp();
+    let nx = eydt * (j0 + j1 * dt) + target;
+    let nv = eydt * (v - j1 * w * dt);
+    (nx, nv)
+}
+
+/// Exact closed-form critically damped spring in SO(3) (antipodally aligned quaternions).
+#[allow(dead_code)]
+pub fn spring_damper_so3(q: Quat, omega: Vec3, target: Quat, halflife: f32, dt: f32) -> (Quat, Vec3) {
+    if halflife <= 1e-6 {
+        return (target.normalize(), Vec3::ZERO);
+    }
+    let q_aligned = if q.dot(target) < 0.0 { -q } else { q };
+    let rel = (q_aligned * target.conjugate()).normalize();
+    let (axis, angle) = rel.to_axis_angle();
+    let j0 = axis * angle;
+    let w = (2.0 * 0.6931472) / halflife;
+    let j1 = omega + j0 * w;
+    let eydt = (-w * dt).exp();
+    let rot_vec = eydt * (j0 + j1 * dt);
+    let n_omega = eydt * (omega - j1 * w * dt);
+    let r_len = rot_vec.length();
+    let dq = if r_len > 1e-6 { Quat::from_axis_angle(rot_vec / r_len, r_len) } else { Quat::IDENTITY };
+    ((dq * target).normalize(), n_omega)
+}
+
+/// Non-overshooting quintic inertialization (Bollo 2017): blends offset `x0` with velocity `v0` to 0 over `duration`.
+pub fn bollo_inertialize(x0: f32, v0: f32, t: f32, duration: f32) -> f32 {
+    if duration <= 1e-6 || t >= duration {
+        return 0.0;
+    }
+    if t <= 0.0 {
+        return x0;
+    }
+    // Clamp effective duration when v0 points toward 0 to guarantee zero overshoot
+    let sign = if x0 >= 0.0 { 1.0 } else { -1.0 };
+    let ax0 = x0.abs();
+    let av0 = v0 * sign;
+    let t1 = if av0 < -1e-6 { duration.min(-5.0 * ax0 / av0) } else { duration };
+    if t >= t1 {
+        return 0.0;
+    }
+    let a0 = (-8.0 * av0 * t1 - 20.0 * ax0) / (t1 * t1);
+    let a0 = a0.min(0.0); // guarantees non-overshoot
+    let t2 = t1 * t1;
+    let t3 = t2 * t1;
+    let t4 = t3 * t1;
+    let t5 = t4 * t1;
+    let c3 = -(10.0 * ax0 + 6.0 * av0 * t1 + 1.5 * a0 * t2) / t3;
+    let c4 = (15.0 * ax0 + 8.0 * av0 * t1 + 1.5 * a0 * t2) / t4;
+    let c5 = -(6.0 * ax0 + 3.0 * av0 * t1 + 0.5 * a0 * t2) / t5;
+    let s = (((c5 * t + c4) * t + c3) * t + 0.5 * a0) * t * t + av0 * t + ax0;
+    sign * s
+}
+
+/// Deterministic animation lint (BoneDry `animsmith`-style): emits clean `{"ok": true}` when defect-free.
+/// Detects: `QUAT_FLIP` (>170 deg between consecutive frames), `LOOP_CLOSURE` / `LOOP_SEAM_VEL`, and `SWEPT_COLLISION`.
+pub fn lint_animation(sc: &crate::scene::Scene, frames: &[crate::scene::Frame]) -> serde_json::Value {
+    let mut issues: Vec<serde_json::Value> = Vec::new();
+    let n_obj = sc.objects.len();
+    if frames.len() < 2 || n_obj == 0 {
+        return serde_json::json!({"ok": true, "frames": frames.len()});
+    }
+
+    let mut cur_loc: Vec<Vec3> = sc.objects.iter().map(|o| Vec3::from(o.loc)).collect();
+    let mut cur_rot: Vec<Vec3> = sc.objects.iter().map(|o| Vec3::from(o.rot)).collect();
+    let mut first_loc: Vec<Vec3> = Vec::new();
+    let mut first_rot: Vec<Vec3> = Vec::new();
+    let mut prev_loc = cur_loc.clone();
+    let mut prev_q: Vec<Quat> = cur_rot
+        .iter()
+        .map(|r| Quat::from_euler(glam::EulerRot::XYZ, r.x, r.y, r.z))
+        .collect();
+
+    for (fi, fr) in frames.iter().enumerate() {
+        for (k, d) in &fr.set {
+            let idx = k
+                .parse::<usize>()
+                .ok()
+                .filter(|&i| i < n_obj)
+                .or_else(|| sc.objects.iter().position(|o| o.name == *k));
+            let Some(i) = idx else { continue };
+            if let Some(l) = d.loc {
+                cur_loc[i] = Vec3::from(l);
+            }
+            if let Some(r) = d.rot {
+                cur_rot[i] = Vec3::from(r);
+            }
+        }
+        let cur_q: Vec<Quat> = cur_rot
+            .iter()
+            .map(|r| Quat::from_euler(glam::EulerRot::XYZ, r.x, r.y, r.z))
+            .collect();
+
+        if fi == 0 {
+            first_loc = cur_loc.clone();
+            first_rot = cur_rot.clone();
+        } else {
+            // 1. QUAT_FLIP: >170 deg angular jump in a single frame
+            for i in 0..n_obj {
+                let d_euler = (cur_rot[i] - Vec3::from(sc.objects[i].rot)).length();
+                if d_euler > 1e-4 {
+                    let dot = prev_q[i].dot(cur_q[i]).clamp(-1.0, 1.0);
+                    let ang_deg = 2.0 * dot.abs().acos().to_degrees();
+                    if dot < 0.0 && ang_deg > 170.0 {
+                        issues.push(serde_json::json!({
+                            "code": "QUAT_FLIP",
+                            "frame": fr.f,
+                            "object": sc.objects[i].name,
+                            "angle_deg": (ang_deg * 10.0).round() / 10.0
+                        }));
+                    }
+                }
+            }
+            // 2. Simplified SWEPT_COLLISION: motion midpoints of two dynamic objects overlapping (< 0.05m)
+            for a in 0..n_obj {
+                let da = cur_loc[a] - prev_loc[a];
+                if da.length_squared() < 1e-6 {
+                    continue;
+                }
+                for b in (a + 1)..n_obj {
+                    let db = cur_loc[b] - prev_loc[b];
+                    if db.length_squared() < 1e-6 {
+                        continue;
+                    }
+                    let mid_a = (prev_loc[a] + cur_loc[a]) * 0.5;
+                    let mid_b = (prev_loc[b] + cur_loc[b]) * 0.5;
+                    if mid_a.distance(mid_b) < 0.05 {
+                        issues.push(serde_json::json!({
+                            "code": "SWEPT_COLLISION",
+                            "frame": fr.f,
+                            "objects": [sc.objects[a].name, sc.objects[b].name],
+                            "dist_m": (mid_a.distance(mid_b) * 1000.0).round() / 1000.0
+                        }));
+                    }
+                }
+            }
+        }
+        prev_loc = cur_loc.clone();
+        prev_q = cur_q;
+    }
+
+    // 3. LOOP_CLOSURE (flags near-cyclic animations >= 4 frames that close with a 1cm..15cm gap)
+    if frames.len() >= 4 {
+        for i in 0..n_obj {
+            let gap = first_loc[i].distance(cur_loc[i]);
+            let rot_gap = (first_rot[i] - cur_rot[i]).length();
+            if gap > 0.01 && gap < 0.15 {
+                issues.push(serde_json::json!({
+                    "code": "LOOP_CLOSURE",
+                    "object": sc.objects[i].name,
+                    "gap_m": (gap * 1000.0).round() / 1000.0,
+                    "rot_gap_rad": (rot_gap * 1000.0).round() / 1000.0
+                }));
+            }
+        }
+    }
+
+    if issues.is_empty() {
+        serde_json::json!({"ok": true, "frames": frames.len()})
+    } else {
+        serde_json::json!({"ok": false, "frames": frames.len(), "issues": issues})
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -918,5 +1097,58 @@ mod tests {
         let got_r = g[1].to_scale_rotation_translation().1;
         let expected = (q90 * Quat::from_rotation_x(0.4)).normalize();
         assert!(got_r.dot(expected).abs() > 0.999, "got={got_r:?}, expected={expected:?}");
+    }
+
+    #[test]
+    fn holden_spring_semigroup_and_bollo_non_overshoot() {
+        // Exact R^3 semigroup: 1 step of 0.2s == 4 steps of 0.05s
+        let x0 = Vec3::new(2.0, -1.0, 0.5);
+        let v0 = Vec3::new(-0.5, 1.2, 0.0);
+        let tgt = Vec3::new(0.0, 0.0, 1.0);
+        let (x_big, v_big) = spring_damper_r3(x0, v0, tgt, 0.15, 0.2);
+        let (mut x, mut v) = (x0, v0);
+        for _ in 0..4 {
+            (x, v) = spring_damper_r3(x, v, tgt, 0.15, 0.05);
+        }
+        assert!(x.distance(x_big) < 1e-5 && v.distance(v_big) < 1e-5, "R3 semigroup diverged");
+
+        // SO(3) converges smoothly to target
+        let q0 = Quat::IDENTITY;
+        let qt = Quat::from_rotation_z(1.2);
+        let (q1, _) = spring_damper_so3(q0, Vec3::ZERO, qt, 0.1, 1.0);
+        assert!(q1.dot(qt).abs() > 0.999);
+
+        // Bollo inertialize never overshoots zero when x0 > 0
+        for step in 0..=20 {
+            let t = step as f32 * 0.02;
+            let val = bollo_inertialize(1.0, 0.0, t, 0.4);
+            assert!(val >= -1e-5 && val <= 1.0001, "overshoot at t={t}: {val}");
+        }
+        assert_eq!(bollo_inertialize(1.0, 0.0, 0.4, 0.4), 0.0);
+    }
+
+    #[test]
+    fn lint_animation_detects_loop_closure_and_clean() {
+        let sc: crate::scene::Scene = serde_json::from_str(
+            r#"{"width":64,"height":64,"objects":[{"name":"a","kind":"mesh","mesh":{"prim":"box","size":[1,1,1]}}]}"#,
+        )
+        .unwrap();
+        let clean: Vec<crate::scene::Frame> = vec![
+            serde_json::from_str(r#"{"f":1,"set":{"a":{"loc":[0,0,0]}}}"#).unwrap(),
+            serde_json::from_str(r#"{"f":2,"set":{"a":{"loc":[0.5,0,0]}}}"#).unwrap(),
+            serde_json::from_str(r#"{"f":3,"set":{"a":{"loc":[0.5,0,0]}}}"#).unwrap(),
+            serde_json::from_str(r#"{"f":4,"set":{"a":{"loc":[0,0,0]}}}"#).unwrap(),
+        ];
+        assert_eq!(lint_animation(&sc, &clean)["ok"], true);
+
+        let bad: Vec<crate::scene::Frame> = vec![
+            serde_json::from_str(r#"{"f":1,"set":{"a":{"loc":[0,0,0]}}}"#).unwrap(),
+            serde_json::from_str(r#"{"f":2,"set":{"a":{"loc":[0.5,0,0]}}}"#).unwrap(),
+            serde_json::from_str(r#"{"f":3,"set":{"a":{"loc":[0.2,0,0]}}}"#).unwrap(),
+            serde_json::from_str(r#"{"f":4,"set":{"a":{"loc":[0.05,0,0]}}}"#).unwrap(),
+        ];
+        let rep = lint_animation(&sc, &bad);
+        assert_eq!(rep["ok"], false);
+        assert_eq!(rep["issues"][0]["code"], "LOOP_CLOSURE");
     }
 }

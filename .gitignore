@@ -5,3 +5,4 @@ out/
 __pycache__/
 lampiao_work/
 hero_out/
+.DS_Store

@@ -2,7 +2,7 @@
 name = "lampiao"
 version = "0.1.0"
 edition = "2021"
-description = "Motor 3D em Rust puro (wgpu) para agentes e humanos: raster + path tracing, Geometry Nodes, física, vídeo/áudio, servidor MCP e GUI escura opcional (--features gui)."
+description = "Pure-Rust 3D engine (wgpu) for agents and humans: raster + path tracing, Geometry Nodes, physics, video/audio, MCP server, and optional dark-theme GUI (--features gui)."
 license = "PolyForm-Noncommercial-1.0.0"
 publish = false
 

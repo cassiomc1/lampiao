@@ -76,7 +76,10 @@ pub fn write_opts(path: &str, sc: &ExpScene, quantize: bool) -> Result<(Vec<(Str
         "3mf" => threemf(sc).map(|(b, s)| (vec![(path.to_string(), b)], s)),
         "usdz" => usdz(sc).map(|(b, s)| (vec![(path.to_string(), b)], s)),
         "usda" => usda(sc).map(|(b, s)| (vec![(path.to_string(), b)], s)),
-        _ => bail!("export: extensão \"{ext}\" (use .glb, .obj, .ply, .stl, .3mf, .usda ou .usdz)"),
+        "xml" | "mjcf" => mjcf(sc).map(|(b, s)| (vec![(path.to_string(), b)], s)),
+        "urdf" => urdf(sc).map(|(b, s)| (vec![(path.to_string(), b)], s)),
+        "tscn" => godot_tscn(sc).map(|(b, s)| (vec![(path.to_string(), b)], s)),
+        _ => bail!("export: unsupported extension \"{ext}\" (use .glb, .obj, .ply, .stl, .3mf, .usda, .usdz, .xml/.mjcf, .urdf, or .tscn)"),
     }
 }
 
@@ -151,7 +154,7 @@ fn glb_opts(sc: &ExpScene, quantize: bool) -> Result<(Vec<u8>, Stats)> {
     };
     let mut st = Stats::default();
     // malhas glTF por (partes, materiais): objetos com a mesma malha local compartilham
-    let mut mesh_ix: HashMap<Vec<(usize, usize)>, usize> = HashMap::new();
+    let mut mesh_ix: HashMap<Vec<(usize, usize)>, (usize, Mat4)> = HashMap::new();
     let mut meshes: Vec<Value> = Vec::new();
     let mut nodes: Vec<Value> = Vec::new();
     let mut children = Vec::new();
@@ -159,9 +162,26 @@ fn glb_opts(sc: &ExpScene, quantize: bool) -> Result<(Vec<u8>, Stats)> {
     for o in &sc.objs {
         st.objects += 1;
         let key: Vec<(usize, usize)> = o.parts.iter().map(|(m, k)| (Rc::as_ptr(m) as usize, *k)).collect();
-        let mi = match mesh_ix.get(&key) {
+        let (mi, dequant_xf) = match mesh_ix.get(&key) {
             Some(&k) => k,
             None => {
+                // Compute combined mesh bounds for i16 quantization + TRS dequantization in node matrix
+                let mut m_lo = Vec3::splat(f32::INFINITY);
+                let mut m_hi = Vec3::splat(f32::NEG_INFINITY);
+                for (md, _) in &o.parts {
+                    if !md.i.is_empty() {
+                        let (lo, hi) = md.bounds();
+                        m_lo = m_lo.min(lo);
+                        m_hi = m_hi.max(hi);
+                    }
+                }
+                let center = if m_lo.is_finite() { (m_lo + m_hi) * 0.5 } else { Vec3::ZERO };
+                let half = if m_lo.is_finite() { ((m_hi - m_lo) * 0.5).max(Vec3::splat(1e-5)) } else { Vec3::ONE };
+                let dxf = if quantize {
+                    Mat4::from_translation(center) * Mat4::from_scale(half)
+                } else {
+                    Mat4::IDENTITY
+                };
                 let mut prims = Vec::new();
                 for (md, mat) in &o.parts {
                     if md.i.is_empty() {
@@ -170,8 +190,35 @@ fn glb_opts(sc: &ExpScene, quantize: bool) -> Result<(Vec<u8>, Stats)> {
                     used_mats[*mat] = true;
                     let (lo, hi) = md.bounds();
                     let n = md.v.len();
-                    let pos: Vec<u8> = md.v.iter().flat_map(|v| bytemuck::cast_slice::<f32, u8>(&v.pos).to_vec()).collect();
-                    let a_pos = view_stride(&mut bin, &pos, Some(34962), None);
+                    let (a_pos, pos_ct, pos_norm, pos_min, pos_max) = if quantize {
+                        let mut pbytes = Vec::with_capacity(n * 8);
+                        let mut qlo = [i16::MAX; 3];
+                        let mut qhi = [i16::MIN; 3];
+                        for v in &md.v {
+                            let p = (Vec3::from(v.pos) - center) / half;
+                            let qx = (p.x.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+                            let qy = (p.y.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+                            let qz = (p.z.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+                            qlo[0] = qlo[0].min(qx); qlo[1] = qlo[1].min(qy); qlo[2] = qlo[2].min(qz);
+                            qhi[0] = qhi[0].max(qx); qhi[1] = qhi[1].max(qy); qhi[2] = qhi[2].max(qz);
+                            pbytes.extend_from_slice(&qx.to_le_bytes());
+                            pbytes.extend_from_slice(&qy.to_le_bytes());
+                            pbytes.extend_from_slice(&qz.to_le_bytes());
+                            pbytes.extend_from_slice(&0i16.to_le_bytes()); // pad to byteStride=8 (4B aligned)
+                        }
+                        let vi = view_stride(&mut bin, &pbytes, Some(34962), Some(8));
+                        (
+                            vi,
+                            5122u32,
+                            true,
+                            json!([qlo[0] as f64 / 32767.0, qlo[1] as f64 / 32767.0, qlo[2] as f64 / 32767.0]),
+                            json!([qhi[0] as f64 / 32767.0, qhi[1] as f64 / 32767.0, qhi[2] as f64 / 32767.0]),
+                        )
+                    } else {
+                        let pos: Vec<u8> = md.v.iter().flat_map(|v| bytemuck::cast_slice::<f32, u8>(&v.pos).to_vec()).collect();
+                        let vi = view_stride(&mut bin, &pos, Some(34962), None);
+                        (vi, 5126u32, false, json!(lo.to_array()), json!(hi.to_array()))
+                    };
                     let (a_nrm, nrm_ct, nrm_norm) = if quantize {
                         let mut nbytes = Vec::with_capacity(n * 4);
                         for v in &md.v {
@@ -197,7 +244,9 @@ fn glb_opts(sc: &ExpScene, quantize: bool) -> Result<(Vec<u8>, Stats)> {
                         (view_stride(&mut bin, &uv, Some(34962), None), 5126u32, false)
                     };
                     let a_ix = view_stride(&mut bin, bytemuck::cast_slice(&md.i), Some(34963), None);
-                    acc.push(json!({"bufferView": a_pos, "componentType": 5126, "count": n, "type": "VEC3", "min": lo.to_array(), "max": hi.to_array()}));
+                    let mut pos_acc = json!({"bufferView": a_pos, "componentType": pos_ct, "count": n, "type": "VEC3", "min": pos_min, "max": pos_max});
+                    if pos_norm { pos_acc["normalized"] = json!(true); }
+                    acc.push(pos_acc);
                     let mut nrm_acc = json!({"bufferView": a_nrm, "componentType": nrm_ct, "count": n, "type": "VEC3"});
                     if nrm_norm { nrm_acc["normalized"] = json!(true); }
                     acc.push(nrm_acc);
@@ -209,8 +258,9 @@ fn glb_opts(sc: &ExpScene, quantize: bool) -> Result<(Vec<u8>, Stats)> {
                     prims.push(json!({"attributes": {"POSITION": b, "NORMAL": b + 1, "TEXCOORD_0": b + 2}, "indices": b + 3, "material": mat}));
                 }
                 meshes.push(json!({"name": o.name, "primitives": prims}));
-                mesh_ix.insert(key, meshes.len() - 1);
-                meshes.len() - 1
+                let res = (meshes.len() - 1, dxf);
+                mesh_ix.insert(key, res);
+                res
             }
         };
         let tri: usize = o.parts.iter().map(|(m, _)| m.i.len() / 3).sum();
@@ -219,7 +269,8 @@ fn glb_opts(sc: &ExpScene, quantize: bool) -> Result<(Vec<u8>, Stats)> {
             st.triangles += tri;
             st.vertices += nv;
             let name = if o.xf.len() > 1 { format!("{}.{k:03}", o.name) } else { o.name.clone() };
-            nodes.push(json!({"name": name, "mesh": mi, "matrix": x.to_cols_array()}));
+            let final_xf = *x * dequant_xf;
+            nodes.push(json!({"name": name, "mesh": mi, "matrix": final_xf.to_cols_array()}));
             children.push(nodes.len() - 1);
         }
     }
@@ -332,6 +383,9 @@ fn glb_opts(sc: &ExpScene, quantize: bool) -> Result<(Vec<u8>, Stats)> {
     }
     if !ext_used.is_empty() {
         doc["extensionsUsed"] = json!(ext_used);
+    }
+    if quantize {
+        doc["extensionsRequired"] = json!(["KHR_mesh_quantization"]);
     }
     let mut js = serde_json::to_vec(&doc)?;
     while js.len() % 4 != 0 {
@@ -653,7 +707,15 @@ fn usda(sc: &ExpScene) -> Result<(Vec<u8>, Stats)> {
     let st = baked(sc, |name, _mi, v, t| {
         idx += 1;
         let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-        let _ = writeln!(s, "    def Mesh \"{safe}_{idx}\"\n    {{");
+        let pos_v: Vec<Vec3> = v.iter().map(|x| Vec3::from(x.pos)).collect();
+        let inrt = crate::condition::polyhedral_inertia(&pos_v, t, 1.0);
+        let _ = writeln!(s, "    def Mesh \"{safe}_{idx}\" (\n        prepend apiSchemas = [\"PhysicsMassAPI\", \"PhysicsCollisionAPI\"]\n    )\n    {{");
+        let _ = writeln!(s, "        float physics:mass = {:.6}", inrt.mass.max(1e-4));
+        let _ = writeln!(
+            s,
+            "        point3f physics:centerOfMass = ({:.5}, {:.5}, {:.5})",
+            inrt.center_of_mass[0], inrt.center_of_mass[1], inrt.center_of_mass[2]
+        );
         let _ = write!(s, "        int[] faceVertexCounts = [");
         for (i, _) in t.iter().enumerate() {
             if i > 0 { s.push_str(", "); }
@@ -679,6 +741,251 @@ fn usdz(sc: &ExpScene) -> Result<(Vec<u8>, Stats)> {
     let (usda_bytes, st) = usda(sc)?;
     let zip = zip_store(&[("scene.usda", &usda_bytes)], true);
     Ok((zip, st))
+}
+
+// ------------------------------------------------------------------ Pure-Rust glTF 2.0 Validator (inspired by KhronosGroup/glTF-Validator)
+
+/// Validates a GLB buffer against core glTF 2.0 specification rules (header, chunks, buffers, accessors, NaN, KHR_mesh_quantization).
+pub fn validate_glb(bytes: &[u8]) -> Result<Value> {
+    let mut errors: Vec<String> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    if bytes.len() < 20 {
+        errors.push("GLB smaller than 20 bytes".into());
+        return Ok(json!({"ok": false, "errors": errors, "warnings": warnings}));
+    }
+    if &bytes[0..4] != b"glTF" {
+        errors.push("invalid magic header (expected 'glTF')".into());
+    }
+    let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+    if version != 2 {
+        errors.push(format!("invalid glTF version: {version} (expected 2)"));
+    }
+    let total_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+    if total_len != bytes.len() {
+        errors.push(format!("header length ({total_len}) differs from file size ({})", bytes.len()));
+    }
+    let json_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+    let json_type = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    if json_type != 0x4E4F534A {
+        errors.push("first chunk is not JSON (0x4E4F534A)".into());
+    }
+    if json_len % 4 != 0 || 20 + json_len > bytes.len() {
+        errors.push("JSON chunk length invalid or not 4-byte aligned".into());
+        return Ok(json!({"ok": false, "errors": errors, "warnings": warnings}));
+    }
+    let doc: Value = match serde_json::from_slice(&bytes[20..20 + json_len]) {
+        Ok(v) => v,
+        Err(e) => {
+            errors.push(format!("invalid glTF JSON: {e}"));
+            return Ok(json!({"ok": false, "errors": errors, "warnings": warnings}));
+        }
+    };
+    let bin_start = 20 + json_len;
+    let bin_slice: &[u8] = if bin_start + 8 <= bytes.len() {
+        let blen = u32::from_le_bytes([bytes[bin_start], bytes[bin_start + 1], bytes[bin_start + 2], bytes[bin_start + 3]]) as usize;
+        let btype = u32::from_le_bytes([bytes[bin_start + 4], bytes[bin_start + 5], bytes[bin_start + 6], bytes[bin_start + 7]]);
+        if btype != 0x004E4942 {
+            errors.push("second chunk is not BIN (0x004E4942)".into());
+        }
+        if bin_start + 8 + blen > bytes.len() {
+            errors.push("BIN chunk exceeds file size".into());
+            &[]
+        } else {
+            &bytes[bin_start + 8..bin_start + 8 + blen]
+        }
+    } else {
+        &[]
+    };
+
+    if doc["asset"]["version"].as_str() != Some("2.0") {
+        errors.push("asset.version must be \"2.0\"".into());
+    }
+
+    let bvs = doc["bufferViews"].as_array().cloned().unwrap_or_default();
+    let accs = doc["accessors"].as_array().cloned().unwrap_or_default();
+    let mut uses_quant = false;
+
+    for (i, bv) in bvs.iter().enumerate() {
+        let off = bv["byteOffset"].as_u64().unwrap_or(0) as usize;
+        let len = bv["byteLength"].as_u64().unwrap_or(0) as usize;
+        if off + len > bin_slice.len() {
+            errors.push(format!("bufferView[{i}] out of BIN buffer bounds ({off}+{len} > {})", bin_slice.len()));
+        }
+        if let Some(stride) = bv["byteStride"].as_u64() {
+            if stride % 4 != 0 {
+                errors.push(format!("bufferView[{i}] byteStride={stride} is not a multiple of 4"));
+            }
+        }
+    }
+
+    for (i, a) in accs.iter().enumerate() {
+        let ct = a["componentType"].as_u64().unwrap_or(0);
+        let cnt = a["count"].as_u64().unwrap_or(0);
+        if cnt == 0 {
+            errors.push(format!("accessor[{i}] has count=0"));
+        }
+        if matches!(ct, 5120 | 5121 | 5122) {
+            uses_quant = true;
+        }
+        if let Some(bvi) = a["bufferView"].as_u64() {
+            if bvi as usize >= bvs.len() {
+                errors.push(format!("accessor[{i}] references missing bufferView {bvi}"));
+            }
+        }
+        // Check NaN/Inf in f32 POSITION
+        if ct == 5126 && a["type"].as_str() == Some("VEC3") && a.get("min").is_some() {
+            if let Some(bvi) = a["bufferView"].as_u64().and_then(|k| bvs.get(k as usize)) {
+                let off = bvi["byteOffset"].as_u64().unwrap_or(0) as usize + a["byteOffset"].as_u64().unwrap_or(0) as usize;
+                let len = (cnt as usize) * 12;
+                if off + len <= bin_slice.len() {
+                    for chunk in bin_slice[off..off + len].chunks_exact(4) {
+                        let f = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                        if !f.is_finite() {
+                            errors.push(format!("accessor[{i}] contains NaN/Inf"));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if uses_quant {
+        let used = doc["extensionsUsed"].as_array().map(|a| a.iter().any(|v| v == "KHR_mesh_quantization")).unwrap_or(false);
+        let req = doc["extensionsRequired"].as_array().map(|a| a.iter().any(|v| v == "KHR_mesh_quantization")).unwrap_or(false);
+        if !used {
+            errors.push("KHR_mesh_quantization used but missing from extensionsUsed".into());
+        }
+        if !req {
+            warnings.push("KHR_mesh_quantization used but missing from extensionsRequired".into());
+        }
+    }
+
+    if let Some(nodes) = doc["nodes"].as_array() {
+        for (i, n) in nodes.iter().enumerate() {
+            if let Some(m) = n["matrix"].as_array() {
+                if m.len() != 16 || m.iter().any(|v| v.as_f64().map(|f| !f.is_finite()).unwrap_or(true)) {
+                    errors.push(format!("node[{i}] has invalid matrix or NaN/Inf"));
+                }
+            }
+        }
+    }
+
+    Ok(json!({
+        "ok": errors.is_empty(),
+        "errors": errors,
+        "warnings": warnings,
+        "stats": {
+            "bytes": bytes.len(),
+            "meshes": doc["meshes"].as_array().map(|a| a.len()).unwrap_or(0),
+            "nodes": doc["nodes"].as_array().map(|a| a.len()).unwrap_or(0),
+            "materials": doc["materials"].as_array().map(|a| a.len()).unwrap_or(0),
+            "accessors": accs.len(),
+            "quantized": uses_quant,
+        }
+    }))
+}
+
+// ------------------------------------------------------------------ Robotics & Game Engines: MJCF (.xml), URDF (.urdf), Godot 4 (.tscn)
+
+/// Exports MuJoCo 3.x MJCF (`.xml`) with exact polyhedral inertia (Blow & Binstock) per body.
+fn mjcf(sc: &ExpScene) -> Result<(Vec<u8>, Stats)> {
+    use std::fmt::Write;
+    let mut xml = String::from("<mujoco model=\"lampiao_scene\">\n  <compiler angle=\"radian\" autolimits=\"true\"/>\n  <worldbody>\n");
+    let mut idx = 0usize;
+    let st = baked(sc, |name, _mi, v, t| {
+        idx += 1;
+        let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        let pos_v: Vec<Vec3> = v.iter().map(|x| Vec3::from(x.pos)).collect();
+        let inrt = crate::condition::polyhedral_inertia(&pos_v, t, 1.0);
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
+        for &p in &pos_v {
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+        let c = (lo + hi) * 0.5;
+        let h = ((hi - lo) * 0.5).max(Vec3::splat(1e-4));
+        let _ = writeln!(xml, "    <body name=\"{safe}_{idx}\" pos=\"{:.5} {:.5} {:.5}\">", c.x, c.y, c.z);
+        let _ = writeln!(
+            xml,
+            "      <inertial pos=\"{:.5} {:.5} {:.5}\" mass=\"{:.6}\" fullinertia=\"{:.6} {:.6} {:.6} {:.6} {:.6} {:.6}\"/>",
+            inrt.center_of_mass[0] - c.x as f64,
+            inrt.center_of_mass[1] - c.y as f64,
+            inrt.center_of_mass[2] - c.z as f64,
+            inrt.mass.max(1e-4),
+            inrt.inertia[0].max(1e-6),
+            inrt.inertia[1].max(1e-6),
+            inrt.inertia[2].max(1e-6),
+            inrt.inertia[3],
+            inrt.inertia[4],
+            inrt.inertia[5]
+        );
+        let _ = writeln!(xml, "      <geom name=\"UCX_{safe}_{idx}\" type=\"box\" size=\"{:.5} {:.5} {:.5}\"/>", h.x, h.y, h.z);
+        xml.push_str("    </body>\n");
+    });
+    xml.push_str("  </worldbody>\n</mujoco>\n");
+    Ok((xml.into_bytes(), st))
+}
+
+/// Exports ROS/Gazebo/Isaac URDF (`.urdf`) with links and exact inertia tensors.
+fn urdf(sc: &ExpScene) -> Result<(Vec<u8>, Stats)> {
+    use std::fmt::Write;
+    let mut xml = String::from("<?xml version=\"1.0\"?>\n<robot name=\"lampiao_scene\">\n");
+    let mut idx = 0usize;
+    let st = baked(sc, |name, _mi, v, t| {
+        idx += 1;
+        let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        let pos_v: Vec<Vec3> = v.iter().map(|x| Vec3::from(x.pos)).collect();
+        let inrt = crate::condition::polyhedral_inertia(&pos_v, t, 1.0);
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
+        for &p in &pos_v {
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+        let sz = (hi - lo).max(Vec3::splat(1e-4));
+        let c = (lo + hi) * 0.5;
+        let _ = writeln!(xml, "  <link name=\"{safe}_{idx}\">");
+        let _ = writeln!(xml, "    <inertial>");
+        let _ = writeln!(xml, "      <origin xyz=\"{:.5} {:.5} {:.5}\" rpy=\"0 0 0\"/>", inrt.center_of_mass[0], inrt.center_of_mass[1], inrt.center_of_mass[2]);
+        let _ = writeln!(xml, "      <mass value=\"{:.6}\"/>", inrt.mass.max(1e-4));
+        let _ = writeln!(
+            xml,
+            "      <inertia ixx=\"{:.6}\" ixy=\"{:.6}\" ixz=\"{:.6}\" iyy=\"{:.6}\" iyz=\"{:.6}\" izz=\"{:.6}\"/>",
+            inrt.inertia[0].max(1e-6), inrt.inertia[3], inrt.inertia[4], inrt.inertia[1].max(1e-6), inrt.inertia[5], inrt.inertia[2].max(1e-6)
+        );
+        let _ = writeln!(xml, "    </inertial>");
+        let _ = writeln!(xml, "    <collision name=\"UCX_{safe}_{idx}\">\n      <origin xyz=\"{:.5} {:.5} {:.5}\" rpy=\"0 0 0\"/>\n      <geometry><box size=\"{:.5} {:.5} {:.5}\"/></geometry>\n    </collision>", c.x, c.y, c.z, sz.x, sz.y, sz.z);
+        let _ = writeln!(xml, "  </link>");
+    });
+    xml.push_str("</robot>\n");
+    Ok((xml.into_bytes(), st))
+}
+
+/// Exports Godot 4 `.tscn` with `StaticBody3D` and `ConvexPolygonShape3D` per body.
+fn godot_tscn(sc: &ExpScene) -> Result<(Vec<u8>, Stats)> {
+    use std::fmt::Write;
+    let mut sub_res = String::new();
+    let mut nodes_s = String::from("[node name=\"LampiaoScene\" type=\"Node3D\"]\n\n");
+    let mut idx = 0usize;
+    let st = baked(sc, |name, _mi, v, _t| {
+        idx += 1;
+        let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        let pos_v: Vec<Vec3> = v.iter().map(|x| Vec3::from(x.pos)).collect();
+        let hull = crate::condition::convex_hull_3d(&pos_v);
+        let _ = write!(sub_res, "[sub_resource type=\"ConvexPolygonShape3D\" id=\"Hull_{idx}\"]\npoints = PackedVector3Array(");
+        for (i, p) in hull.verts.iter().enumerate() {
+            if i > 0 { sub_res.push_str(", "); }
+            // Z-up -> Y-up Godot: (x, z, -y)
+            let _ = write!(sub_res, "{:.5}, {:.5}, {:.5}", p.x, p.z, -p.y);
+        }
+        sub_res.push_str(")\n\n");
+        let _ = writeln!(nodes_s, "[node name=\"{safe}_{idx}\" type=\"StaticBody3D\" parent=\".\"]");
+        let _ = writeln!(nodes_s, "[node name=\"UCX_{safe}_{idx}\" type=\"CollisionShape3D\" parent=\"{safe}_{idx}\"]\nshape = SubResource(\"Hull_{idx}\")\n");
+    });
+    let full = format!("[gd_scene format=3]\n\n{sub_res}{nodes_s}");
+    Ok((full.into_bytes(), st))
 }
 
 #[cfg(test)]
@@ -867,11 +1174,30 @@ mod tests {
         assert_eq!(data_start % 64, 0, "USDZ data_start={data_start} não é múltiplo de 64");
         assert!(z[data_start..].starts_with(b"#usda 1.0"));
 
-        // 3. GLB quantizado (KHR_mesh_quantization) menor que o padrão e contém extensão declarada
+        // 3. Quantized GLB (KHR_mesh_quantization i16 pos + i8 nrm + u16 uv) is smaller than default and passes validate_glb
         let (fq, _) = write_opts("out_q.glb", &sc, true).unwrap();
         let (fnorm, _) = write_opts("out_n.glb", &sc, false).unwrap();
-        assert!(fq[0].1.len() < fnorm[0].1.len(), "GLB quantizado deve ser menor");
+        assert!(fq[0].1.len() < fnorm[0].1.len(), "quantized GLB should be smaller");
         let glb_txt = String::from_utf8_lossy(&fq[0].1);
         assert!(glb_txt.contains("KHR_mesh_quantization"));
+        let vq = validate_glb(&fq[0].1).unwrap();
+        assert_eq!(vq["ok"], true, "validate_glb quantized failed: {vq}");
+        let vn = validate_glb(&fnorm[0].1).unwrap();
+        assert_eq!(vn["ok"], true, "validate_glb standard failed: {vn}");
+
+        // 4. Robotics & Game Engines: MJCF, URDF, Godot .tscn and UsdPhysics in .usda
+        let (fmj, _) = write("robot.xml", &sc).unwrap();
+        assert!(String::from_utf8_lossy(&fmj[0].1).contains("<mujoco"));
+        assert!(String::from_utf8_lossy(&fmj[0].1).contains("fullinertia="));
+
+        let (fur, _) = write("robot.urdf", &sc).unwrap();
+        assert!(String::from_utf8_lossy(&fur[0].1).contains("<robot"));
+        assert!(String::from_utf8_lossy(&fur[0].1).contains("ixx="));
+
+        let (fgd, _) = write("level.tscn", &sc).unwrap();
+        assert!(String::from_utf8_lossy(&fgd[0].1).contains("ConvexPolygonShape3D"));
+
+        let (fusd, _) = write("scene.usda", &sc).unwrap();
+        assert!(String::from_utf8_lossy(&fusd[0].1).contains("PhysicsMassAPI"));
     }
 }

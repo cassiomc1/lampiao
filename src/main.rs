@@ -1,5 +1,6 @@
 //! lampião — renderizador 3D headless para agentes (sem interface gráfica).
 //! Entrada: scene.json + frames.jsonl. Saída: JPEGs + eventos JSON (uma linha por evento) no stderr.
+mod agent_ux;
 mod anim;
 mod bevel;
 mod compositor;
@@ -143,16 +144,24 @@ fn main() {
         Some("draw") => draw_cli(&a),
         Some("trace") => draw::run_trace_cli(&a),
         Some("condition") => condition::run_condition_cli(&a),
+        Some("batch") => condition::run_batch_cli(&a),
         Some("check-level") => level::run_check_level_cli(&a),
         Some("presets") => {
             println!("{}", serde_json::to_string_pretty(&presets::list_presets_json()).unwrap());
             Ok(())
         }
+        Some("doctor") => agent_ux::run_doctor().map(|rep| {
+            println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+        }),
+        Some("skills") => agent_ux::run_skills_cli(&a),
+        Some("init") => agent_ux::run_init_cli(&a),
+        Some("watch") => agent_ux::run_watch_cli(&a),
+        Some("export-shader") => agent_ux::run_export_shader_cli(&a),
         Some("worker") => worker_cli(),
         Some("voxel") => voxel::cli(&a),
         Some("spec") => {
-            println!("{}", include_str!("../docs/FORMATO.md"));
-            Ok(())
+            let topic = arg(&a, "--topic");
+            agent_ux::get_spec(topic.as_deref()).map(|s| println!("{s}"))
         }
         Some("probe") => gpu::Gpu::new(256, &nodes::empty()).map(|g| {
             let adapters = gpu::list_adapters();
@@ -264,7 +273,8 @@ fn edit_scene_cli(args: &[String]) -> anyhow::Result<()> {
     let patch: serde_json::Value = serde_json::from_str(&patch_str).context("edit-scene: JSON de patch inválido")?;
     json_merge_patch(&mut base, &patch);
     // valida o JSON resultante contra Scene antes de gravar
-    let _: scene::Scene = serde_json::from_value(base.clone()).context("edit-scene: cena resultante inválida")?;
+    let _: scene::Scene = serde_json::from_value(base.clone())
+        .map_err(|e| anyhow::anyhow!("edit-scene: invalid resulting scene: {}", agent_ux::format_scene_error(&e.to_string())))?;
     let diff = inspect::diff_scene_json(&before, &base);
     let txt = serde_json::to_string_pretty(&base)?;
     atomic_write(&out_p, "edit-scene", |w| Ok(w.write_all(txt.as_bytes())?))?;
@@ -285,6 +295,18 @@ fn check_cli(a: &[String]) -> anyhow::Result<()> {
     let profile = arg(a, "--profile").unwrap_or_else(|| "general".into());
     let max_tris = arg(a, "--max-tris").map(|s| s.parse::<usize>().context("--max-tris")).transpose()?;
     let objects = parse_csv_arg(a, "--objects");
+    if a.iter().any(|x| x == "--anim") {
+        let sc: scene::Scene = serde_json::from_str(&std::fs::read_to_string(sp)?)
+            .map_err(|e| anyhow::anyhow!("{sp}: {}", agent_ux::format_scene_error(&e.to_string())))?;
+        let mut frames = match fp {
+            Some(f) => scene::load_frames(f)?,
+            None => vec![serde_json::from_str::<scene::Frame>(r#"{"f": 1}"#)?],
+        };
+        curves::apply(&sc, &mut frames)?;
+        let res = anim::lint_animation(&sc, &frames);
+        println!("{}", serde_json::to_string_pretty(&res)?);
+        return Ok(());
+    }
     let res = inspect::run_check(sp, fp, frame, &profile, max_tris, &objects)?;
     println!("{}", serde_json::to_string_pretty(&res)?);
     Ok(())
@@ -338,6 +360,7 @@ fn look_cli(a: &[String]) -> anyhow::Result<()> {
     let max_side = arg(a, "--max-side").and_then(|s| s.parse().ok()).unwrap_or(1280u32);
     let quality = arg(a, "--quality").and_then(|s| s.parse().ok()).unwrap_or(85u8);
     let strict = a.iter().any(|x| x == "--strict");
+    let lens = arg(a, "--lens");
     let res = look::run_look(look::LookOpts {
         scene_path: sp,
         frames_path: fp,
@@ -350,6 +373,7 @@ fn look_cli(a: &[String]) -> anyhow::Result<()> {
         max_side,
         quality,
         strict,
+        lens,
     })?;
     eprintln!("{}", res);
     Ok(())
@@ -366,11 +390,16 @@ fn draw_cli(a: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Worker persistente JSON-lines via stdin/stdout: recebe `{"args": ["look", ...]}` e executa no mesmo processo.
+/// Persistent JSON-lines worker via stdin/stdout: keeps the process and GPU context warm across calls.
 fn worker_cli() -> anyhow::Result<()> {
     use std::io::BufRead;
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
+    // Pre-warm the GPU device (if available) to eliminate cold-start latency on subsequent calls
+    let warm_gpu = gpu::Gpu::new(64, &nodes::empty()).ok();
+    let gpu_name = warm_gpu.as_ref().map(|g| g.info.clone());
+    writeln!(stdout, "{}", serde_json::json!({"ev": "worker_ready", "warm_gpu": gpu_name.is_some(), "gpu": gpu_name}))?;
+    stdout.flush()?;
     for line in stdin.lock().lines() {
         let line = line?;
         let trimmed = line.trim();
@@ -385,6 +414,11 @@ fn worker_cli() -> anyhow::Result<()> {
                 continue;
             }
         };
+        if req.get("op").and_then(|v| v.as_str()) == Some("ping") {
+            writeln!(stdout, "{}", serde_json::json!({"ok": true, "warm_gpu": gpu_name.is_some()}))?;
+            stdout.flush()?;
+            continue;
+        }
         let mut argv = vec!["lampiao".to_string()];
         if let Some(arr) = req.get("args").and_then(|v| v.as_array()) {
             for item in arr {
@@ -393,6 +427,7 @@ fn worker_cli() -> anyhow::Result<()> {
                 }
             }
         }
+        let t0 = std::time::Instant::now();
         let res = match argv.get(1).map(|s| s.as_str()) {
             Some("render") => render(&argv),
             Some("look") => look_cli(&argv),
@@ -406,15 +441,18 @@ fn worker_cli() -> anyhow::Result<()> {
             Some("condition") => condition::run_condition_cli(&argv),
             Some("check-level") => level::run_check_level_cli(&argv),
             Some("edit-scene") => edit_scene_cli(&argv),
+            Some("doctor") => agent_ux::run_doctor().map(|r| println!("{}", serde_json::to_string(&r).unwrap())),
             Some(other) => Err(anyhow::anyhow!("worker: comando não suportado '{other}'")),
             None => Err(anyhow::anyhow!("worker: falta args")),
         };
+        let ms = t0.elapsed().as_millis() as u64;
         match res {
-            Ok(()) => writeln!(stdout, "{}", serde_json::json!({"ok": true}))?,
-            Err(e) => writeln!(stdout, "{}", serde_json::json!({"ok": false, "error": format!("{e:#}")}))?,
+            Ok(()) => writeln!(stdout, "{}", serde_json::json!({"ok": true, "ms": ms}))?,
+            Err(e) => writeln!(stdout, "{}", serde_json::json!({"ok": false, "ms": ms, "error": format!("{e:#}")}))?,
         }
         stdout.flush()?;
     }
+    drop(warm_gpu);
     Ok(())
 }
 
@@ -636,11 +674,21 @@ fn join_jpeg_workers(workers: Vec<JpegWorker>) -> anyhow::Result<usize> {
 /// `lampiao export scene.json [frames.jsonl] --out x.glb [--frame N]`: aplica os quadros até N (posições, curvas,
 /// física, poses) e grava a cena nesse estado.
 fn export(a: &[String]) -> anyhow::Result<()> {
-    let sp = a.get(2).filter(|x| !x.starts_with("--")).ok_or_else(|| anyhow::anyhow!("falta scene.json"))?;
+    let sp = a.get(2).filter(|x| !x.starts_with("--") || x.as_str() == "-").ok_or_else(|| anyhow::anyhow!("missing scene.json (or - for stdin)"))?;
     let fp = a.get(3).filter(|x| !x.starts_with("--"));
-    let out = arg(a, "--out").ok_or_else(|| anyhow::anyhow!("falta --out <arquivo.glb|.obj|.ply|.stl>"))?;
-    let want = arg(a, "--frame").map(|s| s.parse::<i64>().map_err(|_| anyhow::anyhow!("--frame {s}: número inválido"))).transpose()?;
-    let sc: scene::Scene = serde_json::from_str(&std::fs::read_to_string(sp)?).map_err(|e| anyhow::anyhow!("{sp}: {e}"))?;
+    let out = arg(a, "--out").ok_or_else(|| anyhow::anyhow!("missing --out <file.glb|.obj|.ply|.stl|.3mf|.usda|.usdz|.xml|.urdf|.tscn|->"))?;
+    let out_fmt = arg(a, "--out-fmt").unwrap_or_else(|| "glb".into());
+    let want = arg(a, "--frame").map(|s| s.parse::<i64>().map_err(|_| anyhow::anyhow!("--frame {s}: invalid integer"))).transpose()?;
+    let scene_txt = if sp == "-" {
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)?;
+        s
+    } else {
+        std::fs::read_to_string(sp)?
+    };
+    let sc: scene::Scene = serde_json::from_str(&scene_txt)
+        .map_err(|e| anyhow::anyhow!("{sp}: {}", agent_ux::format_scene_error(&e.to_string())))?;
+    let unit_s = sc.unit_scale();
     let mut frames = match fp {
         Some(fp) => scene::load_frames(fp)?,
         None => vec![serde_json::from_str::<scene::Frame>(r#"{"f": 1}"#)?],
@@ -652,23 +700,49 @@ fn export(a: &[String]) -> anyhow::Result<()> {
         Some(w) => frames.iter().position(|f| f.f == w).ok_or_else(|| anyhow::anyhow!("--frame {w}: quadro não existe em frames.jsonl"))?,
         None => 0,
     };
-    let base = std::path::Path::new(sp).parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
+    let base = if sp == "-" {
+        std::path::PathBuf::from(".")
+    } else {
+        std::path::Path::new(sp).parent().unwrap_or(std::path::Path::new(".")).to_path_buf()
+    };
     let t0 = std::time::Instant::now();
     let mut w = world::World::load_opts(sc, &frames[..=n], &base, true)?;
     for f in &frames[..=n] {
         w.frame(f, false);
     }
     let f = &frames[n];
-    let (es, warns) = w.export(f.t.unwrap_or(f.f as f32 / fps))?;
+    let (mut es, warns) = w.export(f.t.unwrap_or(f.f as f32 / fps))?;
+    if (unit_s - 1.0).abs() > 1e-6 {
+        let sm = glam::Mat4::from_scale(glam::Vec3::splat(unit_s));
+        for o in &mut es.objs {
+            for x in &mut o.xf {
+                *x = sm * *x;
+            }
+        }
+    }
     for m in warns {
         eprintln!("{}", serde_json::json!({"ev": "warn", "msg": m}));
     }
     let quantize = a.iter().any(|x| x == "--quantize");
-    let (files, st) = export::write_opts(&out, &es, quantize)?;
+    let validate = a.iter().any(|x| x == "--validate");
+    let target_name = if out == "-" { format!("stdout.{out_fmt}") } else { out.clone() };
+    let (files, st) = export::write_opts(&target_name, &es, quantize)?;
+    if validate && target_name.to_ascii_lowercase().ends_with(".glb") {
+        let rep = export::validate_glb(&files[0].1)?;
+        eprintln!("{}", serde_json::json!({"ev": "gltf_validate", "report": rep}));
+        anyhow::ensure!(rep["ok"] == true, "export --validate failed: {}", rep["errors"]);
+    }
     let mut bytes = 0;
-    for (p, b) in &files {
-        bytes += b.len();
-        atomic_write(p, "export", |w| Ok(w.write_all(b)?))?;
+    if out == "-" {
+        let mut stdout = std::io::stdout().lock();
+        stdout.write_all(&files[0].1)?;
+        stdout.flush()?;
+        bytes = files[0].1.len();
+    } else {
+        for (p, b) in &files {
+            bytes += b.len();
+            atomic_write(p, "export", |w| Ok(w.write_all(b)?))?;
+        }
     }
     eprintln!(
         "{}",
@@ -679,7 +753,12 @@ fn export(a: &[String]) -> anyhow::Result<()> {
 }
 
 fn render(a: &[String]) -> anyhow::Result<()> {
-    let (sp, fp) = (a.get(2).ok_or_else(|| anyhow::anyhow!("falta scene.json"))?, a.get(3).ok_or_else(|| anyhow::anyhow!("falta frames.jsonl"))?);
+    let sp_raw = a.get(2).ok_or_else(|| anyhow::anyhow!("missing scene.json (or .blend)"))?;
+    let (sp_resolved, blend_fp) = agent_ux::resolve_blend_if_needed(sp_raw)?;
+    let sp = sp_resolved.as_str();
+    let fp_owned = a.get(3).filter(|x| !x.starts_with("--")).cloned().or(blend_fp)
+        .ok_or_else(|| anyhow::anyhow!("missing frames.jsonl"))?;
+    let fp = fp_owned.as_str();
     let out = arg(a, "--out").unwrap_or_else(|| "out".into());
     std::fs::create_dir_all(&out)?;
     let only = arg(a, "--only").map(|s| {
@@ -691,8 +770,13 @@ fn render(a: &[String]) -> anyhow::Result<()> {
     let skip = a.iter().any(|x| x == "--skip-existing");
     let threads = arg(a, "--threads").and_then(|s| s.parse().ok()).unwrap_or(4usize).max(1);
     let video_out = arg(a, "--video");
+    let profile = arg(a, "--profile");
 
-    let sc: scene::Scene = serde_json::from_str(&std::fs::read_to_string(sp)?).map_err(|e| anyhow::anyhow!("{sp}: {e}"))?;
+    let mut sc: scene::Scene = serde_json::from_str(&std::fs::read_to_string(sp)?)
+        .map_err(|e| anyhow::anyhow!("{sp}: {}", agent_ux::format_scene_error(&e.to_string())))?;
+    if let Some(ref prof) = profile {
+        agent_ux::apply_profile(&mut sc, prof)?;
+    }
     let fps_sc = sc.fps;
     let audio_tracks = sc.audio.clone();
     let mut frames = scene::load_frames(fp)?;
@@ -734,7 +818,7 @@ fn render(a: &[String]) -> anyhow::Result<()> {
             let want = !f.skip && only.map_or(true, |(lo, hi)| f.f >= lo && f.f <= hi) && k % every == 0 && !(skip && std::path::Path::new(&path).exists());
             if let Some((fw, fh, img)) = w.frame(f, want) {
                 if strict {
-                    let rep = match &img {
+                    let mut rep = match &img {
                         gpu::Pix::U8(raw) => oracle::eval_u8(fw, fh, raw, 4),
                         gpu::Pix::U16(raw) => {
                             let u8s: Vec<u8> = raw.iter().map(|&v| (v >> 8) as u8).collect();
@@ -742,6 +826,11 @@ fn render(a: &[String]) -> anyhow::Result<()> {
                         }
                         gpu::Pix::F32(raw) => oracle::eval_f32(fw, fh, raw),
                     };
+                    let depth_aov = w.aov_out.iter().find(|a| a.name == "depth").and_then(|a| a.l16.as_deref());
+                    let obj_aov = w.aov_out.iter().find(|a| a.name == "object").and_then(|a| a.l16.as_deref());
+                    if depth_aov.is_some() || obj_aov.is_some() {
+                        oracle::eval_spatial(&mut rep, depth_aov, obj_aov, &obj_names, None);
+                    }
                     eprintln!("{}", serde_json::json!({"ev": "oracle", "f": f.f, "report": rep.to_json()}));
                     anyhow::ensure!(rep.ok(), "render --strict falhou no quadro {}: {:?}", f.f, rep.violations);
                 }

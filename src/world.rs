@@ -162,7 +162,7 @@ fn mat_u(m: &Material, has_albedo: bool, has_bump: bool, has_emit_tex: bool, gra
         flame: [0.0; 4],
         // w = subsurface (0..1)
         g: [if m.alpha_test { 1.0 } else { 0.0 }, m.toon as f32, if m.unlit { 1.0 } else { 0.0 }, m.sss],
-        x: [graph.map(|g| g.id as f32).unwrap_or(0.0), m.bump_dist, 0.0, 0.0],
+        x: [graph.map(|g| g.id as f32).unwrap_or(0.0), m.bump_dist, m.dispersion.max(0.0), 0.0],
         p2: [m.ior.max(1.0), m.coat.clamp(0.0, 1.0), m.coat_rough.clamp(0.0, 1.0), m.sheen.clamp(0.0, 1.0)],
         p3: [m.sheen_tint[0], m.sheen_tint[1], m.sheen_tint[2], m.aniso.clamp(0.0, 0.99)],
         p4: [m.spec_tint[0], m.spec_tint[1], m.spec_tint[2], m.thin_film.max(0.0)],
@@ -961,6 +961,10 @@ impl World {
                 let val: f32 = match prop {
                     Prop::Time => t,
                     Prop::Frame => frame as f32,
+                    Prop::AudioLow => crate::video::audio_bands_procedural(t)[0],
+                    Prop::AudioMid => crate::video::audio_bands_procedural(t)[1],
+                    Prop::AudioHigh => crate::video::audio_bands_procedural(t)[2],
+                    Prop::AudioEnergy => crate::video::audio_bands_procedural(t)[3],
                     Prop::ObjLoc(i, a) => self.st[*i].loc[*a],
                     Prop::ObjRot(i, a) => self.st[*i].rot[*a],
                     Prop::ObjScale(i, a) => self.st[*i].scale[*a],
@@ -1000,7 +1004,7 @@ impl World {
                 Prop::MatAlpha(m) => if let Some(&i) = self.mat_ix.get(m) { self.mats[i].base[3] = out; },
                 Prop::MatEmitK(m) => if let Some(&i) = self.mat_ix.get(m) { self.mats[i].emit[3] = out; },
                 Prop::MatBase(m, a) => if let Some(&i) = self.mat_ix.get(m) { self.mats[i].base[*a] = out; },
-                Prop::Time | Prop::Frame => {}
+                Prop::Time | Prop::Frame | Prop::AudioLow | Prop::AudioMid | Prop::AudioHigh | Prop::AudioEnergy => {}
             }
         }
     }
@@ -1728,6 +1732,7 @@ pub fn shadow_near(r: f32) -> f32 {
 /// Índice do look na LUT do AgX (tools/gerar_lut_agx.py: LOOKS).
 pub fn look_index(l: &str) -> f32 {
     match l {
+        "khronos_neutral" | "pbr_neutral" => -1.0,
         "agx" | "agx_base" => 0.0,
         "agx_medium_high_contrast" => 2.0,
         "agx_high_contrast" => 3.0,

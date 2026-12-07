@@ -11,17 +11,25 @@ Every scene is a deterministic JSON file (`scene.json` + `frames.jsonl`): the sa
 ```bash
 # Headless build (zero GUI dependencies, ideal for agents & CI)
 cargo build --release
-./target/release/lampiao render scene.json frames.jsonl --out frames
-./target/release/lampiao render scene.json frames.jsonl --out frames --video out.avi
+./target/release/lampiao init my_shot --preset product
+./target/release/lampiao doctor
+./target/release/lampiao skills install
+./target/release/lampiao render scene.json frames.jsonl --out frames --profile final --video out.mp4 --strict
+./target/release/lampiao look scene.json --out sheet.jpg --lens zebra --strict
+./target/release/lampiao watch scene.json --out preview.jpg --profile previs
 ./target/release/lampiao edit edit.json --out edit_out
 ./target/release/lampiao edit-scene scene.json --patch patch.json --out scene_v2.json
 ./target/release/lampiao voxel init hero.voxel.json --name hero
 ./target/release/lampiao voxel equip hero.voxel.json --slot hair --item spiky_hair
 ./target/release/lampiao voxel export hero.voxel.json --out studio_out --studio
-./target/release/lampiao export scene.json frames.jsonl --frame 24 --out scene.glb --quantize
+./target/release/lampiao export scene.json frames.jsonl --frame 24 --out scene.glb --quantize --validate
 ./target/release/lampiao export scene.json frames.jsonl --frame 24 --out scene.3mf
 ./target/release/lampiao export scene.json frames.jsonl --frame 24 --out scene.usdz
-./target/release/lampiao condition scene.json --hulls 8 --lods 0.5,0.25 --out conditioned.glb --quantize
+./target/release/lampiao export scene.json --out robot.xml   # MuJoCo MJCF (also .urdf, .tscn)
+./target/release/lampiao export-shader scene.json --material hero --out hero.html
+./target/release/lampiao condition scene.json --stabilize --fair 2 --hulls 8 --lods 0.5,0.25 --out conditioned.glb --quantize
+./target/release/lampiao batch --out-dir ./ready --out-fmt glb --quantize scenes/*.json
+./target/release/lampiao check scene.json frames.jsonl --anim
 ./target/release/lampiao draw scene.json --out blueprint.svg
 ./target/release/lampiao trace logo.png --out curve.json
 ./target/release/lampiao check-level scene.json --reach spawn_a:spawn_b
@@ -29,7 +37,7 @@ cargo build --release
 ./target/release/lampiao bake scene.json --object Cube --pass orm --size 1024 --out orm.png
 ./target/release/lampiao bake-sim scene.json frames.jsonl --out sim_cache
 ./target/release/lampiao snapshot snapshot.json --out frame.png
-./target/release/lampiao spec
+./target/release/lampiao spec --topic core
 ./target/release/lampiao probe
 
 # Optional minimalist dark-theme 3D GUI (mouse + keyboard modeling)
@@ -133,10 +141,10 @@ python3 py/lampiao_coverage.py <folder_or_script>
 ## Tests
 
 ```bash
-# Headless unit tests (128 tests, 0 compiler warnings)
+# Headless unit tests (162 tests, 0 compiler warnings)
 cargo test --release
 
-# Unit tests including GUI modules (135 tests, 0 compiler warnings)
+# Unit tests including GUI modules (169 tests, 0 compiler warnings)
 cargo test --release --features gui
 
 # GPU golden suite (33 scenes) + polygon mesh roundtrip check

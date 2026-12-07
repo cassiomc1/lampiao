@@ -20,8 +20,10 @@ pub struct VideoWriter {
     fps: f32,
     quality: u8,
     is_y4m: bool,
+    is_mp4: bool,
     frames_jpeg: Vec<Vec<u8>>,
     y4m_file: Option<std::io::BufWriter<std::fs::File>>,
+    mp4_child: Option<std::process::Child>,
 }
 
 impl VideoWriter {
@@ -29,7 +31,9 @@ impl VideoWriter {
         if let Some(p) = Path::new(path).parent() {
             if !p.as_os_str().is_empty() { std::fs::create_dir_all(p)?; }
         }
-        let is_y4m = path.to_ascii_lowercase().ends_with(".y4m");
+        let lower = path.to_ascii_lowercase();
+        let is_y4m = lower.ends_with(".y4m");
+        let is_mp4 = lower.ends_with(".mp4");
         let y4m_file = if is_y4m {
             let mut bw = std::io::BufWriter::new(std::fs::File::create(path)?);
             let f_num = (fps * 1000.0).round() as u32;
@@ -38,10 +42,41 @@ impl VideoWriter {
         } else {
             None
         };
-        Ok(VideoWriter { path: path.to_string(), w, h, fps: fps.max(1.0), quality, is_y4m, frames_jpeg: Vec::new(), y4m_file })
+        let mp4_child = if is_mp4 {
+            let child = std::process::Command::new("ffmpeg")
+                .args([
+                    "-y",
+                    "-f", "rawvideo",
+                    "-pix_fmt", "rgba",
+                    "-s", &format!("{w}x{h}"),
+                    "-r", &format!("{:.3}", fps.max(1.0)),
+                    "-i", "-",
+                    "-c:v", "libx264",
+                    "-pix_fmt", "yuv420p",
+                    "-movflags", "+faststart",
+                    path,
+                ])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(|e| anyhow::anyhow!(".mp4 video requires ffmpeg on PATH ({e}). Fix: install ffmpeg or use --video out.avi / out.y4m"))?;
+            Some(child)
+        } else {
+            None
+        };
+        Ok(VideoWriter { path: path.to_string(), w, h, fps: fps.max(1.0), quality, is_y4m, is_mp4, frames_jpeg: Vec::new(), y4m_file, mp4_child })
     }
 
     pub fn push_rgba(&mut self, rgba: &[u8]) -> anyhow::Result<()> {
+        if self.is_mp4 {
+            if let Some(child) = self.mp4_child.as_mut() {
+                if let Some(stdin) = child.stdin.as_mut() {
+                    stdin.write_all(rgba)?;
+                }
+            }
+            return Ok(());
+        }
         if self.is_y4m {
             let bw = self.y4m_file.as_mut().unwrap();
             bw.write_all(b"FRAME\n")?;
@@ -83,7 +118,15 @@ impl VideoWriter {
         Ok(())
     }
 
-    pub fn finish(self) -> anyhow::Result<()> {
+    pub fn finish(mut self) -> anyhow::Result<()> {
+        if self.is_mp4 {
+            if let Some(mut child) = self.mp4_child.take() {
+                drop(child.stdin.take());
+                let st = child.wait()?;
+                ensure!(st.success(), "ffmpeg failed finalizing {}", self.path);
+            }
+            return Ok(());
+        }
         if self.is_y4m {
             if let Some(mut bw) = self.y4m_file { bw.flush()?; }
             return Ok(());
@@ -299,6 +342,58 @@ pub fn mix_audio(tracks: &[AudioTrack], total_sec: f32, base_dir: &Path, out_wav
     write_wav_stereo(out_wav, sr, &mix)
 }
 
+/// Hann-windowed Goertzel spectral analyzer: returns `[low, mid, high, energy]` in `0..1` at `t_sec` (inspired by `orb`).
+#[allow(dead_code)]
+pub fn audio_bands_at(samples_interleaved: &[f32], channels: u16, sample_rate: u32, t_sec: f32) -> [f32; 4] {
+    let ch = (channels as usize).max(1);
+    let total_frames = samples_interleaved.len() / ch;
+    if total_frames == 0 || sample_rate == 0 {
+        return [0.0; 4];
+    }
+    let win = 1024usize.min(total_frames);
+    let start = ((t_sec.max(0.0) * sample_rate as f32) as usize).min(total_frames.saturating_sub(win));
+    let mut mono = Vec::with_capacity(win);
+    let mut rms_acc = 0.0f64;
+    for i in 0..win {
+        let mut s = 0.0f32;
+        for c in 0..ch {
+            s += samples_interleaved[(start + i) * ch + c];
+        }
+        s /= ch as f32;
+        let hann = 0.5 * (1.0 - (std::f32::consts::TAU * i as f32 / (win.max(2) - 1) as f32).cos());
+        let w = s * hann;
+        mono.push(w);
+        rms_acc += (s as f64) * (s as f64);
+    }
+    let goertzel = |freq_hz: f32| -> f32 {
+        let k = (win as f32 * freq_hz / sample_rate as f32).round();
+        let omega = std::f32::consts::TAU * k / win as f32;
+        let coeff = 2.0 * omega.cos();
+        let (mut q1, mut q2) = (0.0f32, 0.0f32);
+        for &x in &mono {
+            let q0 = coeff * q1 - q2 + x;
+            q2 = q1;
+            q1 = q0;
+        }
+        let pwr = (q1 * q1 + q2 * q2 - q1 * q2 * coeff).max(0.0);
+        (pwr.sqrt() / (win as f32 * 0.25)).clamp(0.0, 1.0)
+    };
+    let low = (goertzel(80.0) + goertzel(160.0)) * 0.5;
+    let mid = (goertzel(440.0) + goertzel(1200.0)) * 0.5;
+    let high = (goertzel(4000.0) + goertzel(8000.0)) * 0.5;
+    let energy = ((rms_acc / win as f64).sqrt() as f32 * 2.5).clamp(0.0, 1.0);
+    [low.clamp(0.0, 1.0), mid.clamp(0.0, 1.0), high.clamp(0.0, 1.0), energy]
+}
+
+/// Deterministic fallback audio bands for drivers when no WAV file is loaded in the scene.
+pub fn audio_bands_procedural(t_sec: f32) -> [f32; 4] {
+    let low = (0.5 + 0.5 * (t_sec * std::f32::consts::TAU * 2.0).sin()).powf(2.0);
+    let mid = (0.5 + 0.5 * (t_sec * std::f32::consts::TAU * 3.5 + 0.7).sin()).powf(1.5);
+    let high = (0.5 + 0.5 * (t_sec * std::f32::consts::TAU * 7.0 + 1.4).sin()).powf(2.0);
+    let energy = ((low * 0.45 + mid * 0.35 + high * 0.2)).clamp(0.0, 1.0);
+    [low, mid, high, energy]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,6 +416,11 @@ mod tests {
         let (sr, ch, s) = read_wav_pcm16(&wav).unwrap();
         assert_eq!((sr, ch), (48000, 2));
         assert!(s.len() > 20000);
+
+        // Goertzel spectral analyzer detects 440 Hz tone in mid band > low/high
+        let bands = audio_bands_at(&s, ch, sr, 0.08);
+        assert!(bands[1] > bands[0] && bands[1] > bands[2], "440Hz should dominate mid band: {bands:?}");
+        assert!(bands[3] > 0.1, "energy should be > 0.1: {bands:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

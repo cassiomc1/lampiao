@@ -404,6 +404,8 @@ pub fn condition_mesh(m: &Mesh, weld_dist: f32, lod_ratios: &[f32], max_hulls: u
     }
     let inertia = polyhedral_inertia(&cleaned.pos, &tris, 1.0);
     let stab = check_stability(&cleaned.pos, &tris);
+    let self_int = count_self_intersections(&cleaned.pos, &tris);
+    let wall = wall_thickness_stats(&cleaned.pos, &tris);
     let hulls = if max_hulls > 0 {
         decompose_convex_hulls(&cleaned.pos, &tris, max_hulls)
     } else {
@@ -424,10 +426,350 @@ pub fn condition_mesh(m: &Mesh, weld_dist: f32, lod_ratios: &[f32], max_hulls: u
         "inertia_tensor": inertia.inertia,
         "stable": stab.stable,
         "stability_margin_m": stab.margin_m,
+        "self_intersections": self_int,
+        "wall_thickness": wall,
         "hulls": hulls.len(),
         "lods": lods.iter().map(|(r, lm)| json!({"ratio": r, "verts": lm.pos.len(), "faces": lm.faces.len()})).collect::<Vec<_>>(),
     });
     (cleaned, lods, hulls, report)
+}
+
+// ============================================================================
+// ADVANCED OPERATORS (Hullyeah + Sculta + DSH):
+// stabilize (Make-It-Stand), fair (volume-preserving Taubin), self_intersections,
+// section_z (2D cross-section), wall_thickness_stats, parametric loft/sweep, and multi-core batch.
+// ============================================================================
+
+/// Active "Make-It-Stand" operator: applies base-anchored shear (`z = min_z`) to bring
+/// the XY projection of the center of mass over the support polygon centroid.
+pub fn stabilize_mesh(pos: &mut [Vec3], tris: &[[u32; 3]], strength: f32) -> StabilityReport {
+    let rep0 = check_stability(pos, tris);
+    if rep0.stable || pos.is_empty() || strength <= 0.0 {
+        return rep0;
+    }
+    let mut min_z = f32::INFINITY;
+    let mut max_z = f32::NEG_INFINITY;
+    for p in pos.iter() {
+        min_z = min_z.min(p.z);
+        max_z = max_z.max(p.z);
+    }
+    let tol = ((max_z - min_z) * 0.015).max(1e-3);
+    let base_pts: Vec<Vec2> = pos
+        .iter()
+        .filter(|p| p.z <= min_z + tol)
+        .map(|p| Vec2::new(p.x, p.y))
+        .collect();
+    let hull = convex_hull_2d(base_pts);
+    if hull.is_empty() {
+        return rep0;
+    }
+    let centroid = hull.iter().copied().fold(Vec2::ZERO, |a, b| a + b) / hull.len() as f32;
+    let com_h = (rep0.com[2] - min_z).max(1e-4);
+    let shift = (centroid - Vec2::new(rep0.com[0], rep0.com[1])) * strength.clamp(0.0, 1.0);
+    for p in pos.iter_mut() {
+        let f = ((p.z - min_z) / com_h).max(0.0);
+        p.x += shift.x * f;
+        p.y += shift.y * f;
+    }
+    check_stability(pos, tris)
+}
+
+/// Volume-preserving Taubin fairing with optional base pinning (`z ≈ min_z`).
+pub fn fair_mesh(pos: &mut [Vec3], tris: &[[u32; 3]], iters: usize, lambda: f32, pin_base: bool) {
+    let n = pos.len();
+    if n == 0 || iters == 0 {
+        return;
+    }
+    let mut min_z = f32::INFINITY;
+    for p in pos.iter() {
+        min_z = min_z.min(p.z);
+    }
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for &[a, b, c] in tris {
+        let (a, b, c) = (a as usize, b as usize, c as usize);
+        for &(u, v) in &[(a, b), (b, c), (c, a)] {
+            if u < n && v < n {
+                if !adj[u].contains(&v) { adj[u].push(v); }
+                if !adj[v].contains(&u) { adj[v].push(u); }
+            }
+        }
+    }
+    let mu = -lambda * 1.04;
+    let mut next = vec![Vec3::ZERO; n];
+    for _ in 0..iters {
+        for &w in &[lambda, mu] {
+            for i in 0..n {
+                if (pin_base && (pos[i].z - min_z).abs() < 1e-3) || adj[i].is_empty() {
+                    next[i] = pos[i];
+                    continue;
+                }
+                let avg = adj[i].iter().map(|&j| pos[j]).fold(Vec3::ZERO, |a, b| a + b) / adj[i].len() as f32;
+                next[i] = pos[i] + (avg - pos[i]) * w;
+            }
+            pos.copy_from_slice(&next);
+        }
+    }
+}
+
+fn seg_tri_intersect(p0: Vec3, p1: Vec3, a: Vec3, b: Vec3, c: Vec3) -> bool {
+    let d = p1 - p0;
+    let e1 = b - a;
+    let e2 = c - a;
+    let h = d.cross(e2);
+    let det = e1.dot(h);
+    if det.abs() < 1e-8 {
+        return false;
+    }
+    let inv = 1.0 / det;
+    let s = p0 - a;
+    let u = inv * s.dot(h);
+    if !(1e-4..=1.0 - 1e-4).contains(&u) {
+        return false;
+    }
+    let q = s.cross(e1);
+    let v = inv * d.dot(q);
+    if v < 1e-4 || u + v > 1.0 - 1e-4 {
+        return false;
+    }
+    let t = inv * e2.dot(q);
+    t > 1e-4 && t < 1.0 - 1e-4
+}
+
+/// Counts non-adjacent self-intersecting triangle pairs (with fast AABB pruning).
+pub fn count_self_intersections(pos: &[Vec3], tris: &[[u32; 3]]) -> usize {
+    let nt = tris.len().min(4096);
+    let mut bmin = Vec::with_capacity(nt);
+    let mut bmax = Vec::with_capacity(nt);
+    for &[i0, i1, i2] in &tris[..nt] {
+        let (a, b, c) = (pos[i0 as usize], pos[i1 as usize], pos[i2 as usize]);
+        bmin.push(a.min(b).min(c));
+        bmax.push(a.max(b).max(c));
+    }
+    let mut count = 0usize;
+    for i in 0..nt {
+        let ti = tris[i];
+        let (a0, a1, a2) = (pos[ti[0] as usize], pos[ti[1] as usize], pos[ti[2] as usize]);
+        for j in (i + 1)..nt {
+            if bmax[i].x < bmin[j].x || bmin[i].x > bmax[j].x
+                || bmax[i].y < bmin[j].y || bmin[i].y > bmax[j].y
+                || bmax[i].z < bmin[j].z || bmin[i].z > bmax[j].z
+            {
+                continue;
+            }
+            let tj = tris[j];
+            if ti.iter().any(|v| tj.contains(v)) {
+                continue;
+            }
+            let (b0, b1, b2) = (pos[tj[0] as usize], pos[tj[1] as usize], pos[tj[2] as usize]);
+            if seg_tri_intersect(a0, a1, b0, b1, b2)
+                || seg_tri_intersect(a1, a2, b0, b1, b2)
+                || seg_tri_intersect(a2, a0, b0, b1, b2)
+                || seg_tri_intersect(b0, b1, a0, a1, a2)
+                || seg_tri_intersect(b1, b2, a0, a1, a2)
+                || seg_tri_intersect(b2, b0, a0, a1, a2)
+            {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+/// 2D cross-section at height `z` (Sculta `section(part, z)` style): segment count and estimated area.
+pub fn section_z(pos: &[Vec3], tris: &[[u32; 3]], z: f32) -> Value {
+    let mut segs: Vec<(Vec2, Vec2)> = Vec::new();
+    for &[i0, i1, i2] in tris {
+        let pts = [pos[i0 as usize], pos[i1 as usize], pos[i2 as usize]];
+        let mut hits = Vec::with_capacity(2);
+        for e in 0..3 {
+            let a = pts[e];
+            let b = pts[(e + 1) % 3];
+            let da = a.z - z;
+            let db = b.z - z;
+            if (da <= 0.0 && db > 0.0) || (da > 0.0 && db <= 0.0) {
+                let t = da / (da - db);
+                let p = a.lerp(b, t);
+                hits.push(Vec2::new(p.x, p.y));
+            }
+        }
+        if hits.len() == 2 && hits[0].distance(hits[1]) > 1e-6 {
+            segs.push((hits[0], hits[1]));
+        }
+    }
+    let mut area2 = 0.0f64;
+    for &(a, b) in &segs {
+        area2 += (a.x as f64) * (b.y as f64) - (b.x as f64) * (a.y as f64);
+    }
+    json!({
+        "z": z,
+        "segments": segs.len(),
+        "area_m2": (area2.abs() * 0.5 * 1e6).round() / 1e6,
+    })
+}
+
+/// Estimates wall thickness (`min`, `p01`, `med` in meters) by casting inward `-normal` rays from sampled faces.
+pub fn wall_thickness_stats(pos: &[Vec3], tris: &[[u32; 3]]) -> Value {
+    if tris.is_empty() {
+        return json!({"samples": 0});
+    }
+    let step = (tris.len() / 64).max(1);
+    let mut dists: Vec<f32> = Vec::new();
+    for fi in (0..tris.len()).step_by(step) {
+        let [i0, i1, i2] = tris[fi];
+        let (a, b, c) = (pos[i0 as usize], pos[i1 as usize], pos[i2 as usize]);
+        let n = (b - a).cross(c - a).normalize_or_zero();
+        if n.length_squared() < 0.5 {
+            continue;
+        }
+        let orig = (a + b + c) / 3.0 - n * 1e-4;
+        let dir = -n;
+        let mut best = f32::INFINITY;
+        for (fj, &[j0, j1, j2]) in tris.iter().enumerate() {
+            if fj == fi { continue; }
+            let (p0, p1, p2) = (pos[j0 as usize], pos[j1 as usize], pos[j2 as usize]);
+            let e1 = p1 - p0;
+            let e2 = p2 - p0;
+            let h = dir.cross(e2);
+            let det = e1.dot(h);
+            if det.abs() < 1e-8 { continue; }
+            let inv = 1.0 / det;
+            let s = orig - p0;
+            let u = inv * s.dot(h);
+            if !(0.0..=1.0).contains(&u) { continue; }
+            let q = s.cross(e1);
+            let v = inv * dir.dot(q);
+            if v < 0.0 || u + v > 1.0 { continue; }
+            let t = inv * e2.dot(q);
+            if t > 1e-4 && t < best { best = t; }
+        }
+        if best.is_finite() {
+            dists.push(best);
+        }
+    }
+    if dists.is_empty() {
+        return json!({"samples": 0});
+    }
+    dists.sort_by(|a, b| a.total_cmp(b));
+    let n = dists.len();
+    let r = |x: f32| (x * 10000.0).round() / 10000.0;
+    json!({
+        "samples": n,
+        "min_m": r(dists[0]),
+        "p01_m": r(dists[(n / 100).min(n - 1)]),
+        "med_m": r(dists[n / 2]),
+    })
+}
+
+/// Parametric `loft` surface builder across 3D sections (DSH / Sculta style).
+#[allow(dead_code)]
+pub fn make_loft(sections: &[Vec<Vec3>], closed: bool) -> MeshData {
+    let mut md = MeshData::default();
+    if sections.len() < 2 { return md; }
+    let m = sections[0].len();
+    if m < 3 || sections.iter().any(|s| s.len() != m) { return md; }
+    let ns = sections.len();
+    for (si, sec) in sections.iter().enumerate() {
+        let v_uv = si as f32 / (ns - 1) as f32;
+        for (pi, &p) in sec.iter().enumerate() {
+            let u_uv = pi as f32 / m as f32;
+            md.v.push(geom::Vertex { pos: p.to_array(), nrm: [0.0, 0.0, 1.0], uv: [u_uv, v_uv], opos: p.to_array(), gen: [u_uv, v_uv, 0.0] });
+        }
+    }
+    let pairs = if closed { ns } else { ns - 1 };
+    for si in 0..pairs {
+        let s0 = si * m;
+        let s1 = ((si + 1) % ns) * m;
+        for pi in 0..m {
+            let p1 = (pi + 1) % m;
+            let (a, b, c, d) = ((s0 + pi) as u32, (s0 + p1) as u32, (s1 + p1) as u32, (s1 + pi) as u32);
+            md.i.extend_from_slice(&[a, b, c, a, c, d]);
+        }
+    }
+    let mut nrms = vec![Vec3::ZERO; md.v.len()];
+    for tri in md.i.chunks_exact(3) {
+        let (a, b, c) = (Vec3::from(md.v[tri[0] as usize].pos), Vec3::from(md.v[tri[1] as usize].pos), Vec3::from(md.v[tri[2] as usize].pos));
+        let n = (b - a).cross(c - a);
+        for &k in tri { nrms[k as usize] += n; }
+    }
+    for (v, n) in md.v.iter_mut().zip(nrms) {
+        v.nrm = n.normalize_or_zero().to_array();
+    }
+    md
+}
+
+/// Parametric `sweep` surface builder (2D profile swept along a 3D rail).
+#[allow(dead_code)]
+pub fn make_sweep(profile: &[Vec2], rail: &[Vec3], closed: bool) -> MeshData {
+    if profile.len() < 3 || rail.len() < 2 { return MeshData::default(); }
+    let mut sections = Vec::with_capacity(rail.len());
+    for i in 0..rail.len() {
+        let tangent = if i == 0 {
+            (rail[1] - rail[0]).normalize_or_zero()
+        } else if i + 1 == rail.len() {
+            (rail[i] - rail[i - 1]).normalize_or_zero()
+        } else {
+            (rail[i + 1] - rail[i - 1]).normalize_or_zero()
+        };
+        let up_ref = if tangent.z.abs() < 0.9 { Vec3::Z } else { Vec3::Y };
+        let right = tangent.cross(up_ref).normalize_or_zero();
+        let up = right.cross(tangent).normalize_or_zero();
+        sections.push(profile.iter().map(|p| rail[i] + right * p.x + up * p.y).collect());
+    }
+    make_loft(&sections, closed)
+}
+
+/// Multi-core batch execution (`lampiao batch --out-dir <dir> [--out-fmt glb] [--jobs N] [--quantize] <scenes...>`).
+pub fn run_batch_cli(args: &[String]) -> Result<()> {
+    let get = |k: &str| args.iter().position(|x| x == k).and_then(|i| args.get(i + 1).cloned());
+    let out_dir = get("--out-dir").unwrap_or_else(|| "batch_out".into());
+    let out_fmt = get("--out-fmt").unwrap_or_else(|| "glb".into());
+    let jobs: usize = get("--jobs").and_then(|s| s.parse().ok()).unwrap_or(4).max(1);
+    let quantize = args.iter().any(|x| x == "--quantize");
+    let mut inputs: Vec<String> = Vec::new();
+    let mut i = 2;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out-dir" | "--out-fmt" | "--jobs" => i += 2,
+            "--quantize" => i += 1,
+            s if s.starts_with("--") => i += 1,
+            s => { inputs.push(s.to_string()); i += 1; }
+        }
+    }
+    anyhow::ensure!(!inputs.is_empty(), "batch: provide one or more scene.json files");
+    std::fs::create_dir_all(&out_dir)?;
+
+    let t0 = std::time::Instant::now();
+    let chunk_size = inputs.len().div_ceil(jobs).max(1);
+    let mut handles = Vec::new();
+    for chunk in inputs.chunks(chunk_size) {
+        let items = chunk.to_vec();
+        let od = out_dir.clone();
+        let fmt = out_fmt.clone();
+        handles.push(std::thread::spawn(move || -> Vec<Value> {
+            let mut res = Vec::new();
+            for sp in items {
+                let stem = std::path::Path::new(&sp).file_stem().and_then(|s| s.to_str()).unwrap_or("scene");
+                let out_p = std::path::Path::new(&od).join(format!("{stem}.{fmt}"));
+                let r = crate::inspect::eval_scene(&sp, None, None).and_then(|ctx| {
+                    let (files, st) = crate::export::write_opts(&out_p.to_string_lossy(), &ctx.exp, quantize)?;
+                    for (p, b) in files { std::fs::write(&p, &b)?; }
+                    Ok(st)
+                });
+                match r {
+                    Ok(st) => res.push(json!({"scene": sp, "out": out_p.display().to_string(), "ok": true, "tris": st.triangles})),
+                    Err(e) => res.push(json!({"scene": sp, "ok": false, "error": format!("{e:#}")})),
+                }
+            }
+            res
+        }));
+    }
+    let mut all = Vec::new();
+    for h in handles {
+        if let Ok(v) = h.join() { all.extend(v); }
+    }
+    let ok_cnt = all.iter().filter(|v| v["ok"] == true).count();
+    eprintln!("{}", json!({"ev": "batch_done", "total": all.len(), "ok": ok_cnt, "ms": t0.elapsed().as_millis() as u64, "results": all}));
+    Ok(())
 }
 
 /// Executa `lampiao condition <scene.json> --out <out.glb|out.3mf|out.usdz|out.obj> [--weld 0.001] [--lods 0.5,0.25] [--hulls 8] [--quantize]`.
@@ -444,6 +786,9 @@ pub fn run_condition_cli(args: &[String]) -> Result<()> {
     let lods: Vec<f32> = get("--lods")
         .map(|s| s.split(',').filter_map(|t| t.trim().parse().ok()).collect())
         .unwrap_or_default();
+    let do_stabilize = args.iter().any(|x| x == "--stabilize");
+    let fair_iters: usize = get("--fair").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let section_z_val: Option<f32> = get("--section").and_then(|s| s.parse().ok());
 
     let ctx = crate::inspect::eval_scene(scene_path, None, None)?;
     let mut reports = Vec::new();
@@ -465,7 +810,28 @@ pub fn run_condition_cli(args: &[String]) -> Result<()> {
             continue;
         }
         let m = Mesh::from_meshdata(&MeshData { v: verts, i: idx });
-        let (clean, lod_meshes, _hulls, rep) = condition_mesh(&m, weld, &lods, max_hulls);
+        let (mut clean, lod_meshes, _hulls, mut rep) = condition_mesh(&m, weld, &lods, max_hulls);
+        if fair_iters > 0 || do_stabilize || section_z_val.is_some() {
+            let mut tris = Vec::new();
+            for f in 0..clean.faces.len() {
+                let r = clean.face_corners(f);
+                for i in 1..r.len().saturating_sub(1) {
+                    tris.push([clean.corner_vert[r.start], clean.corner_vert[r.start + i], clean.corner_vert[r.start + i + 1]]);
+                }
+            }
+            if fair_iters > 0 {
+                fair_mesh(&mut clean.pos, &tris, fair_iters, 0.33, true);
+                rep["fair_iters"] = json!(fair_iters);
+            }
+            if do_stabilize {
+                let st2 = stabilize_mesh(&mut clean.pos, &tris, 1.0);
+                rep["stabilized"] = json!(st2.stable);
+                rep["stability_margin_m"] = json!(st2.margin_m);
+            }
+            if let Some(zv) = section_z_val {
+                rep["section"] = section_z(&clean.pos, &tris, zv);
+            }
+        }
         cond_objs.push(crate::export::ExpObj {
             name: o.name.clone(),
             parts: vec![(std::rc::Rc::new(clean.to_meshdata()), mat_ix)],
@@ -553,5 +919,43 @@ mod tests {
         assert!(!hulls.is_empty());
         assert!(hulls[0].verts.len() >= 4);
         assert!(!hulls[0].tris.is_empty());
+    }
+
+    #[test]
+    fn stabilize_fair_section_wall_self_int_and_loft_sweep() {
+        let md = geom::make_box([0.4, 0.4, 2.0]);
+        let mut pos: Vec<Vec3> = md.v.iter().map(|v| {
+            let mut p = Vec3::from(v.pos);
+            p.z += 1.0;
+            p.x += p.z * 0.5;
+            p
+        }).collect();
+        let tris: Vec<[u32; 3]> = md.i.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+        assert!(!check_stability(&pos, &tris).stable);
+        let st2 = stabilize_mesh(&mut pos, &tris, 1.0);
+        assert!(st2.stable, "stabilize_mesh should stabilize mesh: margin={}", st2.margin_m);
+
+        let c = geom::make_box([1.0, 1.0, 1.0]);
+        let cp: Vec<Vec3> = c.v.iter().map(|v| Vec3::from(v.pos)).collect();
+        let ct: Vec<[u32; 3]> = c.i.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+        assert_eq!(count_self_intersections(&cp, &ct), 0);
+        let sec = section_z(&cp, &ct, 0.0);
+        assert!(sec["segments"].as_u64().unwrap() >= 4);
+        assert!((sec["area_m2"].as_f64().unwrap() - 1.0).abs() < 0.05);
+        let wt = wall_thickness_stats(&cp, &ct);
+        assert!((wt["med_m"].as_f64().unwrap() - 1.0).abs() < 0.05);
+
+        let mut fp = cp.clone();
+        fair_mesh(&mut fp, &ct, 2, 0.25, true);
+        assert_eq!(fp.len(), cp.len());
+
+        let s0 = vec![Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(-1.0, 1.0, 0.0)];
+        let s1 = vec![Vec3::new(-0.5, -0.5, 2.0), Vec3::new(0.5, -0.5, 2.0), Vec3::new(0.5, 0.5, 2.0), Vec3::new(-0.5, 0.5, 2.0)];
+        let lofted = make_loft(&[s0, s1], false);
+        assert_eq!(lofted.i.len(), 4 * 6);
+        let prof = vec![Vec2::new(-0.2, -0.2), Vec2::new(0.2, -0.2), Vec2::new(0.2, 0.2), Vec2::new(-0.2, 0.2)];
+        let rail = vec![Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.5, 0.0, 2.0)];
+        let swept = make_sweep(&prof, &rail, false);
+        assert_eq!(swept.i.len(), 2 * 4 * 6);
     }
 }

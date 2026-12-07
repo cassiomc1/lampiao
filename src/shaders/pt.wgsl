@@ -231,7 +231,7 @@ struct Surf {
     p: vec3f, n: vec3f, ng: vec3f,
     albedo: vec3f, alpha: f32, rough: f32, metal: f32, transm: f32, sss: f32,
     emission: vec3f, unlit: bool, cut: bool, front: bool, mat: u32, obj: f32,
-    ior: f32, coat: f32, coat_rough: f32, sheen: f32, sheen_tint: vec3f, spec_tint: vec3f, aniso: f32, thin_film: f32,
+    ior: f32, coat: f32, coat_rough: f32, sheen: f32, sheen_tint: vec3f, spec_tint: vec3f, aniso: f32, thin_film: f32, dispersion: f32,
     t_dir: vec3f, b_dir: vec3f,
 };
 
@@ -448,6 +448,7 @@ fn surface(h: Hit, ro: vec3f, rd: vec3f, shade: bool) -> Surf {
     s.aniso = m.p3.w;
     s.spec_tint = m.p4.xyz;
     s.thin_film = m.p4.w;
+    s.dispersion = m.x.z;
     let fr_an = frame_of(n);
     s.t_dir = fr_an[0]; s.b_dir = fr_an[1];
     var texc = vec3f(1.0);
@@ -746,11 +747,25 @@ fn bsdf_sample(s: Surf, v: vec3f) -> Smp {
         coat_att = (1.0 - s.coat * schlick(vec3f(0.04), nv).x) / (1.0 - pc);
     }
     let tw = s.transm * (1.0 - s.metal);
-    if (tw > 0.0 && rnd() < tw) {   // vidro (Fresnel dielétrico, IOR real, áspero = embaçado)
+    if (tw > 0.0 && rnd() < tw) {   // glass (dielectric Fresnel, real IOR + optional Cauchy spectral dispersion)
         let hl = vndf(vl, a);
         let h = fr * hl;
-        var eta = 1.0 / s.ior;
-        if (!s.front) { eta = s.ior; }
+        var eff_ior = s.ior;
+        var spec_w = vec3f(1.0);
+        if (s.dispersion > 1e-4) {
+            let u_wl = rnd();
+            if (u_wl < 0.3333333) {
+                eff_ior = max(1.01, s.ior - 0.05 * s.dispersion);
+                spec_w = vec3f(3.0, 0.0, 0.0);
+            } else if (u_wl < 0.6666667) {
+                spec_w = vec3f(0.0, 3.0, 0.0);
+            } else {
+                eff_ior = max(1.01, s.ior + 0.06 * s.dispersion);
+                spec_w = vec3f(0.0, 0.0, 3.0);
+            }
+        }
+        var eta = 1.0 / eff_ior;
+        if (!s.front) { eta = eff_ior; }
         let c = dot(v, h);
         let k = 1.0 - eta * eta * (1.0 - c * c);
         var F = 1.0;
@@ -762,10 +777,10 @@ fn bsdf_sample(s: Surf, v: vec3f) -> Smp {
         }
         if (rnd() < F) {
             o.d = reflect(-v, h);
-            o.w = vec3f(1.0);
+            o.w = spec_w;
         } else {
             o.d = normalize(eta * -v + (eta * c - sqrt(max(k, 0.0))) * h);
-            o.w = s.albedo;
+            o.w = s.albedo * spec_w;
         }
         if (s.coat > 0.0) { o.w *= coat_att; }
         o.spec = true;

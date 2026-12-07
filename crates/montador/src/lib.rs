@@ -85,6 +85,8 @@ pub struct PlanoAudio {
     /// (SFX e música somados 0,5·(L+R)). `false` = estéreo de verdade.
     #[serde(default = "verdadeiro")]
     pub mix_mono: bool,
+    /// grava o stem de voz (antes da cadeia da voz) em WAV 16 bits mono 48 kHz, como o voz-stem.wav da skill
+    pub voz_stem: Option<String>,
 }
 fn lufs_padrao() -> f64 { -14.0 }
 fn tp_padrao() -> f64 { -1.5 }

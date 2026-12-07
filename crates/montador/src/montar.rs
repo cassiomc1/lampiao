@@ -39,6 +39,7 @@ fn montar_audio(p: &Plano) -> Result<AudioPronto> {
         Ok(())
     };
     grava("voz", &[&voz])?;
+    if let Some(vs) = &a.voz_stem { audio::gravar_wav16_mono(vs, &voz)?; }
     if let Some(vp) = &a.voz_proc {
         if let Some(hp) = vp.highpass { audio::biquad(&mut voz, hp, true); }
         if let Some(c) = &vp.comp {

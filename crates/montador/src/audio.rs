@@ -357,3 +357,23 @@ pub fn aac(l: &[f32], r: &[f32], bitrate: u32) -> Result<Aac> {
         Ok(Aac { pacotes, priming: if prime.leadingFrames > 0 { prime.leadingFrames } else { 2112 } })
     }
 }
+
+/// WAV PCM 16 bits mono 48 kHz (satura em ±1, como o `-c:a pcm_s16le` do ffmpeg).
+pub fn gravar_wav16_mono(path: &str, x: &[f32]) -> Result<()> {
+    let n = x.len() as u32;
+    let mut b = Vec::with_capacity(44 + x.len() * 2);
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(36 + n * 2).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&TAXA.to_le_bytes());
+    b.extend_from_slice(&(TAXA * 2).to_le_bytes());
+    b.extend_from_slice(&2u16.to_le_bytes());
+    b.extend_from_slice(&16u16.to_le_bytes());
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&(n * 2).to_le_bytes());
+    for s in x { b.extend_from_slice(&((s * 32768.0).round().clamp(-32768.0, 32767.0) as i16).to_le_bytes()); }
+    std::fs::write(path, b).with_context(|| format!("gravando {path}"))
+}

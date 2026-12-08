@@ -16,6 +16,9 @@ mod physics;
 mod place;
 mod presets;
 mod profiling;
+mod budgets;
+mod compare;
+mod journal;
 mod splat;
 mod nodes;
 mod parity;
@@ -92,8 +95,12 @@ uso:
                       verifica vazamentos (leak flood-fill), navmesh voxel, A* e linha de visão (LOS)
   lampiao presets     lista os 32 materiais PBR calibrados (preset:<nome>)
   lampiao worker      worker persistente JSON-lines via stdin/stdout (reusa processo entre chamadas)
-  lampiao check <scene.json> [frames.jsonl] [--profile general|game|print] [--max-tris N] [--objects a,b] [--frame N]
-                      auditoria geométrica (non-manifold, normais, watertight, UVs, orçamento de triângulos)
+  lampiao check <scene.json> [frames.jsonl] [--profile general|game|print] [--target game|unity|mobile|print] [--max-tris N] [--objects a,b] [--frame N]
+                      auditoria geométrica (non-manifold, normais, watertight, UVs, orçamento de triângulos);
+                      --target soma orçamentos por alvo (triângulos por objeto e lado máximo de textura)
+  lampiao compare <a.png|jpg> <b.png|jpg> [--diff out.png]
+                      compara duas imagens pixel a pixel: PSNR, diferença máxima e pixels diferentes (--diff grava
+                      uma imagem marcando os diferentes em vermelho)
   lampiao measure <scene.json> [frames.jsonl] --action bounds|distance|overlaps [--objects a,b] [--frame N]
                       mede bounding boxes, distâncias entre superfícies e sobreposições em world-space
   lampiao inspect <scene.json> [frames.jsonl] [--object <nome>] [--frame N]
@@ -150,6 +157,7 @@ fn main() {
         }
         Some("look") => look_cli(&a),
         Some("check") => check_cli(&a),
+        Some("compare") => compare::run_cli(&a),
         Some("measure") => measure_cli(&a),
         Some("inspect") => inspect_cli(&a),
         Some("stage") => stage_cli(&a),
@@ -326,6 +334,7 @@ fn check_cli(a: &[String]) -> anyhow::Result<()> {
     let profile = arg(a, "--profile").unwrap_or_else(|| "general".into());
     let max_tris = arg(a, "--max-tris").map(|s| s.parse::<usize>().context("--max-tris")).transpose()?;
     let objects = parse_csv_arg(a, "--objects");
+    let target = arg(a, "--target");
     if a.iter().any(|x| x == "--anim") {
         let sc: scene::Scene = serde_json::from_str(&std::fs::read_to_string(sp)?)
             .map_err(|e| anyhow::anyhow!("{sp}: {}", agent_ux::format_scene_error(&e.to_string())))?;
@@ -338,7 +347,7 @@ fn check_cli(a: &[String]) -> anyhow::Result<()> {
         println!("{}", serde_json::to_string_pretty(&res)?);
         return Ok(());
     }
-    let res = inspect::run_check(sp, fp, frame, &profile, max_tris, &objects)?;
+    let res = inspect::run_check(sp, fp, frame, &profile, max_tris, &objects, target.as_deref())?;
     println!("{}", serde_json::to_string_pretty(&res)?);
     Ok(())
 }

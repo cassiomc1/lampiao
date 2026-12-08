@@ -18,6 +18,8 @@ cargo build --release
 ./target/release/lampiao render scene.json frames.jsonl --out frames --timings timings.json
 ./target/release/lampiao look scene.json --out sheet.jpg --lens zebra --strict
 ./target/release/lampiao watch scene.json --out preview.jpg --profile previs
+# 360° review in one frame (path engine; fisheye also available)
+./target/release/lampiao render scene.json frames.jsonl --out pano --profile path_fast  # camera.projection: "equirect"
 ./target/release/lampiao edit edit.json --out edit_out
 ./target/release/lampiao edit-scene scene.json --patch patch.json --out scene_v2.json
 ./target/release/lampiao voxel init hero.voxel.json --name hero

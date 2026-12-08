@@ -9,7 +9,7 @@ mod state;
 mod theme;
 mod viewport;
 
-use crate::scene::{Cam, Frame};
+use crate::scene::{Cam, Frame, Proj};
 use crate::ui::dock::DockState;
 use crate::ui::edit_mesh::{MeshEditSession, SubSelMode};
 use crate::ui::panels::PanelsState;
@@ -319,6 +319,8 @@ impl App {
                 clip: [0.05, 500.0],
                 fstop: None,
                 focus: None,
+                projection: Proj::Persp,
+                fov: None,
             }),
             env: None,
             set: self.doc.build_frame_set(),

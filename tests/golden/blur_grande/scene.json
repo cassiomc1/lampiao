@@ -1,0 +1,126 @@
+{
+  "width": 320,
+  "height": 200,
+  "ss": 1,
+  "fps": 24,
+  "format": "png",
+  "world": {
+    "color": [
+      0.04,
+      0.05,
+      0.08
+    ]
+  },
+  "materials": {
+    "chao": {
+      "base": [
+        0.3,
+        0.32,
+        0.36
+      ],
+      "rough": 0.45
+    },
+    "neon": {
+      "base": [
+        1.0,
+        0.4,
+        0.15
+      ],
+      "emit": [
+        1.0,
+        0.45,
+        0.12
+      ],
+      "emit_k": 4.0
+    },
+    "cromo": {
+      "base": [
+        0.85,
+        0.88,
+        0.92
+      ],
+      "rough": 0.12,
+      "metal": 1.0
+    }
+  },
+  "objects": [
+    {
+      "name": "chao",
+      "kind": "mesh",
+      "mesh": {
+        "prim": "plane",
+        "size": [
+          10.0,
+          10.0
+        ]
+      },
+      "mat": "chao"
+    },
+    {
+      "name": "orbe",
+      "kind": "mesh",
+      "mesh": {
+        "prim": "sphere",
+        "r": 0.45,
+        "segs": 24
+      },
+      "mat": "neon",
+      "loc": [
+        -0.7,
+        0.0,
+        0.5
+      ]
+    },
+    {
+      "name": "bloco",
+      "kind": "mesh",
+      "mesh": {
+        "prim": "box",
+        "size": [
+          0.7,
+          0.7,
+          1.1
+        ]
+      },
+      "mat": "cromo",
+      "loc": [
+        0.7,
+        0.2,
+        0.55
+      ],
+      "rot": [
+        0.0,
+        0.0,
+        0.45
+      ]
+    },
+    {
+      "name": "sol",
+      "kind": "light",
+      "type": "SUN",
+      "energy": 3.0,
+      "color": [
+        0.95,
+        0.98,
+        1.0
+      ],
+      "rot": [
+        0.7,
+        0.2,
+        -0.5
+      ]
+    }
+  ],
+  "compositor": [
+    {
+      "type": "glare",
+      "threshold": 0.7,
+      "strength": 0.8,
+      "radius": 90.0
+    },
+    {
+      "type": "blur",
+      "radius": 48.0
+    }
+  ]
+}

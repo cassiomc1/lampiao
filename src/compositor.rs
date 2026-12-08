@@ -37,7 +37,8 @@ pub enum CompNode {
         #[serde(default = "d_one")]
         val: f32,
     },
-    /// desfoque Gaussiano separável de raio `radius` pixels
+    /// desfoque Gaussiano de raio `radius` pixels (σ = radius/2): exato e separável até 32 px;
+    /// acima, progressivo com redução de resolução (como o Fast Gaussian do Blender 5.4), sem teto de raio
     Blur {
         #[serde(default = "d_blur")]
         radius: f32,
@@ -122,9 +123,82 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
     }
 }
 
+/// Raio até o qual o gaussiano é exato e separável; acima dele, o desfoque é progressivo.
+const EXACT_BLUR_RADIUS: f32 = 32.0;
+
+/// Desfoque gaussiano com σ = radius/2. Até `EXACT_BLUR_RADIUS` é o kernel exato (bit a bit o de
+/// antes); acima, em vez de cortar o raio em 32 px, reduz a imagem à metade (média 2×2) até o raio
+/// caber, desfoca ali com o σ residual e amplia de volta por interpolação bilinear. A variância que a
+/// média 2×2 e a bilinear introduzem é descontada do σ residual, então o resultado segue o gaussiano.
 fn gaussian_blur(buf: &[[f32; 4]], w: usize, h: usize, radius: f32) -> Vec<[f32; 4]> {
-    let r = (radius.ceil() as usize).clamp(1, 32);
-    let sigma = (radius * 0.5).max(0.5);
+    if radius <= EXACT_BLUR_RADIUS || w < 2 || h < 2 {
+        return gaussian_exact(buf, w, h, (radius.ceil() as usize).clamp(1, 32), (radius * 0.5).max(0.5));
+    }
+    let sigma = radius * 0.5;
+    let mut levels = vec![(buf.to_vec(), w, h)];
+    let mut k = 0i32;
+    while radius / (1u32 << k) as f32 > EXACT_BLUR_RADIUS {
+        let (b, lw, lh) = levels.last().unwrap();
+        if *lw < 2 || *lh < 2 { break; }
+        levels.push(downsample2(b, *lw, *lh));
+        k += 1;
+    }
+    // variância (px² da imagem original) já aplicada pela média 2×2 de cada nível e pela bilinear de
+    // cada ampliação: caixa de 2 px no nível i → 4^i/4·(1/3); tenda de meia-largura 2^j → 4^j/6
+    let scale = (1u64 << (2 * k)) as f32;
+    let spent: f32 = (0..k).map(|i| (1u64 << (2 * i)) as f32 / 12.0).sum::<f32>() + (1..=k).map(|j| (1u64 << (2 * j)) as f32 / 6.0).sum::<f32>();
+    let sk = ((sigma * sigma - spent).max(0.25) / scale).sqrt();
+    let (b, lw, lh) = levels.pop().unwrap();
+    let mut cur = gaussian_exact(&b, lw, lh, ((3.0 * sk).ceil() as usize).max(1), sk);
+    let (mut cw, mut ch) = (lw, lh);
+    while let Some((_, tw, th)) = levels.pop() {
+        cur = upsample_to(&cur, cw, ch, tw, th);
+        cw = tw;
+        ch = th;
+    }
+    cur
+}
+
+/// média 2×2 (borda ímpar repete a última coluna/linha)
+fn downsample2(b: &[[f32; 4]], w: usize, h: usize) -> (Vec<[f32; 4]>, usize, usize) {
+    let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
+    let mut out = vec![[0.0f32; 4]; nw * nh];
+    for y in 0..nh {
+        for x in 0..nw {
+            let (x0, y0) = (2 * x, 2 * y);
+            let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+            let o = &mut out[y * nw + x];
+            for c in 0..4 {
+                o[c] = 0.25 * (b[y0 * w + x0][c] + b[y0 * w + x1][c] + b[y1 * w + x0][c] + b[y1 * w + x1][c]);
+            }
+        }
+    }
+    (out, nw, nh)
+}
+
+/// amplia por bilinear: o pixel i do nível grosso cobre os pixels 2i e 2i+1 do fino (centro em 2i+0.5)
+fn upsample_to(b: &[[f32; 4]], w: usize, h: usize, tw: usize, th: usize) -> Vec<[f32; 4]> {
+    let mut out = vec![[0.0f32; 4]; tw * th];
+    for y in 0..th {
+        let fy = ((y as f32 - 0.5) * 0.5).clamp(0.0, (h - 1) as f32);
+        let (y0, ty) = (fy.floor() as usize, fy.fract());
+        let y1 = (y0 + 1).min(h - 1);
+        for x in 0..tw {
+            let fx = ((x as f32 - 0.5) * 0.5).clamp(0.0, (w - 1) as f32);
+            let (x0, tx) = (fx.floor() as usize, fx.fract());
+            let x1 = (x0 + 1).min(w - 1);
+            let o = &mut out[y * tw + x];
+            for c in 0..4 {
+                let a = b[y0 * w + x0][c] * (1.0 - tx) + b[y0 * w + x1][c] * tx;
+                let d = b[y1 * w + x0][c] * (1.0 - tx) + b[y1 * w + x1][c] * tx;
+                o[c] = a * (1.0 - ty) + d * ty;
+            }
+        }
+    }
+    out
+}
+
+fn gaussian_exact(buf: &[[f32; 4]], w: usize, h: usize, r: usize, sigma: f32) -> Vec<[f32; 4]> {
     let mut kern = vec![0.0f32; r * 2 + 1];
     let mut sum = 0.0f32;
     for i in 0..kern.len() {
@@ -186,8 +260,10 @@ fn sample_bilinear(buf: &[[f32; 4]], w: usize, h: usize, u: f32, v: f32) -> [f32
     out
 }
 
-/// Aplica a lista de nós do compositor em espaço float RGBA linear sobre `pix`.
-pub fn apply(pix: Pix, w: u32, h: u32, nodes: &[CompNode]) -> Pix {
+/// Aplica a lista de nós do compositor em espaço float RGBA linear sobre `pix`. `px_scale` multiplica os
+/// valores em pixels (raios de `blur` e `glare`): largura renderizada / largura para a qual foram escritos
+/// (1 num render normal — e então nada muda bit a bit).
+pub fn apply(pix: Pix, w: u32, h: u32, nodes: &[CompNode], px_scale: f32) -> Pix {
     if nodes.is_empty() || w == 0 || h == 0 {
         return pix;
     }
@@ -227,8 +303,9 @@ pub fn apply(pix: Pix, w: u32, h: u32, nodes: &[CompNode]) -> Pix {
                 }
             }
             CompNode::Blur { radius } => {
-                if *radius > 0.1 {
-                    buf = gaussian_blur(&buf, wu, hu, *radius);
+                let radius = *radius * px_scale;
+                if radius > 0.1 {
+                    buf = gaussian_blur(&buf, wu, hu, radius);
                 }
             }
             CompNode::Glare { threshold, strength, radius } => {
@@ -241,7 +318,7 @@ pub fn apply(pix: Pix, w: u32, h: u32, nodes: &[CompNode]) -> Pix {
                         [0.0; 4]
                     }
                 }).collect();
-                let bl = gaussian_blur(&hi, wu, hu, radius.max(1.0));
+                let bl = gaussian_blur(&hi, wu, hu, (*radius * px_scale).max(1.0));
                 for (p, g) in buf.iter_mut().zip(&bl) {
                     p[0] += g[0] * *strength;
                     p[1] += g[1] * *strength;
@@ -350,10 +427,41 @@ mod tests {
             CompNode::Exposure { stops: 1.0 },
             CompNode::Vignette { strength: 0.8, softness: 0.6 },
         ];
-        let Pix::U8(out) = apply(Pix::U8(raw), 32, 32, &nodes) else { panic!() };
+        let Pix::U8(out) = apply(Pix::U8(raw), 32, 32, &nodes, 1.0) else { panic!() };
         let center = out[(16 * 32 + 16) * 4];
         let corner = out[0];
         assert!(center > 150, "centro deveria clarear: {center}");
         assert!(corner < center, "canto deveria escurecer pela vinheta: corner={corner} center={center}");
+    }
+
+    /// Um ponto de luz desfocado com raio 120: o progressivo deve seguir o gaussiano exato de σ = 60
+    /// (antes o raio era cortado em 32 em silêncio) e conservar a energia.
+    #[test]
+    fn blur_grande_segue_o_gaussiano_exato() {
+        let (w, h) = (257usize, 129usize);
+        let mut img = vec![[0.0f32; 4]; w * h];
+        img[64 * w + 128] = [1000.0, 500.0, 250.0, 1.0];
+        img[20 * w + 30] = [300.0, 300.0, 300.0, 1.0];
+        let radius = 120.0;
+        let fast = gaussian_blur(&img, w, h, radius);
+        let exact = gaussian_exact(&img, w, h, 180, radius * 0.5);
+        let peak = exact.iter().map(|p| p[0]).fold(0.0f32, f32::max);
+        let max_err = fast.iter().zip(&exact).map(|(a, b)| (a[0] - b[0]).abs()).fold(0.0f32, f32::max);
+        assert!(max_err < peak * 0.05, "erro máximo {max_err} vs pico {peak}");
+        let (sf, se): (f32, f32) = (fast.iter().map(|p| p[1]).sum(), exact.iter().map(|p| p[1]).sum());
+        assert!((sf - se).abs() < se * 0.02, "energia {sf} vs {se}");
+        // e a largura é a de σ = 60, não a de σ = 16 do raio cortado em 32
+        let capped = gaussian_exact(&img, w, h, 32, 16.0);
+        let at = |b: &[[f32; 4]]| b[64 * w + 188][0];
+        assert!((at(&fast) - at(&exact)).abs() < at(&exact) * 0.1 && at(&capped) < at(&exact) * 0.1);
+    }
+
+    #[test]
+    fn blur_ate_32_px_e_o_kernel_exato_de_antes() {
+        let (w, h) = (40usize, 30usize);
+        let img: Vec<[f32; 4]> = (0..w * h).map(|i| [(i % 7) as f32, (i % 5) as f32, (i % 3) as f32, 1.0]).collect();
+        for r in [0.5f32, 3.0, 17.5, 32.0] {
+            assert_eq!(gaussian_blur(&img, w, h, r), gaussian_exact(&img, w, h, (r.ceil() as usize).clamp(1, 32), (r * 0.5).max(0.5)));
+        }
     }
 }

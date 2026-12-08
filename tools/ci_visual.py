@@ -3,7 +3,8 @@
 
 Exact bytes are intentional: both binaries run on the same lavapipe installation.
 No Apple M2 references, PSNR allowance, or update-then-test shortcut is used.
-Changed/new/deleted fixtures are reported and excluded; at least one must remain.
+Changed/new/deleted fixtures are reported and excluded; at least one must remain. A fixture renamed
+without changing any tracked file is paired with its base by content and still compared.
 A fixture that fails identically in base and head is reported as unsupported by this
 driver (never as a pass); a failure in the head only is always an error (regression). A
 failure in the base only is reported as `fixed` (the head makes the fixture render where the
@@ -177,11 +178,27 @@ def main():
                 raise ValueError(f"{label}: expected lavapipe Vulkan, got {gpu}")
             adapters.append(gpu)
         if adapters[0] != adapters[1]:
-            raise ValueError(f"drivers diferentes: {adapters}")
+            raise ValueError(f"different drivers: {adapters}")
 
         base, head = fixtures(args.base_root), fixtures(args.head_root)
-        for name in sorted(base.keys() | head.keys()):
-            if name not in base or name not in head or base[name] != head[name]:
+        # A fixture renamed without touching any tracked file is still the same input: pair it with
+        # the base fixture whose {file: digest} map is identical (only when that match is unique).
+        by_content = {}
+        for name, files in base.items():
+            if name not in head:
+                by_content.setdefault(frozenset(files.items()), []).append(name)
+        renamed = {}
+        for name, files in head.items():
+            if name not in base:
+                match = by_content.get(frozenset(files.items()), [])
+                if len(match) == 1:
+                    renamed[name] = match[0]
+        report["renamed"] = {name: old for name, old in sorted(renamed.items())}
+        paired_old = set(renamed.values())
+        for name in sorted((base.keys() | head.keys()) - paired_old):
+            if name in renamed:
+                print(f"RENAMED {renamed[name]} -> {name}", flush=True)
+            elif name not in base or name not in head or base[name] != head[name]:
                 report["excluded"][name] = "fixture added/removed/changed between base and head"
                 continue
             try:
@@ -234,7 +251,7 @@ def main():
             raster = [name for name in report["selected"] if raster_only(work / name)]
             if not raster:
                 raise ValueError("no raster fixture to test the cache")
-            source = work / ("basico" if "basico" in raster else raster[0])
+            source = work / ("basic" if "basic" in raster else raster[0])
             scene, _ = inputs(source)
             scene.pop("anim", None)
             (source / "scene.json").write_text(json.dumps(scene))

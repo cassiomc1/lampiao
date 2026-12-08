@@ -179,7 +179,7 @@ impl World {
     /// `keep`: keeps each object's local geometry and the material images, for `export`.
     pub fn load_opts(mut sc: Scene, frames: &[Frame], base_dir: &std::path::Path, keep: bool) -> anyhow::Result<World> {
         let t0 = std::time::Instant::now();
-        // Expande presets PBR calibrados (`preset:*`), shaders inline (`Material.shader`) e posicionamento relacional (`Object.place`)
+        // Expands calibrated PBR presets (`preset:*`), inline shaders (`Material.shader`) and relational placement (`Object.place`)
         crate::presets::expand_scene(&mut sc)?;
         crate::place::resolve_placements(&mut sc, base_dir)?;
         // material nodes: each graph becomes WGSL, compiled together with the shaders of both engines
@@ -379,7 +379,7 @@ impl World {
             if sc.post.gi > 0.0 { ign.push(crate::parity::label("gi")); }
             if sc.objects.iter().any(|o| !o.vis.diffuse || !o.vis.glossy) { ign.push(crate::parity::label("vis_diffuse_glossy")); }
             if !ign.is_empty() {
-                eprintln!("{}", serde_json::json!({"ev": "warn", "msg": "ignorado no engine path", "what": ign}));
+                eprintln!("{}", serde_json::json!({"ev": "warn", "msg": "ignored in the path engine", "what": ign}));
             }
         } else {
             let ign: Vec<&str> = if sc.materials.values().any(|m| m.alpha_test && m.out.as_ref().is_some_and(|o| o.contains_key("alpha"))) {
@@ -388,7 +388,7 @@ impl World {
                 vec![]
             };
             if !ign.is_empty() {
-                eprintln!("{}", serde_json::json!({"ev": "warn", "msg": "ignorado no engine raster", "what": ign}));
+                eprintln!("{}", serde_json::json!({"ev": "warn", "msg": "ignored in the raster engine", "what": ign}));
             }
         }
         anyhow::ensure!(path || sc.post.engine == "raster", "post.engine: \"{}\" (use \"raster\" or \"path\")", sc.post.engine);
@@ -1516,7 +1516,7 @@ impl World {
         // outside the map would never show up in it anyway.
         let mut shadow_draws: Vec<Vec<Draw>> = Vec::with_capacity(smats.len());
         for m in &smats {
-            let planes = planos_de_recorte(m);
+            let planes = clipping_planes(m);
             let mut list = Vec::new();
             for d in &draws {
                 if d.shadow && !self.gmats[d.mat].blend && !box_outside(&planes, d.lo, d.hi) {
@@ -1751,7 +1751,7 @@ pub fn shadow_near(r: f32) -> f32 {
     r.clamp(0.004, 0.05)
 }
 
-/// Index of the look in the AgX LUT (tools/gerar_lut_agx.py: LOOKS).
+/// Index of the look in the AgX LUT (tools/gen_agx_lut.py: LOOKS).
 pub fn look_index(l: &str) -> f32 {
     match l {
         "khronos_neutral" | "pbr_neutral" => -1.0,
@@ -1768,7 +1768,7 @@ pub fn look_index(l: &str) -> f32 {
 /// Clip volume planes of a world→clip matrix, in the form `n·p + d >= 0` for what is inside.
 /// Works for shadow maps and for the camera: Lampião uses 0..1 depth (reversed infinite for the
 /// camera: near at z = w, far at z = 0), so `0 <= z <= w`.
-fn planos_de_recorte(m: &Mat4) -> [glam::Vec4; 6] {
+fn clipping_planes(m: &Mat4) -> [glam::Vec4; 6] {
     let linha = |i: usize| glam::Vec4::new(m.col(0)[i], m.col(1)[i], m.col(2)[i], m.col(3)[i]);
     let (r0, r1, r2, r3) = (linha(0), linha(1), linha(2), linha(3));
     [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2]
@@ -1843,8 +1843,8 @@ mod tests {
     }
 
     #[test]
-    fn caixa_atras_da_camera_e_descartada() {
-        let planes = planos_de_recorte(&camera(Vec3::new(0.0, 0.0, 1.6), Vec3::new(0.0, 1.0, 1.6)));
+    fn box_behind_the_camera_is_culled() {
+        let planes = clipping_planes(&camera(Vec3::new(0.0, 0.0, 1.6), Vec3::new(0.0, 1.0, 1.6)));
         assert!(!box_outside(&planes, Vec3::new(-0.5, 3.0, 1.0), Vec3::new(0.5, 4.0, 2.2)), "in front must stay");
         assert!(box_outside(&planes, Vec3::new(-0.5, -3.0, 1.0), Vec3::new(0.5, -2.0, 2.2)), "behind must be culled");
         assert!(box_outside(&planes, Vec3::new(50.0, 3.0, 1.0), Vec3::new(51.0, 4.0, 2.2)), "to the side must be culled");
@@ -1852,17 +1852,17 @@ mod tests {
     }
 
     #[test]
-    fn mapa_de_sombra_ortografico_descarta_o_que_esta_fora() {
+    fn orthographic_shadow_map_culls_what_is_outside() {
         // sun: ±30 box around the focus, eye 150 behind along the light direction
         let m = Mat4::orthographic_rh(-30.0, 30.0, -30.0, 30.0, 0.1, 300.0) * Mat4::look_to_rh(Vec3::new(0.0, 0.0, 150.0), -Vec3::Z, Vec3::Y);
-        let planes = planos_de_recorte(&m);
+        let planes = clipping_planes(&m);
         assert!(!box_outside(&planes, Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0)));
         assert!(box_outside(&planes, Vec3::new(100.0, -1.0, -1.0), Vec3::new(101.0, 1.0, 1.0)), "outside the frame");
         assert!(box_outside(&planes, Vec3::new(-1.0, -1.0, -400.0), Vec3::new(1.0, 1.0, -401.0)), "beyond the far plane");
     }
 
     #[test]
-    fn box_in_world_cobre_os_cantos_girados() {
+    fn box_in_world_covers_the_rotated_corners() {
         let (lo, hi) = (Vec3::new(-1.0, -2.0, -3.0), Vec3::new(1.0, 2.0, 3.0));
         assert_eq!(box_in_world(lo, hi, &Mat4::IDENTITY), (lo, hi));
         let t = Vec3::new(10.0, 0.0, 0.0);
@@ -1877,7 +1877,7 @@ mod tests {
     }
 
     #[test]
-    fn instancias_ficam_centradas_e_sem_jitter_nao_mudam() {
+    fn instances_stay_centered_and_do_not_change_without_jitter() {
         let m = placements([3, 1, 1], [2.0, 1.0, 1.0], 0.0, 0.0, 7);
         assert_eq!(m.len(), 3);
         assert_eq!(m.iter().map(|m| m.w_axis.x).collect::<Vec<_>>(), vec![-2.0, 0.0, 2.0]);
@@ -1895,7 +1895,7 @@ mod tests {
     }
 
     #[test]
-    fn visibilidade_vira_bits_para_o_shader() {
+    fn visibility_becomes_shader_bits() {
         let v = crate::scene::Vis { cam: true, shadow: false, diffuse: false, glossy: true, ..Default::default() };
         assert_eq!(v.bits(), 1.0);
         assert_eq!(crate::scene::Vis::default().bits(), 0.0);

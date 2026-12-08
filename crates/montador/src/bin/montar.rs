@@ -26,8 +26,8 @@ fn lampiao_montador_cli(a: &[String]) -> anyhow::Result<()> {
             i += 1;
         }
     }
-    anyhow::ensure!(pos.len() == 2, "uso: montar plano.json saida.mp4 [--threads N]");
-    let plano: lampiao_montador::Plano = serde_json::from_str(&std::fs::read_to_string(&pos[0])?)?;
+    anyhow::ensure!(pos.len() == 2, "usage: montar plano.json saida.mp4 [--threads N]");
+    let plano: lampiao_montador::Plan = serde_json::from_str(&std::fs::read_to_string(&pos[0])?)?;
     let rel = lampiao_montador::montar(&plano, &pos[1], threads)?;
     eprintln!("{}", serde_json::json!({"ev": "done", "out": pos[1], "relatorio": rel}));
     Ok(())

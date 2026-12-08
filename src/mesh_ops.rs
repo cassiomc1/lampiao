@@ -261,7 +261,7 @@ pub fn decimate(m: &Mesh, ratio: f32) -> Mesh {
 }
 
 // ============================================================================
-// 1.6 BOOLEAN CSG (BSP em f64: union, difference, intersect)
+// BOOLEAN CSG (BSP in f64: union, difference, intersect)
 // ============================================================================
 
 #[derive(Clone)]
@@ -910,7 +910,7 @@ mod tests {
     use crate::geom;
 
     #[test]
-    fn decimate_reduz_triangulos_da_esfera() {
+    fn decimate_reduces_the_sphere_triangles() {
         let md = geom::make_sphere(1.0, 24);
         let orig_tris = md.i.len() / 3;
         let m = Mesh::from_meshdata(&md);
@@ -920,7 +920,7 @@ mod tests {
     }
 
     #[test]
-    fn boolean_difference_e_union_produzem_malha_valida() {
+    fn boolean_difference_and_union_produce_a_valid_mesh() {
         let a = Mesh::from_meshdata(&geom::make_box([2.0, 2.0, 2.0]));
         let mut b = Mesh::from_meshdata(&geom::make_box([1.2, 1.2, 3.0]));
         for p in &mut b.pos { *p += Vec3::new(0.4, 0.4, 0.0); }
@@ -933,7 +933,7 @@ mod tests {
     }
 
     #[test]
-    fn remesh_screw_lattice_e_skin_funcionam() {
+    fn remesh_screw_lattice_and_skin_work() {
         let bx = Mesh::from_meshdata(&geom::make_box([1.0, 1.0, 1.0]));
         let rm = remesh_voxel(&bx, 0.25, true);
         assert!(rm.faces.len() > 20, "remesh faces={}", rm.faces.len());

@@ -300,7 +300,7 @@ impl MeshEditSession {
         self.sel_faces.clear();
     }
 
-    /// Remove faces selecionadas (`X`).
+    /// Removes the selected faces (`X`).
     pub fn delete_selected_faces(&mut self) {
         if self.sel_faces.is_empty() {
             return;

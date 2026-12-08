@@ -201,7 +201,7 @@ fn extrude_faces(m: &Mesh, offset: f32, scale: f32) -> Mesh {
         let st = out.corner_vert.len() as u32;
         for k in 0..n as u32 { push_corner(&mut out, t0 + k, m.corner_uv[s + k as usize]); }
         out.faces.push(Face { start: st, len: n as u32, mat: f.mat, smooth: f.smooth });
-        // paredes laterais
+        // side walls
         for k in 0..n as u32 {
             let kn = (k + 1) % n as u32;
             let sw = out.corner_vert.len() as u32;
@@ -599,7 +599,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn geonodes_terreno_scatter_instancias_e_espiral() {
+    fn geonodes_terrain_scatter_instances_and_spiral() {
         let nodes: BTreeMap<String, Value> = serde_json::from_str(r#"{
             "terrain_base": {"type": "grid", "size_x": 4.0, "size_y": 4.0, "vertices_x": 12, "vertices_y": 12},
             "terrain": {"type": "set_position", "geometry": "terrain_base", "noise_strength": 0.4, "noise_scale": 1.2},
@@ -616,7 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn geonodes_extrude_repeat_e_erro_de_ciclo() {
+    fn geonodes_extrude_repeat_and_cycle_error() {
         let nodes: BTreeMap<String, Value> = serde_json::from_str(r#"{
             "c": {"type": "cube", "size": [0.4, 0.4, 0.2]},
             "e": {"type": "extrude", "geometry": "c", "offset": 0.15, "scale": 0.7},
@@ -635,7 +635,7 @@ mod tests {
 }
 
 #[test]
-fn curve_to_mesh_miter_estica_a_secao_na_dobra() {
+fn curve_to_mesh_miter_stretches_the_section_at_the_bend() {
     let c = PathCurve::from_input(
         &[
             CurvePtIn::Simple([0.0, 0.0, 0.0]),

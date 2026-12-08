@@ -89,7 +89,7 @@ pub fn run_cli(args: &[String]) -> Result<()> {
     let a = args.get(2).filter(|x| !x.starts_with("--"));
     let b = args.get(3).filter(|x| !x.starts_with("--"));
     let (Some(a), Some(b)) = (a, b) else {
-        bail!("uso: lampiao compare <a.png|jpg> <b.png|jpg> [--diff out.png]");
+        bail!("usage: lampiao compare <a.png|jpg> <b.png|jpg> [--diff out.png]");
     };
     let diff_out = super::arg(args, "--diff");
     let ia = load(a)?;

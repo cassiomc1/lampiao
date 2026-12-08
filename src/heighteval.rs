@@ -184,7 +184,7 @@ mod tests {
     use wgpu::naga;
 
     #[test]
-    fn shader_valida_com_grafo() {
+    fn shader_validates_with_a_graph() {
         let m: crate::scene::Material = serde_json::from_str(
             r#"{"nodes": {"t": {"type": "coord"}, "s": {"type": "separate", "vector": "t.generated"}, "n": {"type": "noise", "vector": "t.object"},
                 "i": {"type": "image"}}, "out": {"height": "s.x", "base": "i"}, "albedo_tex": "x.png"}"#,

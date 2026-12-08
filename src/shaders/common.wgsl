@@ -15,7 +15,7 @@ struct Frame {
     misc: vec4f,      // fog count, fog steps, bloom threshold, frame index
     bounce: vec4f,    // approximate indirect irradiance (rgb)
     cam_bg: vec4f,    // camera-only background (rgb), w enables it
-    flags: vec4f,     // x film transparente (Cycles: Film > Transparent)
+    flags: vec4f,     // x transparent film (Cycles: Film > Transparent)
     fogs: array<Fog, 4>,
 };
 struct Light {
@@ -161,7 +161,7 @@ fn shadow(l: Light, p: vec3f, n: vec3f) -> f32 {
     }
     // PCSS: penumbra from the light size (radius R), like Cycles' soft lights
     let tanhf = 1.0 / max(length(vec3f(m[0].x, m[1].x, m[2].x)), 1e-4);
-    let near = clamp(R, 0.004, 0.05);   // = shadow_near() do world.rs
+    let near = clamp(R, 0.004, 0.05);   // = shadow_near() in world.rs
     var far = 150.0;
     if (lt == 0u) { far = 120.0; }
     let zr = c.w;

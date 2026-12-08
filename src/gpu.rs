@@ -101,7 +101,7 @@ pub struct FrameU {
     pub misc: [f32; 4],
     pub bounce: [f32; 4],
     pub cam_bg: [f32; 4],
-    /// x: film transparente (Cycles: Film > Transparent)
+    /// x: transparent film (Cycles: Film > Transparent)
     pub flags: [f32; 4],
     pub fogs: [FogU; MAX_FOGS],
 }
@@ -818,10 +818,10 @@ impl Gpu {
                 view_formats: &[],
             })
             .create_view(&Default::default());
-        // LUT 3D do AgX tirada do OCIO do Blender (tools/gerar_lut_agx.py): z 0..N-1 base, N..2N-1 Punchy
+        // 3D AgX LUT taken from Blender's OCIO (tools/gen_agx_lut.py): z 0..N-1 base, N..2N-1 Punchy
         let agx_lut = {
             const N: u32 = 33;
-            const K: u32 = 7; // looks (ordem em world.rs::look_index)
+            const K: u32 = 7; // looks (order in world.rs::look_index)
             let raw: &[u8] = include_bytes!("../assets/agx_lut.bin");
             let t = dev.create_texture(&wgpu::TextureDescriptor {
                 label: Some("agx_lut"),
@@ -1557,7 +1557,7 @@ mod tests {
     /// Every copy of the `Mat` struct in the shaders must have the size of `MatU` (there is one buffer): an outdated
     /// copy reads the materials with the wrong stride (that is what erased shadows in the shadow pass).
     #[test]
-    fn todas_as_copias_de_mat_tem_o_tamanho_do_matu() {
+    fn all_mat_copies_have_the_matu_size() {
         let sources = [
             ("main", main_src(&crate::nodes::empty())),
             ("shadow", include_str!("shaders/shadow.wgsl").to_string()),
@@ -1575,13 +1575,13 @@ mod tests {
     }
 
     #[test]
-    fn frame_uniform_tem_512_bytes_com_as_bandeiras() {
+    fn frame_uniform_has_512_bytes_with_the_flags() {
         assert_eq!(std::mem::size_of::<FrameU>(), 512);
         assert_eq!(std::mem::size_of::<MatU>(), 208);
     }
 
     #[test]
-    fn nuevos_shaders_valem_e_o_frame_leva_flags_antes_das_nuvens() {
+    fn new_shaders_validate_and_the_frame_carries_flags_before_the_clouds() {
         for src in [
             main_src(&crate::nodes::empty()),
             format!("{}\n{}", include_str!("shaders/common.wgsl"), include_str!("shaders/gi.wgsl")),
@@ -1602,7 +1602,7 @@ mod tests {
     /// non-uniform control flow: neighbours that already exited give undefined values and the image changes between runs
     /// (that is what made `gi` flicker between runs).
     #[test]
-    fn fragmentos_calculam_derivadas_antes_de_sair() {
+    fn fragments_compute_derivatives_before_returning() {
         let shaders = [
             ("main", include_str!("shaders/main.wgsl")),
             ("gi", include_str!("shaders/gi.wgsl")),

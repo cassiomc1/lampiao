@@ -259,7 +259,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pendulo_revolute_balanca_sem_cair() {
+    fn revolute_pendulum_swings_without_falling() {
         let sc: Scene = serde_json::from_str(r#"{
             "width": 64, "height": 64, "fps": 24,
             "objects": [
@@ -280,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn corpo_kinematic_empurra_ativo() {
+    fn kinematic_body_pushes_active_one() {
         let sc: Scene = serde_json::from_str(r#"{
             "width": 64, "height": 64, "fps": 24, "post": {"gravity": 0.0},
             "objects": [

@@ -483,7 +483,7 @@ mod tests {
     }
 
     #[test]
-    fn bevel_cubo_1_seg_e_fechado_e_manifold() {
+    fn bevel_cube_1_seg_is_closed_and_manifold() {
         let m = cube_mesh();
         let b = bevel(&m, &BevelOpts { width: 0.2, segments: 1, profile: 0.5, angle: 0.5, clamp_overlap: true, smooth: None, selector: None });
         // beveled cube 1 seg: 6 original faces + 12 edges + 8 corners = 26 faces, 24 vertices
@@ -497,7 +497,7 @@ mod tests {
     }
 
     #[test]
-    fn bevel_cubo_3_segs_arredondado_e_fechado() {
+    fn bevel_cube_3_segs_is_rounded_and_closed() {
         let m = cube_mesh();
         let b = bevel(&m, &BevelOpts { width: 0.25, segments: 3, profile: 0.5, angle: 0.5, clamp_overlap: true, smooth: None, selector: None });
         let t = b.topo();
@@ -511,7 +511,7 @@ mod tests {
     }
 
     #[test]
-    fn bevel_clamp_overlap_evita_inversao() {
+    fn bevel_clamp_overlap_avoids_inversion() {
         let m = cube_mesh();
         let b = bevel(&m, &BevelOpts { width: 5.0, segments: 2, profile: 0.5, angle: 0.5, clamp_overlap: true, smooth: None, selector: None });
         let t = b.topo();

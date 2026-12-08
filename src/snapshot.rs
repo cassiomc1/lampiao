@@ -269,7 +269,7 @@ impl Sky {
     }
 
     /// Radiance in a direction of Lampião space (Z up).
-    pub fn radiancia(&self, d: Vec3) -> Vec3 {
+    pub fn radiance(&self, d: Vec3) -> Vec3 {
         let y = d.z;
         let mut s = self.horizon.lerp(self.zenith, y.max(0.0).sqrt());
         if y < 0.0 {
@@ -280,7 +280,7 @@ impl Sky {
     }
 
     /// Mean radiance the fog receives from the sky: (E(+Z) + E(-Z)) / 2π, the same math as the fog shader.
-    fn ambiente(&self) -> Vec3 {
+    fn ambient(&self) -> Vec3 {
         let (n_u, n_v) = (64u32, 32u32);
         let (mut up, mut down) = (Vec3::ZERO, Vec3::ZERO);
         for j in 0..n_v {
@@ -289,7 +289,7 @@ impl Sky {
             for i in 0..n_u {
                 let ph = (i as f32 + 0.5) / n_u as f32 * std::f32::consts::TAU;
                 let d = Vec3::new(th.cos() * ph.cos(), th.cos() * ph.sin(), th.sin());
-                let l = self.radiancia(d) * dw * d.z.abs();
+                let l = self.radiance(d) * dw * d.z.abs();
                 if d.z > 0.0 { up += l } else { down += l }
             }
         }
@@ -297,13 +297,13 @@ impl Sky {
     }
 
     /// Equirectangular map (Lampião convention, `tex::load_env`) in RGB f32, row 0 = zenith.
-    pub fn mapa(&self, w: u32, h: u32) -> Vec<image::Rgb<f32>> {
+    pub fn env_map(&self, w: u32, h: u32) -> Vec<image::Rgb<f32>> {
         let mut px = Vec::with_capacity((w * h) as usize);
         for y in 0..h {
             let th = (1.0 - (y as f32 + 0.5) / h as f32 - 0.5) * std::f32::consts::PI;
             for x in 0..w {
                 let ph = -((x as f32 + 0.5) / w as f32 - 0.5) * std::f32::consts::TAU;
-                let l = self.radiancia(Vec3::new(th.cos() * ph.cos(), th.cos() * ph.sin(), th.sin()));
+                let l = self.radiance(Vec3::new(th.cos() * ph.cos(), th.cos() * ph.sin(), th.sin()));
                 px.push(image::Rgb([l.x, l.y, l.z]));
             }
         }
@@ -314,7 +314,7 @@ impl Sky {
 /// Writes the sky as an HDRI (.hdr) for the scene's `world.hdr`.
 pub fn write_sky(path: &str, snap: &Snapshot) -> anyhow::Result<()> {
     let (w, h) = (512u32, 256u32);
-    let px = Sky::new(&snap.atmosphere).mapa(w, h);
+    let px = Sky::new(&snap.atmosphere).env_map(w, h);
     let f = std::io::BufWriter::new(std::fs::File::create(path)?);
     image::codecs::hdr::HdrEncoder::new(f).encode(&px, w as usize, h as usize)?;
     Ok(())
@@ -322,7 +322,7 @@ pub fn write_sky(path: &str, snap: &Snapshot) -> anyhow::Result<()> {
 
 /// Object box in Three space: (center, extent, Three Euler rotation).
 /// With `bounds` (world box) the rotation is already inside it; without, position + scale + rotation apply.
-fn caixa(o: &Obj) -> (Vec3, Vec3, Vec3) {
+fn box_of(o: &Obj) -> (Vec3, Vec3, Vec3) {
     if let (Some(lo), Some(hi)) = (o.bounds_min, o.bounds_max) {
         let (lo, hi) = (lo.three(), hi.three());
         let ext = (hi - lo).abs();
@@ -358,7 +358,7 @@ pub fn convert(snap: &Snapshot, o: &Opts, hdr: &str) -> anyhow::Result<(Scene, F
     objs.push(json!({"name": "ground", "kind": "mesh", "mesh": {"prim": "plane", "size": [GROUND_SIZE, GROUND_SIZE]}, "mat": ground}));
 
     for ob in snap.objects.iter().filter(|x| x.visible) {
-        let (c3, e3, r3) = caixa(ob);
+        let (c3, e3, r3) = box_of(ob);
         let ext = e3.max(Vec3::splat(0.01));
         let mat = material(json!({
             "base": hex_linear(&ob.color),
@@ -367,7 +367,7 @@ pub fn convert(snap: &Snapshot, o: &Opts, hdr: &str) -> anyhow::Result<(Scene, F
             "emit": hex_linear(&ob.emissive),
             "emit_k": ob.emissive_intensity.max(0.0),
         }));
-        // eixos do lampião: x = x, y = z do Three, z = y do Three
+        // Lampião axes: x = x, y = Three's z, z = Three's y
         let (mesh, rot) = match ob.kind.as_str() {
             "sphere" => (json!({"prim": "sphere", "r": ext.max_element() * 0.5, "segs": 32}), Vec3::ZERO),
             "cylinder" => (json!({"prim": "cyl", "r": ext.x.max(ext.z) * 0.5, "h": ext.y, "v": 24}), r3),
@@ -427,7 +427,7 @@ pub fn convert(snap: &Snapshot, o: &Opts, hdr: &str) -> anyhow::Result<(Scene, F
     // light the fog receives without shadow (sky + sun), so it stays at `fogColor` and still shows beams and shadows.
     let cam3 = snap.camera.position.three();
     if a.fog_density > 0.0 {
-        let amb = sky.ambiente() + sun_fog;
+        let amb = sky.ambient() + sun_fog;
         sun_fog = Vec3::from(hex_linear(&a.fog)) / amb.max(Vec3::splat(1e-3));
         let far = snap.camera.far.max(50.0);
         let c = conv(cam3);
@@ -466,16 +466,16 @@ mod tests {
     use super::*;
     use crate::scene::{Kind, Prim};
 
-    fn aprox(a: f32, b: f32) -> bool {
+    fn approx(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-4
     }
 
     #[test]
     fn hex_color_becomes_linear() {
         assert_eq!(hex_linear("#000000"), [0.0; 3]);
-        assert!(hex_linear("#ffffff").iter().all(|v| aprox(*v, 1.0)));
-        assert!(hex_linear("#fff").iter().all(|v| aprox(*v, 1.0)));
-        assert!(aprox(hex_linear("#808080")[0], 0.2158605));
+        assert!(hex_linear("#ffffff").iter().all(|v| approx(*v, 1.0)));
+        assert!(hex_linear("#fff").iter().all(|v| approx(*v, 1.0)));
+        assert!(approx(hex_linear("#808080")[0], 0.2158605));
         assert_eq!(hex_linear("lixo"), [0.8; 3]);
         assert_eq!(hex_linear("#ééé"), [0.8; 3]);
     }
@@ -488,12 +488,12 @@ mod tests {
             let half = (18.0 / lens).atan();
             let aspect = w as f32 / h as f32;
             let fovy = if w >= h { 2.0 * (half.tan() / aspect).atan() } else { 2.0 * half };
-            assert!(aprox(fovy.to_degrees(), 60.0), "{w}x{h}: {}", fovy.to_degrees());
+            assert!(approx(fovy.to_degrees(), 60.0), "{w}x{h}: {}", fovy.to_degrees());
         }
     }
 
     #[test]
-    fn rotacao_do_three_gira_o_mesmo_vetor_no_lampiao() {
+    fn three_rotation_turns_the_same_vector_in_lampiao() {
         let r = Vec3::new(0.3, 0.5, -0.2);
         let v = Vec3::new(0.4, -1.0, 2.0);
         let rt = Mat3::from_rotation_x(r.x) * Mat3::from_rotation_y(r.y) * Mat3::from_rotation_z(r.z);
@@ -516,13 +516,13 @@ mod tests {
     #[test]
     fn sky_has_zenith_horizon_and_ground() {
         let c = Sky::new(&Atmosphere { sun_elevation: -30.0, ..Default::default() });
-        let (z, hz, ch) = (c.radiancia(Vec3::Z), c.radiancia(Vec3::X), c.radiancia(-Vec3::Z));
+        let (z, hz, ch) = (c.radiance(Vec3::Z), c.radiance(Vec3::X), c.radiance(-Vec3::Z));
         assert!((z - Vec3::from(hex_linear("#0b162a"))).length() < 0.02);
         assert!((hz - Vec3::from(hex_linear("#364d68"))).length() < 0.02);
         assert!((ch - Vec3::from(hex_linear("#0c131d"))).length() < 0.02);
         // a sun near the horizon brightens its direction
         let s = Sky::new(&Atmosphere { sun_elevation: 6.0, sun_azimuth: 0.0, ..Default::default() });
-        assert!(s.radiancia(conv(Vec3::new(0.0, 0.1, 1.0).normalize())).x > hz.x * 2.0);
+        assert!(s.radiance(conv(Vec3::new(0.0, 0.1, 1.0).normalize())).x > hz.x * 2.0);
     }
 
     #[test]
@@ -549,20 +549,20 @@ mod tests {
         assert!(!names.contains(&"oculto"));
         assert!(names.contains(&"sun") && names.contains(&"lamp_post") && names.contains(&"flashlight") && names.contains(&"fog"));
         // box from bounds: center (1,2,3)→(1,-3,2), extent (2,4,6)→(2,6,4)
-        let caixa = &sc.objects[1];
-        assert_eq!(caixa.loc, [1.0, -3.0, 2.0]);
-        match &caixa.kind {
+        let box_of = &sc.objects[1];
+        assert_eq!(box_of.loc, [1.0, -3.0, 2.0]);
+        match &box_of.kind {
             Kind::Mesh { mesh: Prim::Box { size }, .. } => assert_eq!(*size, [2.0, 6.0, 4.0]),
             k => panic!("expected a box, got {k:?}"),
         }
         match &sc.objects[2].kind {
-            Kind::Mesh { mesh: Prim::Sphere { r, .. }, .. } => assert!(aprox(*r, 1.0)),
+            Kind::Mesh { mesh: Prim::Sphere { r, .. }, .. } => assert!(approx(*r, 1.0)),
             k => panic!("expected a sphere, got {k:?}"),
         }
         // sRGB red #ff0000 → linear (1,0,0) in the box material
-        let Kind::Mesh { mat: Some(m), .. } = &caixa.kind else { panic!() };
+        let Kind::Mesh { mat: Some(m), .. } = &box_of.kind else { panic!() };
         let base = sc.materials[m].base;
-        assert!(aprox(base[0], 1.0) && aprox(base[1], 0.0) && aprox(base[2], 0.0), "{base:?}");
+        assert!(approx(base[0], 1.0) && approx(base[1], 0.0) && approx(base[2], 0.0), "{base:?}");
     }
 
     #[test]
@@ -583,7 +583,7 @@ mod tests {
         assert_eq!(img.dimensions(), (512, 256));
         // top row = zenith
         let top = img.get_pixel(0, 0).0;
-        let z = Sky::new(&snap.atmosphere).radiancia(Vec3::Z);
+        let z = Sky::new(&snap.atmosphere).radiance(Vec3::Z);
         assert!((top[2] - z.z).abs() < 0.01 + z.z * 0.05, "{top:?} vs {z:?}");
     }
 }

@@ -1134,7 +1134,7 @@ mod tests {
     }
 
     #[test]
-    fn bvh_cobre_todos_os_triangulos_uma_vez() {
+    fn bvh_covers_every_triangle_once() {
         let tris: Vec<Tri> = (0..1000).map(|i| tri_at((i * 7 % 1000) as f32)).collect();
         let (nodes, order) = build_bvh(&tris);
         let mut seen = vec![0u32; tris.len()];
@@ -1156,7 +1156,7 @@ mod tests {
     }
 
     #[test]
-    fn bvh_de_triangulos_no_mesmo_lugar_termina() {
+    fn bvh_of_coincident_triangles_terminates() {
         let tris: Vec<Tri> = (0..100).map(|_| tri_at(0.0)).collect();
         let (nodes, order) = build_bvh(&tris);
         assert_eq!(order.len(), 100);
@@ -1164,7 +1164,7 @@ mod tests {
     }
 
     #[test]
-    fn camada_reduz_pela_media_e_mantem_os_bytes() {
+    fn layer_downsamples_by_mean_and_keeps_the_bytes() {
         // 2048×2048 per-pixel black/white checkerboard → halved: mid gray, no aliasing
         let n = 2048u32;
         let rgba: Vec<u8> = (0..n * n).flat_map(|i| { let v = if (i % n + i / n) % 2 == 0 { 0 } else { 255 }; [v, v, v, 255] }).collect();
@@ -1181,7 +1181,7 @@ mod tests {
     }
 
     #[test]
-    fn classe_de_tamanho_guarda_a_imagem_sem_reduzir() {
+    fn size_class_keeps_the_image_without_downsampling() {
         assert_eq!(tex_class(16, 1, 3), 0);
         assert_eq!(tex_class(1024, 1024, 3), 0);
         assert_eq!(tex_class(1025, 300, 3), 1);
@@ -1196,7 +1196,7 @@ mod tests {
     }
 
     #[test]
-    fn passes_codificam_profundidade_em_cm_e_ids_com_fundo_zero() {
+    fn passes_encode_depth_in_cm_and_ids_with_zero_background() {
         // pixel 0: sky; pixel 1: object 4, material 2, at 3.215 m, normal +Z, white albedo, ao 0.5, shadow 0.8, emit [2,0,0]
         let raw = vec![
             [-1.0, 0.0, 0.0, 0.0], [0.0; 4], [0.0; 4], [0.0; 4], [0.2, 0.3, 0.4, 0.0], [0.0; 4],
@@ -1225,7 +1225,7 @@ mod tests {
     }
 
     #[test]
-    fn shader_do_path_tracer_valida() {
+    fn path_tracer_shader_validates() {
         let m = naga::front::wgsl::parse_str(&pt_src(&crate::nodes::empty())).expect("WGSL");
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&m).expect("valid");
         let u_ty = m.types.iter().find(|(_, t)| t.name.as_deref() == Some("U")).map(|(_, t)| t).expect("struct U");
@@ -1234,7 +1234,7 @@ mod tests {
     }
 
     #[test]
-    fn fog_aceita_emit_opcional() {
+    fn fog_accepts_optional_emit() {
         let a: crate::scene::Kind = serde_json::from_str(r#"{"kind":"fog","size":[2,2,2],"dens":[0.1,0.1]}"#).unwrap();
         match a {
             crate::scene::Kind::Fog { emit, .. } => assert_eq!(emit, [0.0, 0.0, 0.0]),
@@ -1332,11 +1332,11 @@ mod eon_tests {
     }
 
     #[test]
-    fn eon_forno_branco_e_lambert() {
+    fn eon_white_furnace_and_lambert() {
         for sg in [0.0f32, 0.3, 0.7, 1.0] {
             for mo in [0.05f32, 0.3, 0.6, 0.95] {
                 let e = albedo(1.0, sg, mo);
-                assert!((e - 1.0).abs() < 0.01, "forno branco σ={sg} μo={mo}: {e}");
+                assert!((e - 1.0).abs() < 0.01, "white furnace σ={sg} μo={mo}: {e}");
                 // albedo < 1 never creates energy and, without roughness, is the albedo itself (Lambert)
                 let e5 = albedo(0.5, sg, mo);
                 assert!(e5 <= 0.5 + 0.01, "σ={sg} μo={mo}: {e5}");
@@ -1354,7 +1354,7 @@ mod eon_tests {
     fn eon_constants_match_in_both_shaders() {
         for src in [include_str!("shaders/common.wgsl"), include_str!("shaders/pt.wgsl")] {
             for k in ["0.070154", "0.414197", "0.197232", "0.072495", "(0.5 - 2.0 / (3.0 * PI))"] {
-                assert!(src.contains(k), "constante {k} ausente num shader");
+                assert!(src.contains(k), "constant {k} missing from a shader");
             }
         }
     }

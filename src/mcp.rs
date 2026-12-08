@@ -1,4 +1,4 @@
-//! Servidor MCP (Model Context Protocol) do lampião: `lampiao mcp [--read-only]` fala JSON-RPC 2.0 por stdio
+//! Lampião MCP (Model Context Protocol) server: `lampiao mcp [--read-only]` speaks JSON-RPC 2.0 over stdio
 //! (one message per line) and exposes tools (with inline image results in `look`/`snapshot`), prompts and resources.
 //! Heavy commands run this same executable as a subprocess, so the server's stdout stays reserved for the protocol.
 
@@ -1297,7 +1297,7 @@ fn enforce_write_roots(name: &str, args: &Map<String, Value>, roots: &[std::path
     for key in WRITE_ARG_KEYS {
         if let Some(Value::String(path)) = args.get(*key) {
             if let Err(e) = write_path_allowed(path, roots) {
-                return Some(format!("ferramenta \"{name}\": {e}"));
+                return Some(format!("tool \"{name}\": {e}"));
             }
         }
     }
@@ -1898,13 +1898,13 @@ mod tests {
     }
 
     #[test]
-    fn notificacao_nao_tem_resposta() {
+    fn notification_has_no_response() {
         assert!(handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, false).is_none());
         assert!(handle_line("", false).is_none());
     }
 
     #[test]
-    fn compare_e_target_aparecem_no_schema() {
+    fn compare_and_target_appear_in_the_schema() {
         let r = handle_line(r#"{"jsonrpc":"2.0","id":"a","method":"tools/list"}"#, false).unwrap();
         let tools = r["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
@@ -1916,7 +1916,7 @@ mod tests {
     }
 
     #[test]
-    fn chamada_de_compare_despacha_o_subcomando() {
+    fn compare_call_dispatches_the_subcommand() {
         // two real images of equal size; the tool → args path is checked, and the subcommand runs
         // directly (in a test, run_self would dispatch the test binary, which does not speak the CLI)
         let tmp = std::env::temp_dir().join(format!("lampiao-cmp-{}", std::process::id()));
@@ -1941,14 +1941,14 @@ mod tests {
     }
 
     #[test]
-    fn raizes_de_escrita_confinam_o_out() {
+    fn write_roots_confine_out() {
         let tmp = std::env::temp_dir().join(format!("lampiao-roots-{}", std::process::id()));
-        std::fs::create_dir_all(tmp.join("projeto")).unwrap();
+        std::fs::create_dir_all(tmp.join("project")).unwrap();
         let roots = vec![tmp.clone()];
         // relative inside the root: ok (even with the file not existing yet)
         assert!(write_path_allowed("out/f.png", &roots).is_ok());
         // absolute inside: ok
-        assert!(write_path_allowed(tmp.join("projeto/x.png").to_str().unwrap(), &roots).is_ok());
+        assert!(write_path_allowed(tmp.join("project/x.png").to_str().unwrap(), &roots).is_ok());
         // outside: refused
         assert!(write_path_allowed("/etc/lampiao.png", &roots).is_err());
         assert!(write_path_allowed("../outside.png", &roots).is_err());
@@ -1958,8 +1958,8 @@ mod tests {
     }
 
     #[test]
-    fn enforcement_recusa_somente_as_chaves_que_gravam() {
-        let roots = vec![std::path::PathBuf::from("/raiz-ficticia")];
+    fn enforcement_refuses_only_the_writing_keys() {
+        let roots = vec![std::path::PathBuf::from("/fake-root")];
         let mut args = Map::new();
         args.insert("out".into(), json!("/etc/x.png"));
         assert!(enforce_write_roots("render", &args, &roots).is_some());
@@ -1969,7 +1969,7 @@ mod tests {
     }
 
     #[test]
-    fn erros_do_protocolo() {
+    fn protocol_errors() {
         assert_eq!(handle_line("{oops", false).unwrap()["error"]["code"], -32700);
         assert_eq!(handle_line(r#"{"jsonrpc":"2.0","id":3,"method":"x/y"}"#, false).unwrap()["error"]["code"], -32601);
         assert_eq!(handle_line(r#"[1]"#, false).unwrap()["error"]["code"], -32600);
@@ -2025,7 +2025,7 @@ mod tests {
     }
 
     #[test]
-    fn argumentos_viram_linha_de_comando() {
+    fn arguments_become_a_command_line() {
         let a = |j: &str| serde_json::from_str::<Map<String, Value>>(j).unwrap();
         assert_eq!(
             command_args("inspect", &a(r#"{"scene":"s.json","object":"Cube","frame":5}"#)).unwrap(),

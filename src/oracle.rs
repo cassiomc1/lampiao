@@ -261,7 +261,7 @@ pub fn eval_u8(width: u32, height: u32, data: &[u8], channels: usize) -> OracleR
 
     let mut violations = Vec::new();
     if mean_luma < 0.005 {
-        violations.push(format!("frame quase preto (mean_luma={mean_luma:.4} < 0.005)"));
+        violations.push(format!("almost black frame (mean_luma={mean_luma:.4} < 0.005)"));
     }
     if contrast < 0.02 {
         violations.push(format!("uniform frame/no contrast (contrast={contrast:.4} < 0.02)"));

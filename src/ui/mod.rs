@@ -705,7 +705,7 @@ impl App {
 
                 // Discreet floating HUD only while a modal transform or Edit Mode is active
                 let pill_text = if let Some(mt) = &self.modal {
-                    Some(format!("{:?} · {} · {} (Enter confirma · Esc cancela)", mt.op, mt.axis.label(), if mt.num_input.is_empty() { "mouse" } else { &mt.num_input }))
+                    Some(format!("{:?} · {} · {} (Enter confirms · Esc cancels)", mt.op, mt.axis.label(), if mt.num_input.is_empty() { "mouse" } else { &mt.num_input }))
                 } else if let Some(sess) = &self.mesh_edit {
                     Some(format!("EDIT ({:?}) · V:{} F:{} · E extrude · I inset · Cmd+B bevel · M weld · U unwrap · Tab exit", sess.mode, sess.mesh.pos.len(), sess.mesh.faces.len()))
                 } else {

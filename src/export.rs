@@ -1024,7 +1024,7 @@ mod tests {
     }
 
     /// Expected baked triangles: (positions, normal from the corner order).
-    fn esperado(sc: &ExpScene) -> Vec<[Vec3; 3]> {
+    fn expected_tris(sc: &ExpScene) -> Vec<[Vec3; 3]> {
         let mut v = Vec::new();
         baked(sc, |_, _, vs, t| {
             for tr in t {
@@ -1035,7 +1035,7 @@ mod tests {
     }
 
     #[test]
-    fn glb_valido_e_relido() {
+    fn glb_is_valid_and_read_back() {
         let sc = scene();
         let d = tmpdir("glb");
         let p = d.join("x.glb").to_string_lossy().to_string();
@@ -1066,9 +1066,9 @@ mod tests {
     }
 
     #[test]
-    fn obj_ply_stl_voltam_pelo_importador() {
+    fn obj_ply_stl_round_trip_through_the_importer() {
         let sc = scene();
-        let exp = esperado(&sc);
+        let exp = expected_tris(&sc);
         let d = tmpdir("obj");
         for (ext, fmt) in [("obj", Fmt::Obj), ("ply", Fmt::Ply), ("stl", Fmt::Stl)] {
             let p = d.join(format!("x.{ext}")).to_string_lossy().to_string();
@@ -1107,7 +1107,7 @@ mod tests {
     /// Needs a GPU: `cargo test --release -- --ignored`.
     #[test]
     #[ignore]
-    fn mundo_exporta_o_estado_do_quadro() {
+    fn world_exports_the_frame_state() {
         let sc: crate::scene::Scene = serde_json::from_str(
             r#"{"width": 32, "height": 32, "materials": {"m": {"base": [0.2, 0.4, 0.6], "rough": 0.3}, "lamp": {"emit": [1, 1, 1], "emit_k": 5}},
                 "objects": [
@@ -1145,7 +1145,7 @@ mod tests {
     }
 
     #[test]
-    fn extensao_desconhecida_e_vazio_sao_erro() {
+    fn unknown_extension_and_empty_are_errors() {
         assert!(write("x.fbx", &scene()).is_err());
         let empty = ExpScene { objs: vec![ExpObj { name: "v".into(), parts: vec![(Rc::new(MeshData::default()), 0)], xf: vec![Mat4::IDENTITY] }], mats: scene().mats, imgs: vec![] };
         for e in ["glb", "obj", "ply", "stl"] {
@@ -1154,7 +1154,7 @@ mod tests {
     }
 
     #[test]
-    fn exporta_3mf_usdz_alinhado_64b_e_glb_quantizado() {
+    fn exports_3mf_64b_aligned_usdz_and_quantized_glb() {
         let sc = scene();
         // 1. 3MF contains a ZIP header and a model XML in millimeters
         let (f3, st3) = write("out.3mf", &sc).unwrap();

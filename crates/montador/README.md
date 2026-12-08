@@ -7,7 +7,7 @@ Final video assembly **without ffmpeg**, macOS only. It does the same as the `mo
 |---|---|---|
 | clip demux | `-i clip.mp4` | `demux.rs` (MP4 → avcC + sample table, B-frames reordered by PTS) |
 | decoding | libavcodec | VideoToolbox (`vt.rs`), `420f` output (full-range YUV 4:2:0) |
-| scale + crop | `scale=W:H:force_original_aspect_ratio=increase:flags=lanczos,crop=W:H` | separable Lanczos-3 per plane (`quadro.rs::Escala`) |
+| scale + crop | `scale=W:H:force_original_aspect_ratio=increase:flags=lanczos,crop=W:H` | separable Lanczos-3 per plane (`frame.rs::Scaler`) |
 | sharpening | `cas=0.25` | port of `cas_slice8` (vf_cas.c), on all 3 planes |
 | trim/duration | `fps=24,tpad=stop_mode=clone,-frames:v N` | N frames per segment; repeats the last one if short |
 | concatenation | concat demuxer + `-c copy` | straight into the frame queue (no intermediate encode) |

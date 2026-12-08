@@ -1556,7 +1556,7 @@ pub fn cli(args: &[String]) -> Result<()> {
             Ok(())
         }
         "info" => {
-            let path = args.get(3).context("uso: lampiao voxel info <model.voxel.json>")?;
+            let path = args.get(3).context("usage: lampiao voxel info <model.voxel.json>")?;
             let model = VoxelModel::load(Path::new(path))?;
             println!("{}", serde_json::to_string_pretty(&model.summary())?);
             Ok(())
@@ -1608,7 +1608,7 @@ pub fn cli(args: &[String]) -> Result<()> {
         }
         "export" => {
             // lampiao voxel export <model.voxel.json> --out <out.glb|out.bbmodel|out.png|out_dir> [--studio]
-            let path = args.get(3).context("uso: lampiao voxel export <model.voxel.json> --out <destino> [--studio]")?;
+            let path = args.get(3).context("usage: lampiao voxel export <model.voxel.json> --out <dest> [--studio]")?;
             let out = flag(args, "--out").context("missing --out")?;
             let studio = args.iter().any(|a| a == "--studio");
             let model = VoxelModel::load(Path::new(path))?;
@@ -1666,7 +1666,7 @@ pub fn cli(args: &[String]) -> Result<()> {
         }
         "import-bbmodel" => {
             // lampiao voxel import-bbmodel <in.bbmodel> --out <out.voxel.json>
-            let inp = args.get(3).context("uso: lampiao voxel import-bbmodel <in.bbmodel> --out <out.voxel.json>")?;
+            let inp = args.get(3).context("usage: lampiao voxel import-bbmodel <in.bbmodel> --out <out.voxel.json>")?;
             let out = flag(args, "--out").context("missing --out")?;
             let raw = std::fs::read_to_string(inp).with_context(|| format!("reading {inp}"))?;
             let v: Value = serde_json::from_str(&raw).with_context(|| format!("invalid JSON in {inp}"))?;
@@ -1676,7 +1676,7 @@ pub fn cli(args: &[String]) -> Result<()> {
             Ok(())
         }
         _ => bail!(
-            "uso: lampiao voxel <init|info|equip|add-cube|add-accessory|paint|export|import-bbmodel> ...\n\
+            "usage: lampiao voxel <init|info|equip|add-cube|add-accessory|paint|export|import-bbmodel> ...\n\
              exemplos:\n\
                lampiao voxel init hero.voxel.json --name hero\n\
                lampiao voxel equip hero.voxel.json --slot hair --item spiky_hair\n\
@@ -1694,7 +1694,7 @@ fn flag(args: &[String], k: &str) -> Option<String> {
 fn parse_json_or_file<T: serde::de::DeserializeOwned>(s: &str) -> Result<T> {
     let trimmed = s.trim();
     if trimmed.starts_with('{') || trimmed.starts_with('[') {
-        serde_json::from_str(trimmed).context("parseando JSON inline")
+        serde_json::from_str(trimmed).context("parsing inline JSON")
     } else {
         let raw = std::fs::read_to_string(trimmed).with_context(|| format!("reading {trimmed}"))?;
         serde_json::from_str(&raw).with_context(|| format!("parsing JSON from {trimmed}"))

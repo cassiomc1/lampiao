@@ -643,13 +643,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quad_sphere_tem_topologia_quadrada_e_raio_constante() {
+    fn quad_sphere_has_quad_topology_and_constant_radius() {
         let md = make_quad_sphere(2.0, 3);
         // 6 faces × 3×3 quads × 2 triangles; vertices shared within a face
         assert_eq!(md.i.len(), 6 * 9 * 2 * 3);
         assert_eq!(md.v.len(), 6 * 4 * 4);
         for v in &md.v {
-            assert!((Vec3::from(v.pos).length() - 2.0).abs() < 1e-4, "raio {}", Vec3::from(v.pos).length());
+            assert!((Vec3::from(v.pos).length() - 2.0).abs() < 1e-4, "radius {}", Vec3::from(v.pos).length());
             assert!((Vec3::from(v.nrm).length() - 1.0).abs() < 1e-4);
         }
         // the 8 corners of the projected cube sit at |each axis| = r/√3; since vertices are not shared

@@ -81,7 +81,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chaves_unicas() {
+    fn unique_keys() {
         for (i, f) in FEATURES.iter().enumerate() {
             assert!(FEATURES[..i].iter().all(|g| g.key != f.key), "repeated key {}", f.key);
         }
@@ -89,7 +89,7 @@ mod tests {
 
     /// FORMATO.md carries the generated table between the markers; if the code changes, the document must change too.
     #[test]
-    fn formato_tem_a_tabela_de_paridade() {
+    fn format_doc_has_the_parity_table() {
         let doc = include_str!("../docs/FORMATO.md");
         let (a, b) = ("<!-- parity:begin -->\n", "<!-- parity:end -->");
         let i = doc.find(a).expect("FORMATO.md without <!-- parity:begin -->") + a.len();

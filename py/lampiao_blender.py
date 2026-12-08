@@ -76,7 +76,7 @@ class St:
     in_glb = set()         # Blender objects exported inside a GLB (they do not become raw meshes)
 
 
-# ---------------------------------------------------------------- materiais
+# ---------------------------------------------------------------- materials
 def _img_path(img):
     if img is None:
         return None
@@ -260,7 +260,7 @@ def convert_mat(m):
 
 
 def mat_name(m):
-    return m.name if m is not None else '__padrao'
+    return m.name if m is not None else '__default'
 
 
 def ensure_mat(m):
@@ -729,7 +729,7 @@ PROVISORIOS = []
 
 def _out_name(p):
     """Stores the path the script asked for (and leaves a placeholder JPEG there if there is no file);
-    o destino final sai em _final_out()."""
+    the final destination comes from _final_out()."""
     p = p or os.path.join(OUT, f'f{St.n:04d}')
     if not os.path.splitext(p)[1]:
         p += '.jpg'
@@ -757,7 +757,7 @@ def _final_out(frames):
         fr['out'] = os.path.join(FRAMES_DIR, sub, b) if sub else os.path.join(FRAMES_DIR, b)
 
 
-def _segmento_atual():
+def _current_segment():
     w, h, fps = St.base
     scene = dict(version=1, width=w, height=h, ss=int(os.environ.get('LAMPIAO_SS', '2')), fps=fps, quality=93,
                  world=St.world, materials=St.mats, objects=St.objs, post=St.post)
@@ -768,7 +768,7 @@ def _flush():
     """Closes the current segment (if it has frames) and resets the state for the next scene; the mesh cache (by
     content) stays valid."""
     if St.frames:
-        SEGS.append(_segmento_atual())
+        SEGS.append(_current_segment())
         log(f'segment {len(SEGS)}: {len(St.frames)} frames, {len(St.objs)} objects')
     St.base, St.world, St.post = None, None, None
     St.objs, St.by_key, St.src, St.mats, St.mat_sig, St.prev, St.frames = [], {}, [], {}, {}, {}, []
@@ -828,7 +828,7 @@ if St.frames:
     if failed and SEGS:
         log(f'segment interrupted by the failure ({len(St.frames)} frames) is not rendered')
     else:
-        SEGS.append(_segmento_atual())
+        SEGS.append(_current_segment())
 if not SEGS:
     log('no frame requested by the script')
     raise SystemExit(code or 1)

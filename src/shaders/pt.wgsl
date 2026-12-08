@@ -66,7 +66,7 @@ struct Mat {
 @group(0) @binding(20) var tex_s3: texture_2d_array<f32>;
 @group(0) @binding(10) var<storage, read> layers: array<Lay>;   // per material; -1 = none
 @group(0) @binding(11) var out_tex: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(12) var<storage, read_write> aux: array<vec4f>;    // 3 por pixel: albedo+prof., normal, (lum, lum²)
+@group(0) @binding(12) var<storage, read_write> aux: array<vec4f>;    // 3 per pixel: albedo+depth, normal, (lum, lum²)
 @group(0) @binding(13) var<storage, read_write> aovb: array<vec4f>;   // 6 per pixel: (z, obj+1, mat+1, alpha), (n, ao), (alb, shadow), emit, env, (vx, vy)
 @group(1) @binding(0) var<uniform> ps: Pass;
 @group(2) @binding(0) var<storage, read> dn_src: array<vec4f>;        // denoiser: color (demodulated) + variance
@@ -519,7 +519,7 @@ fn surface(h: Hit, ro: vec3f, rd: vec3f, shade: bool) -> Surf {
     } else if (s.transm <= 0.0 && s.alpha < 1.0) {
         s.cut = rnd() >= s.alpha;   // partial transparency: the ray passes through with probability 1 - alpha
     }
-    if (m.p1.w > 0.5) {   // reboco procedural
+    if (m.p1.w > 0.5) {   // procedural plaster
         let nz = fbm(op * 3.0, 6);
         let c = m.plaster.rgb;
         s.albedo = mix(c * 0.62, c, smoothstep(0.35, 0.7, nz));

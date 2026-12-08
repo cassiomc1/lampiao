@@ -256,7 +256,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sequencer_monta_clipes_wipe_e_audio() {
+    fn sequencer_assembles_clips_wipe_and_audio() {
         let dir = std::env::temp_dir().join(format!("lampiao_seq_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let spec_p = dir.join("edit.json");

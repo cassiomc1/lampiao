@@ -56,7 +56,7 @@ use std::sync::{mpsc, Arc, Mutex};
 
 type JpegJob = (String, u32, u32, OutImg);
 
-/// Formatos aceitos em `"format"` do scene.json.
+/// Formats accepted in scene.json `"format"`.
 pub const FORMATS: [&str; 5] = ["jpg", "png", "png16", "exr", "exr32"];
 
 /// An image ready to write: the final pixels and, for EXR, the passes that go in as layers of the same file.
@@ -152,7 +152,7 @@ fn main() {
         Some("montar") => montar_cli(&a),
         Some("version") | Some("--version") => {
             // BRIDGE: version of the bridge ↔ binary contract (segments, --hash receipt, bridge particles)
-            println!("{}", serde_json::json!({"versao": env!("CARGO_PKG_VERSION"), "git": env!("LAMPIAO_GIT"), "ponte": 3}));
+            println!("{}", serde_json::json!({"version": env!("CARGO_PKG_VERSION"), "git": env!("LAMPIAO_GIT"), "bridge": 3}));
             Ok(())
         }
         Some("look") => look_cli(&a),
@@ -219,9 +219,9 @@ fn montar_cli(a: &[String]) -> anyhow::Result<()> {
         .filter(|(i, x)| !x.starts_with("--") && (*i == 0 || a[i + 1] != "--threads"))
         .map(|(_, x)| x).collect();
     anyhow::ensure!(pos.len() == 2, "usage: lampiao montar <plan.json> <output.mp4> [--threads N]");
-    let plano: lampiao_montador::Plano = serde_json::from_str(&std::fs::read_to_string(pos[0])?)
+    let plan: lampiao_montador::Plan = serde_json::from_str(&std::fs::read_to_string(pos[0])?)
         .map_err(|e| anyhow::anyhow!("{}: {e}", pos[0]))?;
-    let rel = lampiao_montador::montar(&plano, pos[1], threads)?;
+    let rel = lampiao_montador::montar(&plan, pos[1], threads)?;
     eprintln!("{}", serde_json::json!({"ev": "done", "out": pos[1], "relatorio": rel}));
     Ok(())
 }
@@ -298,7 +298,7 @@ fn json_merge_patch(target: &mut serde_json::Value, patch: &serde_json::Value) {
 }
 
 fn edit_scene_cli(args: &[String]) -> anyhow::Result<()> {
-    anyhow::ensure!(args.len() >= 3, "uso: lampiao edit-scene <scene.json> --patch <patch.json|JSON> [--out <out.json>]");
+    anyhow::ensure!(args.len() >= 3, "usage: lampiao edit-scene <scene.json> --patch <patch.json|JSON> [--out <out.json>]");
     let sp = &args[2];
     let patch_arg = arg(args, "--patch").ok_or_else(|| anyhow::anyhow!("edit-scene: missing --patch <patch.json|JSON>"))?;
     let out_p = arg(args, "--out").unwrap_or_else(|| sp.clone());
@@ -1005,7 +1005,7 @@ fn render_snapshot(a: &[String]) -> anyhow::Result<()> {
     };
     let snap: snapshot::Snapshot = serde_json::from_str(&txt).context("invalid snapshot")?;
 
-    let hdr = std::env::temp_dir().join(format!("lampiao-ceu-{}.hdr", std::process::id()));
+    let hdr = std::env::temp_dir().join(format!("lampiao-sky-{}.hdr", std::process::id()));
     let hdr_s = hdr.to_string_lossy().to_string();
     snapshot::write_sky(&hdr_s, &snap).context("write the sky")?;
     let result = (|| -> anyhow::Result<()> {
@@ -1065,7 +1065,7 @@ mod jpeg_tests {
     }
 
     #[test]
-    fn exr_tem_rgba_e_passes_como_canais() {
+    fn exr_has_rgba_and_passes_as_channels() {
         use exr::prelude::*;
         let dir = TempDir::new();
         let (w, h) = (3u32, 2u32);
@@ -1091,14 +1091,14 @@ mod jpeg_tests {
                 assert!((r[k] - want).abs() <= want.abs() * 1e-3, "{} {want}", r[k]);
             }
             let (z, z32) = get("Depth.Z");
-            assert!(z32, "profundidade sempre float 32");
+            assert!(z32, "depth is always float 32");
             assert_eq!(z, depth.f);
             assert_eq!(get("Normal.Y").0[1], nrm.f[4]);
         }
     }
 
     #[test]
-    fn png16_guarda_16_bits() {
+    fn png16_keeps_16_bits() {
         let dir = TempDir::new();
         let path = dir.file("x.png");
         let v: Vec<u16> = vec![0, 1, 65535, 32768, 12345, 54321, 7, 65534];

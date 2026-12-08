@@ -206,7 +206,7 @@ impl Rig {
     }
 
     /// Full pose evaluation: a single action or NLA strips (`nla`, looking in `self.anims` and `extra_anims`),
-    /// pose manual (`ov`) e cadeias IK (`iks`).
+    /// manual pose (`ov`) and IK chains (`iks`).
     pub fn pose_full(
         &self,
         a: Option<usize>,
@@ -767,7 +767,7 @@ pub fn retarget_anim(
         src_by_name.insert(n.name.clone(), i);
         src_by_canon.entry(canonical_bone(&n.name)).or_insert(i);
     }
-    // mapeamento dst_node -> src_node
+    // mapping dst_node -> src_node
     let mut pairs: Vec<(usize, usize)> = Vec::new();
     for (di, dn) in dst.nodes.iter().enumerate() {
         let si = explicit_map
@@ -1040,7 +1040,7 @@ mod tests {
     }
 
     #[test]
-    fn ik_two_bone_e_fabrik_alcancam_alvo() {
+    fn ik_two_bone_and_fabrik_reach_the_target() {
         // analytic 2-bone: root(0) -> mid(1) -> eff(2)
         let rig2 = chain_rig(&["Upper", "Lower", "Foot"], &[1.0, 1.0]);
         let tgt = Vec3::new(1.0, 1.0, 0.0);
@@ -1060,7 +1060,7 @@ mod tests {
     }
 
     #[test]
-    fn nla_mistura_strips_com_blend_e_aditivo() {
+    fn nla_mixes_strips_with_blend_and_additive() {
         let mut rig = chain_rig(&["Root", "Tip"], &[1.0]);
         rig.anims.push(Anim {
             name: "move_x".into(),
@@ -1082,7 +1082,7 @@ mod tests {
     }
 
     #[test]
-    fn retarget_transfere_animacao_entre_esqueletos_com_repouso_diferente() {
+    fn retarget_transfers_animation_between_skeletons_with_different_rest_poses() {
         let mut src = chain_rig(&["mixamorig:Hips", "mixamorig:LeftArm"], &[1.0]);
         let q90 = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
         src.anims.push(Anim {

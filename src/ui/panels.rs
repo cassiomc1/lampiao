@@ -195,7 +195,7 @@ fn show_tab_transform(ui: &mut Ui, doc: &mut SceneDoc, sel: Option<usize>) {
             doc.mark_changed();
         }
         ui.end_row();
-        ui.colored_label(theme::TEXT_MUTED, "Tipo");
+        ui.colored_label(theme::TEXT_MUTED, "Type");
         ui.label(format!("{kind}  (#{idx})"));
         ui.end_row();
     });
@@ -222,13 +222,13 @@ fn show_tab_transform(ui: &mut Ui, doc: &mut SceneDoc, sel: Option<usize>) {
             let mut grp = o.get("group").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let mut ch = false;
             egui::Grid::new("light_grid").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                ui.colored_label(theme::TEXT_MUTED, "Energia");
+                ui.colored_label(theme::TEXT_MUTED, "Energy");
                 ch |= ui.add(egui::DragValue::new(&mut energy).speed(2.0).range(0.0..=100000.0).suffix(" W")).changed();
                 ui.end_row();
                 ui.colored_label(theme::TEXT_MUTED, "Size");
                 ch |= ui.add(egui::DragValue::new(&mut size).speed(0.05).range(0.001..=50.0).suffix(" m")).changed();
                 ui.end_row();
-                ui.colored_label(theme::TEXT_MUTED, "Grupo");
+                ui.colored_label(theme::TEXT_MUTED, "Group");
                 ch |= ui.add(egui::TextEdit::singleline(&mut grp).desired_width(120.0)).changed();
                 ui.end_row();
             });
@@ -266,8 +266,8 @@ fn show_tab_transform(ui: &mut Ui, doc: &mut SceneDoc, sel: Option<usize>) {
             ch |= ui.checkbox(&mut cam, "Camera").changed();
             ch |= ui.checkbox(&mut sh, "Shadow").changed();
             ui.end_row();
-            ch |= ui.checkbox(&mut dif, "Difusa").changed();
-            ch |= ui.checkbox(&mut glo, "Brilho").changed();
+            ch |= ui.checkbox(&mut dif, "Diffuse").changed();
+            ch |= ui.checkbox(&mut glo, "Glossy").changed();
             ui.end_row();
             ch |= ui.checkbox(&mut hold, "Holdout").changed();
             ch |= ui.checkbox(&mut sc, "Shadow Catcher").changed();
@@ -604,7 +604,7 @@ fn show_tab_world_post(ui: &mut Ui, state: &mut PanelsState, doc: &mut SceneDoc)
         ch |= ui.add(egui::DragValue::new(&mut max_bounces).range(0..=32)).changed();
     });
     ch |= slider_row(ui, "Bloom", &mut bloom, 0.0..=1.0);
-    ch |= slider_row(ui, "Contorno", &mut outline, 0.0..=1.0);
+    ch |= slider_row(ui, "Outline", &mut outline, 0.0..=1.0);
     ch |= ui.checkbox(&mut denoise, "Denoiser à-trous").changed();
     ui.horizontal(|ui| {
         ui.label("DN passes:");

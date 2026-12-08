@@ -47,7 +47,7 @@ pub fn eval_scene(scene_path: &str, frames_path: Option<&str>, want_frame: Optio
     Ok(EvalCtx { scene: sc, frame_num: f.f, exp, warns })
 }
 
-// ------------------------------------------------------------------ bounds & filtragem
+// ------------------------------------------------------------------ bounds & filtering
 
 #[derive(Clone, Copy, Debug)]
 pub struct Aabb {

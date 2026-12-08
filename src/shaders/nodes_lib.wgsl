@@ -341,15 +341,15 @@ fn nl_mapping(v: vec3f, loc: vec3f, rot: vec3f, scl: vec3f, kind: u32) -> vec3f 
     let rx = mat3x3f(1.0, 0.0, 0.0, 0.0, cx, sx, 0.0, -sx, cx);
     let ry = mat3x3f(cy, 0.0, -sy, 0.0, 1.0, 0.0, sy, 0.0, cy);
     let rz = mat3x3f(cz, sz, 0.0, -sz, cz, 0.0, 0.0, 0.0, 1.0);
-    let r = rz * ry * rx;   // Euler XYZ do Blender
+    let r = rz * ry * rx;   // Blender's XYZ Euler
     switch kind {
-        case 1u: { return (transpose(r) * (v - loc)) / select(scl, vec3f(1e-6), scl == vec3f(0.0)); }   // texture (inversa)
+        case 1u: { return (transpose(r) * (v - loc)) / select(scl, vec3f(1e-6), scl == vec3f(0.0)); }   // texture (inverse)
         case 2u: { return r * (v * scl); }                                                                    // vector
         case 3u: { return normalize(r * (v / select(scl, vec3f(1e-6), scl == vec3f(0.0)))); }               // normal
         default: { return r * (v * scl) + loc; }                                                              // point
     }
 }
-// Map Range: 0 linear, 1 degraus, 2 smoothstep, 3 smootherstep
+// Map Range: 0 linear, 1 stepped, 2 smoothstep, 3 smootherstep
 fn nl_map_range(x: f32, fmin: f32, fmax: f32, tmin: f32, tmax: f32, steps: f32, kind: u32, clampit: bool) -> f32 {
     let d = fmax - fmin;
     if (d == 0.0) { return tmin; }

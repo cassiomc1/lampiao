@@ -1642,6 +1642,12 @@ fn dn_init(@builtin(global_invocation_id) gid: vec3u) {
     }
     dn_dst[ix] = vec4f(c / alb_of(ix), var_ / k);
 }
+// peso B3 do à-trous (3/8, 1/4, 1/16) sem array indexado dinamicamente: o llvmpipe
+// (lavapipe) perde o device ao compilar o acesso dinâmico a um array local
+fn dn_kern(d: i32) -> f32 {
+    let a = abs(d);
+    return select(select(0.0625, 0.25, a == 1), 0.375, a == 0);
+}
 @compute @workgroup_size(8, 8)
 fn dn_step(@builtin(global_invocation_id) gid: vec3u) {
     let w = i32(u.res.x); let h = i32(u.res.y);
@@ -1657,7 +1663,6 @@ fn dn_step(@builtin(global_invocation_id) gid: vec3u) {
     let sig = 6.0 * sqrt(max(c0.w, 1e-8)) + 1e-3;
     // corte pela normal: forte no difuso (não apaga o relevo), fraco no vidro/metal (superfícies curvas lisas)
     let nexp = mix(64.0, 1024.0, aux[ix * 3u + 2u].z / cnt0);
-    let kern = array<f32, 3>(0.375, 0.25, 0.0625);
     var sum = vec3f(0.0); var wsum = 0.0; var vsum = 0.0;
     for (var dy = -2; dy <= 2; dy++) {
         for (var dx = -2; dx <= 2; dx++) {
@@ -1673,7 +1678,7 @@ fn dn_step(@builtin(global_invocation_id) gid: vec3u) {
             let z1 = a1.w / cnt;
             let wz = exp(-abs(z0 - z1) / (0.02 * max(z0, 0.05) * f32(st) + 1e-4));
             let wl = exp(-abs(l0 - lum(c.rgb)) / sig);
-            let wgt = kern[abs(dx)] * kern[abs(dy)] * wn * wa * wz * wl;
+            let wgt = dn_kern(dx) * dn_kern(dy) * wn * wa * wz * wl;
             sum += c.rgb * wgt; vsum += c.w * wgt * wgt; wsum += wgt;
         }
     }

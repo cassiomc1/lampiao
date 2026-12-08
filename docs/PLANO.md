@@ -21,6 +21,19 @@ Newest first. Each entry names the plan items it moves; tables below carry a ✅
   - ✅ 6.1 Compositor pixel radii scale with rendered width / scene width (`look` tiles and per-frame `width` covers
     now match the full render); normal renders unchanged.
 
+- **2026-12-08 — Path engine on lavapipe (7.6c) and visual CI across manifest changes** (extends 7.6 and 0.1; see
+  [`AUDIT.md`](AUDIT.md) §6):
+  - ✅ 7.6c Reproduced the device loss in an `ubuntu:24.04` container on the same llvmpipe (LLVM 20.1.2): llvmpipe
+    fails to compile the `dn_step` compute pipeline — the only entry point that dynamically indexes a function-local
+    array (`kern[abs(dx)]`) — and wgpu-core reports the failure as a lost device. `dn_kern()` returns the same à-trous
+    B3 weights (3/8, 1/4, 1/16) through `select`. All 9 `path_*` fixtures and `exr` now render on lavapipe; two runs
+    hash identical, and the beauty is ~53 dB PSNR from the Metal references (object AOV identical). Golden suite on
+    Metal unchanged.
+  - ✅ `tools/ci_visual.py` reports a fixture that fails only in the base as `fixed` (listed, not compared) instead
+    of an error, so a PR that closes a driver gap is not failed by its own base; head-only failures stay errors.
+  - ✅ The `visual` job no longer aborts when a `Cargo.toml` changes between base and head: the head lock is reduced
+    by Cargo to the base's graph, and a check fails the job unless the reduction only removed packages.
+
 - **2026-12-08 — MifBlender borrowings: MCP call journal, `lampiao compare`, target budgets, MCP write roots** (extends 7.6; see [`AUDIT.md`](AUDIT.md) §8):
   - ✅ Added `src/journal.rs`: every MCP `tools/call` writes a `start` record *before* it runs and an `end` record after,
     so a crash still names the call that was running (start without end is the finding). Args are summarized, never
@@ -72,9 +85,7 @@ Newest first. Each entry names the plan items it moves; tables below carry a ✅
     base and head, so it is a driver gap in `main`, not a regression from this branch. The script now
     classifies both-side failures as `unsupported` (never a silent pass) and keeps one-side failures as
     errors; see [`AUDIT.md`](AUDIT.md) §6.
-  - ⬜ 7.6c Path engine on lavapipe: reproduce and fix the device loss (`dn_step` pipeline creation fails after
-    the device is already gone), so `post.engine: "path"` and `post.aov` render on the CPU backend at all —
-    `docs/PLANO.md` 0.1 assumed lavapipe CI would cover path with a tolerance compare.
+  - ✅ 7.6c Path engine on lavapipe (done 2026-12-08, see the entry above).
   - ✅ Added `mcp::tests::compact_schema_budget`: the compact tool array is capped at 3200 UTF-8 bytes and each tool at
     700, with oversized negative controls.
   - 182 unit tests (189 with `gui`) and the golden suite pass; all 24 raster goldens render byte-identical with the

@@ -268,7 +268,7 @@ fn handle_edit_scene_fused(args: &Map<String, Value>, read_only: bool) -> Value 
 
     // 3. Optional geometry check (0-token when clean)
     if do_check {
-        match crate::inspect::run_check(&out_p, None, None, "general", None, &[]) {
+        match crate::inspect::run_check(&out_p, None, None, "general", None, &[], None) {
             Ok(chk) => {
                 let issues = chk.get("issues").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
                 if issues == 0 {
@@ -542,9 +542,24 @@ fn tools() -> Value {
                     "frame": {"type": "integer", "description": "quadro a avaliar (padrão: o primeiro)"},
                     "profile": {"type": "string", "enum": ["general", "game", "print"], "description": "perfil de destino (padrão: general)"},
                     "max_tris": {"type": "integer", "minimum": 1, "description": "orçamento máximo de triângulos por objeto"},
+                    "target": {"type": "string", "enum": ["game", "unity", "mobile", "print"], "description": "orçamentos por alvo (triângulos, lado de textura) por cima do perfil"},
                     "objects": {"type": "array", "items": {"type": "string"}, "description": "lista opcional de nomes/prefixos* de objetos"}
                 },
                 "required": ["scene"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "compare",
+            "description": "Compara duas imagens (PNG/JPEG) pixel a pixel: PSNR em dB, diferença máxima por canal e contagem de pixels diferentes; com diff, grava uma imagem marcando os pixels diferentes em vermelho.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "a": {"type": "string", "description": "primeira imagem (.png/.jpg)"},
+                    "b": {"type": "string", "description": "segunda imagem (.png/.jpg), mesmo tamanho de a"},
+                    "diff": {"type": "string", "description": "caminho opcional da imagem de diferença a gravar (.png)"}
+                },
+                "required": ["a", "b"],
                 "additionalProperties": false
             }
         },
@@ -1037,8 +1052,13 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             if let Some(n) = i64_arg(a, "frame")? { v.extend(["--frame".into(), n.to_string()]); }
             if let Some(p) = str_arg(a, "profile")? { v.extend(["--profile".into(), p]); }
             if let Some(m) = int_arg(a, "max_tris")? { v.extend(["--max-tris".into(), m.to_string()]); }
+            if let Some(t) = str_arg(a, "target")? { v.extend(["--target".into(), t]); }
             if let Some(o) = csv_arg(a, "objects")? { v.extend(["--objects".into(), o]); }
             if bool_arg(a, "anim", false)? { v.push("--anim".into()); }
+        }
+        "compare" => {
+            v.extend(["compare".into(), need(a, "a")?, need(a, "b")?]);
+            if let Some(d) = str_arg(a, "diff")? { v.extend(["--diff".into(), d]); }
         }
         "measure" => {
             v.extend(["measure".into(), need(a, "scene")?]);
@@ -1169,7 +1189,8 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
 fn tool_keys(name: &str) -> &'static [&'static str] {
     match name {
         "inspect" => &["scene", "frames", "frame", "object"],
-        "check" => &["scene", "frames", "frame", "profile", "max_tris", "objects", "anim"],
+        "check" => &["scene", "frames", "frame", "profile", "max_tris", "objects", "anim", "target"],
+        "compare" => &["a", "b", "diff"],
         "measure" => &["scene", "frames", "frame", "action", "objects"],
         "look" => &["scene", "frames", "frame", "frames_list", "out", "views", "objects", "size", "max_side", "quality", "strict", "lens"],
         "stage" => &["scene", "out", "frames_out", "view", "preset", "objects"],
@@ -1225,6 +1246,79 @@ fn run_self(args: &[String]) -> Value {
 
 fn mime_for_path(p: &str) -> &'static str {
     if p.to_ascii_lowercase().ends_with(".png") { "image/png" } else { "image/jpeg" }
+}
+
+// ------------------------------------------------------------------ raízes de escrita e diário
+
+/// Chaves de argumento que gravam arquivo; cada valor presente nelas é conferido contra as raízes de escrita.
+const WRITE_ARG_KEYS: &[&str] = &["out", "diff", "video", "frames_out", "look_out", "export_out"];
+
+/// `LAMPIAO_ALLOW_WRITES=any` desliga a restrição; uma lista de caminhos (sintaxe de `PATH`) troca as raízes.
+fn write_roots() -> Vec<std::path::PathBuf> {
+    match std::env::var_os("LAMPIAO_ALLOW_WRITES") {
+        Some(s) if s == "any" => Vec::new(),
+        Some(s) if !s.is_empty() => std::env::split_paths(&s).collect(),
+        _ => vec![std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))],
+    }
+}
+
+/// O caminho é absoluto e cai dentro de uma das raízes. Caminho relativo resolve dentro da raiz corrente.
+/// Para um arquivo novo, o ancestral existente mais próximo é que é conferido.
+fn write_path_allowed(path: &str, roots: &[std::path::PathBuf]) -> Result<(), String> {
+    if roots.is_empty() {
+        return Ok(());
+    }
+    let p = std::path::Path::new(path);
+    let abs = if p.is_absolute() { p.to_path_buf() } else { roots[0].join(p) };
+    // As raízes também são canonizadas: um caminho passado por env pode atravessar um symlink
+    // (/var → /private/var no macOS) e a comparação tem de ser entre formas canônicas.
+    let canon: Vec<_> = roots.iter().map(|r| r.canonicalize().unwrap_or_else(|_| r.clone())).collect();
+    let mut probe = abs.as_path();
+    loop {
+        if let Ok(c) = probe.canonicalize() {
+            if canon.iter().any(|r| c.starts_with(r)) {
+                return Ok(());
+            }
+            return Err(format!("escrita fora das raízes permitidas: {path} (raízes: {}; use LAMPIAO_ALLOW_WRITES para mudar)",
+                roots.iter().map(|r| r.display().to_string()).collect::<Vec<_>>().join(", ")));
+        }
+        match probe.parent() {
+            Some(par) => probe = par,
+            None => return Err(format!("caminho de escrita inválido: {path}")),
+        }
+    }
+}
+
+/// Recusa as ferramentas cujo `out`/`diff`/`video` sai das raízes permitidas. Sem raízes (modo liberado), nada é recusado.
+fn enforce_write_roots(name: &str, args: &Map<String, Value>, roots: &[std::path::PathBuf]) -> Option<String> {
+    if roots.is_empty() {
+        return None;
+    }
+    for key in WRITE_ARG_KEYS {
+        if let Some(Value::String(path)) = args.get(*key) {
+            if let Err(e) = write_path_allowed(path, roots) {
+                return Some(format!("ferramenta \"{name}\": {e}"));
+            }
+        }
+    }
+    None
+}
+
+/// Envolve uma chamada de tool com os registros do diário (início antes, fim depois).
+fn journaled_call(name: &str, args: &Map<String, Value>, read_only: bool, id: &Value) -> Value {
+    let roots = write_roots();
+    if let Some(msg) = enforce_write_roots(name, args, &roots) {
+        let call = crate::journal::start(id, name, args);
+        crate::journal::end(&call, name, false, crate::journal::now_secs(), Some(&msg));
+        return text(msg, true);
+    }
+    let t0 = crate::journal::now_secs();
+    let call = crate::journal::start(id, name, args);
+    let result = call_tool(name, args, read_only);
+    let is_err = result.get("isError").and_then(|v| v.as_bool()).unwrap_or(false);
+    let err = if is_err { result["content"][0]["text"].as_str() } else { None };
+    crate::journal::end(&call, name, !is_err, t0, err);
+    result
 }
 
 fn call_tool(name: &str, args: &Map<String, Value>, read_only: bool) -> Value {
@@ -1367,7 +1461,7 @@ fn call_tool(name: &str, args: &Map<String, Value>, read_only: bool) -> Value {
                 Err(e) => text(e, true),
             }
         }
-        "check" | "measure" | "stage" | "bake" | "bake_sim" | "edit"
+        "check" | "compare" | "measure" | "stage" | "bake" | "bake_sim" | "edit"
         | "draw" | "trace" | "condition" | "check_level"
         | "voxel_init" | "voxel_info" | "voxel_equip" | "voxel_add_cube" | "voxel_add_accessory"
         | "voxel_paint" | "voxel_export" | "voxel_import_bbmodel" => match command_args(name, args) {
@@ -1420,7 +1514,7 @@ fn handle_opts(req: &Value, read_only: bool, compact: bool) -> Option<Value> {
                 Some(Value::Object(m)) => m.clone(),
                 Some(_) => return Some(error(id, -32602, "\"arguments\" precisa ser objeto")),
             };
-            reply(id, call_tool(name, &args, read_only))
+            reply(id.clone(), journaled_call(name, &args, read_only, &id))
         }
         "prompts/list" => {
             let list: Vec<Value> = PROMPTS
@@ -1807,6 +1901,71 @@ mod tests {
     fn notificacao_nao_tem_resposta() {
         assert!(handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, false).is_none());
         assert!(handle_line("", false).is_none());
+    }
+
+    #[test]
+    fn compare_e_target_aparecem_no_schema() {
+        let r = handle_line(r#"{"jsonrpc":"2.0","id":"a","method":"tools/list"}"#, false).unwrap();
+        let tools = r["result"]["tools"].as_array().unwrap();
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(names.contains(&"compare"), "compare ausente do tools/list");
+        let check = tools.iter().find(|t| t["name"] == "check").unwrap();
+        assert!(check["inputSchema"]["properties"].get("target").is_some());
+        let cmp = tools.iter().find(|t| t["name"] == "compare").unwrap();
+        assert_eq!(cmp["inputSchema"]["required"], json!(["a", "b"]));
+    }
+
+    #[test]
+    fn chamada_de_compare_despacha_o_subcomando() {
+        // duas imagens reais, de tamanhos iguais; o caminho tool → args é conferido, e o subcomando roda
+        // direto (em teste, run_self despacharia o binário de testes, que não sabe falar o CLI)
+        let tmp = std::env::temp_dir().join(format!("lampiao-cmp-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let pa = tmp.join("a.png");
+        let pb = tmp.join("b.png");
+        image::RgbaImage::from_raw(2, 1, vec![10, 20, 30, 255, 1, 2, 3, 255]).unwrap().save(&pa).unwrap();
+        image::RgbaImage::from_raw(2, 1, vec![10, 20, 30, 255, 1, 2, 4, 255]).unwrap().save(&pb).unwrap();
+        let mut args = Map::new();
+        args.insert("a".into(), json!(pa.to_str().unwrap()));
+        args.insert("b".into(), json!(pb.to_str().unwrap()));
+        args.insert("diff".into(), json!(tmp.join("d.png").to_str().unwrap()));
+        let argv = command_args("compare", &args).unwrap();
+        assert_eq!(argv[0], "compare");
+        assert_eq!(&argv[3..], &["--diff".to_string(), tmp.join("d.png").to_string_lossy().to_string()]);
+        crate::compare::run_cli(&std::iter::once("lampiao".to_string()).chain(argv).collect::<Vec<_>>()).unwrap();
+        assert!(tmp.join("d.png").is_file(), "a imagem de diferença não foi gravada");
+        // argumento desconhecido é recusado como os das outras tools
+        let r = handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"compare","arguments":{"a":"x.png","b":"y.png","zzz":1}}}"#, false).unwrap();
+        assert_eq!(r["result"]["isError"], true);
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn raizes_de_escrita_confinam_o_out() {
+        let tmp = std::env::temp_dir().join(format!("lampiao-roots-{}", std::process::id()));
+        std::fs::create_dir_all(tmp.join("projeto")).unwrap();
+        let roots = vec![tmp.clone()];
+        // relativo dentro da raiz: ok (mesmo com o arquivo ainda inexistente)
+        assert!(write_path_allowed("out/f.png", &roots).is_ok());
+        // absoluto dentro: ok
+        assert!(write_path_allowed(tmp.join("projeto/x.png").to_str().unwrap(), &roots).is_ok());
+        // fora: recusado
+        assert!(write_path_allowed("/etc/lampiao.png", &roots).is_err());
+        assert!(write_path_allowed("../fora.png", &roots).is_err());
+        // sem raízes (LAMPIAO_ALLOW_WRITES=any): tudo passa
+        assert!(write_path_allowed("/etc/lampiao.png", &[]).is_ok());
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn enforcement_recusa_somente_as_chaves_que_gravam() {
+        let roots = vec![std::path::PathBuf::from("/raiz-ficticia")];
+        let mut args = Map::new();
+        args.insert("out".into(), json!("/etc/x.png"));
+        assert!(enforce_write_roots("render", &args, &roots).is_some());
+        args.clear();
+        args.insert("scene".into(), json!("/etc/scene.json")); // entrada, não saída
+        assert!(enforce_write_roots("render", &args, &roots).is_none());
     }
 
     #[test]

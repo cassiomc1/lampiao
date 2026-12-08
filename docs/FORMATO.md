@@ -156,6 +156,17 @@ Recommended per-shot budgets for QA gates (`lampiao check --max-tris N`, `QA_MAX
 ceiling** (memory on 8 GB machines, not speed, becomes the limit). Vertical 1080×1920 costs the same as 1920×1080.
 `--profile game` keeps its own 100k default. `path` (path tracing) cost grows with samples, not triangles (BVH).
 
+### shadow reuse (raster)
+
+Each shadow-casting light renders its layers only when its inputs actually changed: the layer is reused when the
+light matrix and the shadow draw list are byte-identical to the previous frame and the instance/material buffers are
+untouched. Camera-only frames therefore pay nothing for shadows, and a moving light, an edited mesh (`upload`,
+`write_verts`) or a rebound material (`mat_bind`) invalidates the whole cache. Output is identical either way;
+`LAMPIAO_SHADOW_CACHE=0` disables reuse (`1`/unset enables it) for A/B runs. Where the time goes per stage:
+`lampiao render scene.json frames.jsonl --out f --timings timings.json` writes CPU/GPU stage medians and p95, the
+shadow layers reused vs rendered, and the adapter string (GPU stages need `TIMESTAMP_QUERY`; unsupported adapters
+report `"available": false`).
+
 ### passes (AOV), both engines
 
 ```json

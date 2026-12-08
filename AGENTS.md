@@ -10,9 +10,10 @@ minimalist dark-theme 3D GUI is available via `--features gui` with `lampiao ui 
    `lampiao presets`), inline `shader` shorthand (`"g=noise(pos*6); rough=0.1+g*0.5"`), full `nodes` + `out` JSON
    graphs in both engines (`raster` and `path`), or be exported standalone via `lampiao export-shader`. Objects support relational `place` (`{"on": "floor", "align": {"x": "center"}}`)
    and semantic edge `selector` (`top`, `bottom`, `sides`, `vertical`, `top_rim`, `bottom_rim`, `outer_rim`) in `bevel`/`crease`. See `docs/FORMATO.md`.
-3. Run `lampiao render scene.json frames.jsonl --out <folder> [--profile previs|balanced|final|path_fast|path] [--video out.mp4|out.avi|out.y4m] [--strict]` and read stderr line by line:
+3. Run `lampiao render scene.json frames.jsonl --out <folder> [--profile previs|balanced|final|path_fast|path] [--video out.mp4|out.avi|out.y4m] [--strict] [--timings report.json]` and read stderr line by line:
    `{"ev":"load"}` → `{"ev":"frame"}`… → `{"ev":"done","ms_per_frame":..}`; `{"ev":"error","msg":..}` with non-zero exit code.
    `--strict` evaluates the 9-invariant mathematical & spatial render oracle (exposure, contrast, edge energy, NaNs, camera clearance, wall clipping, framing, hero occlusion via `depth`/`object` AOVs).
+   `--timings report.json` writes per-stage medians/p95 (CPU: load, frame, encode, queue; GPU `TIMESTAMP_QUERY`: shadow, main, gi, scatter, fog, fx, bloom, tone, pt_trace/denoise, plus shadow layers reused/rendered); without it nothing is measured.
    In `load`, `ms` includes node graph compilation + GPU shader compile (notice scenes with many graph materials).
 4. Need the scene as a model file (another tool, Blender, a 3D printer, QuickLook, MuJoCo/ROS/Godot)? `lampiao export scene.json frames.jsonl
    --frame N --out x.glb|x.obj|x.ply|x.stl|x.3mf|x.usda|x.usdz|x.xml|x.urdf|x.tscn|- [--quantize] [--validate]` writes it as evaluated at frame N (`--quantize`
@@ -34,7 +35,7 @@ Animation: besides per-frame values in frames.jsonl, `scene.json` can carry `"an
 extrapolation) on objects, bones, shape keys, materials (including node-graph inputs:
 `materials.<m>.nodes.<node>.<input>`), camera and world — fewer frame lines to write.
 
-Before merging anything that changes rendering: `cargo test --release --test golden -- --ignored` (golden images).
+Before merging anything that changes rendering: `cargo test --release --test golden -- --ignored` (golden images). CI additionally builds the base and head revisions and compares every unchanged fixture byte-for-byte on the same software driver (lavapipe): `python3 tools/ci_visual.py --base-root <worktree> --head-root . --base-bin <old> --head-bin <new> --artifacts <dir>` (it refuses to compare fixtures whose tracked inputs differ, never regenerates a baseline from the code under test, and reports a fixture that fails in both binaries as driver-unsupported rather than as a pass — lavapipe loses the device wherever the path engine is built, so the CPU job covers raster only until 7.6c is done).
 
 Tips:
 - Quick test: `--qa` on bridge (3 frames per chapter) or `--only A-B` / `--every N` on render.
@@ -46,6 +47,9 @@ Tips:
   16-bit) and `fNNNN.depth.png` (cm); id table in `aov_ids.json`. Works in both engines.
 - Objects that don't change in any frame are merged by material (cheap draw); any position/energy/emission change
   in a frame makes the object dynamic.
+- Shadow layers whose light matrix and draw list are byte-identical to the previous frame are reused (big win for
+  point lights and long takes); `LAMPIAO_SHADOW_CACHE=0` forces a full re-render per frame for A/B checks. Pixels are
+  identical either way — if they aren't, that is a bug worth a golden fixture.
 - Need light values (compositing, exposure checks, comparing with Cycles)? `"format": "exr"` writes scene-linear EXR
   with the `post.aov` passes as layers in the same file.
 - Relative paths in `scene.json` are relative to its folder.

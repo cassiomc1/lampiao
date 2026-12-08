@@ -1,6 +1,7 @@
 //! Renderizador wgpu (Metal no Mac, Vulkan no Linux/Colab), sem janela: sombras → principal → céu+névoa → bloom → AgX → JPEG.
 use crate::geom::Vertex;
 use glam::Mat4;
+use std::cell::Cell;
 use wgpu::util::DeviceExt;
 
 pub const MAX_LIGHTS: usize = 64;
@@ -131,6 +132,169 @@ pub struct Draw {
     pub obj: u32,
 }
 
+/// Snapshots exatos: sem hashes, sem depender do quadro/câmera. Mudanças globais
+/// invalidam todas as camadas; matriz e comandos são comparados por camada.
+#[derive(Default)]
+struct ShadowCache {
+    generation: u64,
+    instances: Vec<u8>,
+    materials: Vec<u8>,
+    layers: Vec<Option<Vec<u8>>>,
+}
+
+impl ShadowCache {
+    fn prepare(&mut self, generation: u64, inst: &[Instance], mats: &[MatU], layers: usize) {
+        let instances: &[u8] = bytemuck::cast_slice(inst);
+        let materials: &[u8] = bytemuck::cast_slice(mats);
+        if self.generation != generation || self.instances != instances || self.materials != materials {
+            self.layers.clear();
+            self.generation = generation;
+            self.instances.clear();
+            self.instances.extend_from_slice(instances);
+            self.materials.clear();
+            self.materials.extend_from_slice(materials);
+        }
+        // Uma camada removida nunca pode ressuscitar um snapshot antigo.
+        self.layers.resize_with(layers, || None);
+    }
+
+    fn reuse(&mut self, layer: usize, matrix: Option<&Mat4>, draws: &[Draw], enabled: bool) -> bool {
+        let Some(matrix) = matrix else {
+            self.layers[layer] = None;
+            return false;
+        };
+        if !enabled {
+            self.layers[layer] = None;
+            return false;
+        }
+        let mut key = bytemuck::bytes_of(&matrix.to_cols_array_2d()).to_vec();
+        for d in draws {
+            // Somente os comandos efetivamente submetidos ao passe de sombras.
+            key.extend_from_slice(&d.first_index.to_ne_bytes());
+            key.extend_from_slice(&d.index_count.to_ne_bytes());
+            key.extend_from_slice(&d.base_vertex.to_ne_bytes());
+            key.extend_from_slice(&d.mat.to_ne_bytes());
+            key.extend_from_slice(&d.inst.start.to_ne_bytes());
+            key.extend_from_slice(&d.inst.end.to_ne_bytes());
+        }
+        if self.layers[layer].as_ref() == Some(&key) {
+            true
+        } else {
+            self.layers[layer] = Some(key);
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod shadow_cache_tests {
+    use super::*;
+
+    fn draw() -> Draw {
+        Draw {
+            first_index: 0, index_count: 3, base_vertex: 0, mat: 0, inst: 0..1,
+            shadow: true, cam: true, lo: glam::Vec3::ZERO, hi: glam::Vec3::ONE, obj: 0,
+        }
+    }
+
+    #[test]
+    fn matrix_is_exact_and_local_to_layer() {
+        let mut cache = ShadowCache::default();
+        cache.prepare(0, &[], &[], 2);
+        for layer in 0..2 {
+            assert!(!cache.reuse(layer, Some(&Mat4::IDENTITY), &[], true));
+            assert!(cache.reuse(layer, Some(&Mat4::IDENTITY), &[], true));
+        }
+        let mut matrix = Mat4::IDENTITY;
+        matrix.x_axis.y = -0.0; // igual numericamente, diferente em bytes
+        assert!(!cache.reuse(0, Some(&matrix), &[], true));
+        assert!(cache.reuse(1, Some(&Mat4::IDENTITY), &[], true));
+        matrix.x_axis.y = f32::from_bits(0x7fc00001);
+        assert!(!cache.reuse(0, Some(&matrix), &[], true));
+        assert!(cache.reuse(0, Some(&matrix), &[], true));
+    }
+
+    #[test]
+    fn global_inputs_and_generation_invalidate() {
+        let mut cache = ShadowCache::default();
+        let mut inst = [Instance::default()];
+        let mut mats = [MatU::default()];
+        cache.prepare(0, &inst, &mats, 1);
+        assert!(!cache.reuse(0, Some(&Mat4::IDENTITY), &[], true));
+        cache.prepare(0, &inst, &mats, 1);
+        assert!(cache.reuse(0, Some(&Mat4::IDENTITY), &[], true));
+        inst[0].m[0][0] = 1.0;
+        cache.prepare(0, &inst, &mats, 1);
+        assert!(!cache.reuse(0, Some(&Mat4::IDENTITY), &[], true));
+        inst[0].prm[0] = 1.0;
+        cache.prepare(0, &inst, &mats, 1);
+        assert!(!cache.reuse(0, Some(&Mat4::IDENTITY), &[], true));
+        for field in 0..3 {
+            match field {
+                0 => mats[0].base[3] = 0.5,
+                1 => mats[0].p0[3] = 0.5,
+                _ => mats[0].g[0] = 1.0,
+            }
+            cache.prepare(0, &inst, &mats, 1);
+            assert!(!cache.reuse(0, Some(&Mat4::IDENTITY), &[], true));
+        }
+        cache.prepare(1, &inst, &mats, 1);
+        assert!(!cache.reuse(0, Some(&Mat4::IDENTITY), &[], true));
+        assert!(cache.reuse(0, Some(&Mat4::IDENTITY), &[], true));
+        cache.prepare(1, &[], &mats, 1);
+        assert!(!cache.reuse(0, Some(&Mat4::IDENTITY), &[], true));
+        cache.prepare(1, &[], &[], 1);
+        assert!(!cache.reuse(0, Some(&Mat4::IDENTITY), &[], true));
+    }
+
+    #[test]
+    fn draw_commands_invalidate_but_camera_metadata_does_not() {
+        let mut cache = ShadowCache::default();
+        cache.prepare(0, &[], &[], 1);
+        let mut d = draw();
+        assert!(!cache.reuse(0, Some(&Mat4::IDENTITY), &[d.clone()], true));
+        d.cam = false;
+        d.obj = 42;
+        d.lo = glam::Vec3::ONE;
+        assert!(cache.reuse(0, Some(&Mat4::IDENTITY), &[d.clone()], true));
+        for field in 0..6 {
+            match field {
+                0 => d.first_index += 1,
+                1 => d.index_count += 1,
+                2 => d.base_vertex -= 1,
+                3 => d.mat += 1,
+                4 => d.inst.start += 1,
+                _ => d.inst.end += 1,
+            }
+            assert!(!cache.reuse(0, Some(&Mat4::IDENTITY), &[d.clone()], true));
+            assert!(cache.reuse(0, Some(&Mat4::IDENTITY), &[d.clone()], true));
+        }
+        assert!(!cache.reuse(0, Some(&Mat4::IDENTITY), &[d.clone(), draw()], true));
+        assert!(!cache.reuse(0, Some(&Mat4::IDENTITY), &[draw(), d], true));
+        assert!(!cache.reuse(0, Some(&Mat4::IDENTITY), &[], true));
+    }
+
+    #[test]
+    fn removed_layers_disabled_cache_and_missing_matrices_are_not_reused() {
+        let mut cache = ShadowCache::default();
+        cache.prepare(0, &[], &[], 2);
+        assert!(!cache.reuse(0, Some(&Mat4::IDENTITY), &[], true));
+        assert!(!cache.reuse(1, Some(&Mat4::IDENTITY), &[], true));
+        cache.prepare(0, &[], &[], 1);
+        cache.prepare(0, &[], &[], 2);
+        assert!(cache.reuse(0, Some(&Mat4::IDENTITY), &[], true));
+        assert!(!cache.reuse(1, Some(&Mat4::IDENTITY), &[], true));
+        assert!(!cache.reuse(0, Some(&Mat4::IDENTITY), &[], false));
+        assert!(!cache.reuse(0, Some(&Mat4::IDENTITY), &[], false));
+        assert!(!cache.reuse(0, Some(&Mat4::IDENTITY), &[], true));
+        assert!(!cache.reuse(0, None, &[], true));
+        assert!(!cache.reuse(0, Some(&Mat4::IDENTITY), &[], true));
+        cache.prepare(0, &[], &[], 0);
+        cache.prepare(0, &[], &[], 1);
+        assert!(!cache.reuse(0, Some(&Mat4::IDENTITY), &[], true));
+    }
+}
+
 pub struct GpuMat {
     #[allow(dead_code)]
     pub u: MatU,
@@ -181,6 +345,7 @@ pub struct Gpu {
     pub dev: wgpu::Device,
     pub q: wgpu::Queue,
     pub info: String,
+    pub timer: Option<crate::profiling::GpuTimer>,
     pub bgl_mat: wgpu::BindGroupLayout,
     bgl_frame: wgpu::BindGroupLayout,
     bgl_fog: wgpu::BindGroupLayout,
@@ -224,6 +389,12 @@ pub struct Gpu {
     shadow_views: Vec<wgpu::TextureView>,
     shadow_array_view: wgpu::TextureView,
     pub shadow_res: u32,
+    shadow_generation: Cell<u64>,
+    shadow_cache: ShadowCache,
+    shadow_cache_enabled: bool,
+    /// Camadas reutilizadas/renderizadas na última chamada a `render` (sub-quadro).
+    pub last_shadow_reused: usize,
+    pub last_shadow_rendered: usize,
     frame_bind: Option<wgpu::BindGroup>,
     shadow_bind: Option<wgpu::BindGroup>,
     vb: Option<wgpu::Buffer>,
@@ -348,8 +519,9 @@ impl Gpu {
         limits.max_buffer_size = adapter.limits().max_buffer_size;
         // path tracer: 11 buffers de armazenamento no compute (o padrão do wgpu é 8; Metal/Vulkan dão 31+)
         limits.max_storage_buffers_per_shader_stage = adapter.limits().max_storage_buffers_per_shader_stage.max(limits.max_storage_buffers_per_shader_stage);
+        let timed = crate::profiling::enabled() && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let (dev, q) = pollster::block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor { label: None, required_features: wgpu::Features::empty(), required_limits: limits, memory_hints: wgpu::MemoryHints::Performance },
+            &wgpu::DeviceDescriptor { label: None, required_features: if timed { wgpu::Features::TIMESTAMP_QUERY } else { wgpu::Features::empty() }, required_limits: limits, memory_hints: wgpu::MemoryHints::Performance },
             None,
         ))?;
         let common = include_str!("shaders/common.wgsl");
@@ -669,12 +841,14 @@ impl Gpu {
             );
             t.create_view(&Default::default())
         };
+        let timer = timed.then(|| crate::profiling::GpuTimer::new(&dev, &q));
         Ok(Gpu {
             agx_lut,
             dummy,
             dev,
             q,
             info,
+            timer,
             bgl_mat,
             bgl_frame,
             bgl_fog,
@@ -717,6 +891,11 @@ impl Gpu {
             shadow_views,
             shadow_array_view,
             shadow_res,
+            shadow_generation: Cell::new(0),
+            shadow_cache: ShadowCache::default(),
+            shadow_cache_enabled: std::env::var_os("LAMPIAO_SHADOW_CACHE").as_deref() != Some(std::ffi::OsStr::new("0")),
+            last_shadow_reused: 0,
+            last_shadow_rendered: 0,
             frame_bind: None,
             shadow_bind: None,
             vb: None,
@@ -727,7 +906,13 @@ impl Gpu {
         })
     }
 
+    fn invalidate_shadows(&self) {
+        // Não permitir wraparound, que poderia tornar um snapshot antigo válido.
+        self.shadow_generation.set(self.shadow_generation.get().checked_add(1).expect("shadow generation overflow"));
+    }
+
     pub fn mat_bind(&self, a: &wgpu::TextureView, b: &wgpu::TextureView, c: &wgpu::TextureView, nearest: bool) -> wgpu::BindGroup {
+        self.invalidate_shadows();
         let samp = if nearest { &self.s_nearest } else { &self.s_rep };
         self.dev.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
@@ -743,6 +928,7 @@ impl Gpu {
 
     /// Troca vértices (pose de esqueleto) a partir do vértice `first`.
     pub fn write_verts(&self, first: u32, v: &[Vertex]) {
+        self.invalidate_shadows();
         if let Some(vb) = &self.vb {
             self.q.write_buffer(vb, first as u64 * std::mem::size_of::<Vertex>() as u64, bytemuck::cast_slice(v));
         }
@@ -758,6 +944,7 @@ impl Gpu {
     /// Envia a geometria (todas as malhas num buffer só) e cria o grupo de ligação do quadro.
     /// `ngp`: entradas animadas dos grafos de nós (reescritas a cada quadro por `write_ngp`).
     pub fn upload(&mut self, verts: &[Vertex], idx: &[u32], mats: &[MatU], ngp: &[[f32; 4]], env: &crate::tex::Env) {
+        self.invalidate_shadows();
         let ngp_buf = self.dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("ngp"),
             contents: bytemuck::cast_slice(if ngp.is_empty() { &[[0f32; 4]][..] } else { ngp }),
@@ -1011,7 +1198,15 @@ impl Gpu {
         let vb = self.vb.as_ref().unwrap();
         let ixb = self.ib.as_ref().unwrap();
         // 1) sombras (a lista de cada camada já vem cortada pelo volume dela)
+        self.last_shadow_reused = 0;
+        self.last_shadow_rendered = 0;
+        self.shadow_cache.prepare(self.shadow_generation.get(), inst, mats, shadow_draws.len());
         for (layer, lista) in shadow_draws.iter().enumerate() {
+            if self.shadow_cache.reuse(layer, shadow_mats.get(layer), lista, self.shadow_cache_enabled) {
+                self.last_shadow_reused += 1;
+                continue;
+            }
+            self.last_shadow_rendered += 1;
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow"),
                 color_attachments: &[],
@@ -1020,7 +1215,7 @@ impl Gpu {
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: self.timer.as_ref().and_then(|t| t.render("shadow")),
                 occlusion_query_set: None,
             });
             rp.set_pipeline(&self.p_shadow);
@@ -1047,7 +1242,7 @@ impl Gpu {
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: self.timer.as_ref().and_then(|t| t.render("main")),
                 occlusion_query_set: None,
             });
             rp.set_bind_group(0, self.frame_bind.as_ref().unwrap(), &[]);
@@ -1073,7 +1268,7 @@ impl Gpu {
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: self.timer.as_ref().and_then(|t| t.render("gi")),
                 occlusion_query_set: None,
             });
             rp.set_pipeline(&self.p_gi);
@@ -1090,7 +1285,7 @@ impl Gpu {
                     ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: self.timer.as_ref().and_then(|t| t.render("gi_add")),
                 occlusion_query_set: None,
             });
             rp.set_pipeline(&self.p_gi_add);
@@ -1107,7 +1302,7 @@ impl Gpu {
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: self.timer.as_ref().and_then(|t| t.render("scatter")),
                 occlusion_query_set: None,
             });
             rp.set_pipeline(&self.p_scatter);
@@ -1125,7 +1320,7 @@ impl Gpu {
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: self.timer.as_ref().and_then(|t| t.render("fog")),
                 occlusion_query_set: None,
             });
             rp.set_pipeline(&self.p_fog);
@@ -1133,16 +1328,17 @@ impl Gpu {
             rp.set_bind_group(1, &t.fog_bind, &[]);
             rp.draw(0..3, 0..1);
         }
-        let full_pass = |enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, pipe: &wgpu::RenderPipeline, bind: &wgpu::BindGroup, clear: bool| {
+        let timer = self.timer.as_ref();
+        let full_pass = |enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, pipe: &wgpu::RenderPipeline, bind: &wgpu::BindGroup, clear: bool, label: &'static str| {
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("fx"),
+                label: Some(label),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     resolve_target: None,
                     ops: wgpu::Operations { load: if clear { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load }, store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: timer.and_then(|t| t.render(label)),
                 occlusion_query_set: None,
             });
             rp.set_pipeline(pipe);
@@ -1152,16 +1348,18 @@ impl Gpu {
         let ext = wgpu::Extent3d { width: iw, height: ih, depth_or_array_layers: 1 };
         // 3c) borrão de movimento: acumula os sub-quadros; só o último segue para o pós
         if sub.1 > 1 {
-            full_pass(&mut enc, &t.accum_view, &self.p_acc, &t.fx_bind, sub.0 == 0);
+            full_pass(&mut enc, &t.accum_view, &self.p_acc, &t.fx_bind, sub.0 == 0, "motion_blur");
             if sub.0 + 1 < sub.1 {
+                if let Some(tm) = timer { tm.resolve(&mut enc); }
                 q.submit(Some(enc.finish()));
+                if let Some(tm) = timer { tm.collect(&self.dev); }
                 return Pix::U8(Vec::new());
             }
             enc.copy_texture_to_texture(t.accum.as_image_copy(), t.fog_tex.as_image_copy(), ext);
         }
         // 3d) profundidade de campo + contorno
         if fxu.dof[3] > 0.5 || fxu.prm[3] > 0.0 {
-            full_pass(&mut enc, &t.fx_view, &self.p_fx, &t.fx_bind, true);
+            full_pass(&mut enc, &t.fx_view, &self.p_fx, &t.fx_bind, true, "fx");
             enc.copy_texture_to_texture(t.fx_tex.as_image_copy(), t.fog_tex.as_image_copy(), ext);
         }
         let _ = &self.shadow_tex;
@@ -1206,16 +1404,17 @@ impl Gpu {
         let posts = post_uniforms(iw, ih, &t.bloom_sizes, post);
         let bloom_passes = posts.len() - 1;
         q.write_buffer(&self.post_buf, 0, bytemuck::cast_slice(&posts));
-        let pass = |enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, pipe: &wgpu::RenderPipeline, bind: &wgpu::BindGroup, off: u32, clear: bool| {
+        let timer = self.timer.as_ref();
+        let pass = |enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, pipe: &wgpu::RenderPipeline, bind: &wgpu::BindGroup, off: u32, clear: bool, label: &'static str| {
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("post"),
+                label: Some(label),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     resolve_target: None,
                     ops: wgpu::Operations { load: if clear { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load }, store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: timer.and_then(|t| t.render(label)),
                 occlusion_query_set: None,
             });
             rp.set_pipeline(pipe);
@@ -1225,14 +1424,14 @@ impl Gpu {
         if bloom_passes != 0 {
             let levels = t.bloom_views.len();
             let mut k = 0usize;
-            pass(&mut enc, &t.bloom_views[0], &self.p_down, &t.post_binds[0], 0, true);
+            pass(&mut enc, &t.bloom_views[0], &self.p_down, &t.post_binds[0], 0, true, "bloom_down");
             k += 1;
             for l in 1..levels {
-                pass(&mut enc, &t.bloom_views[l], &self.p_down, &t.post_binds[k], (k * 256) as u32, true);
+                pass(&mut enc, &t.bloom_views[l], &self.p_down, &t.post_binds[k], (k * 256) as u32, true, "bloom_down");
                 k += 1;
             }
             for l in (1..levels).rev() {
-                pass(&mut enc, &t.bloom_views[l - 1], &self.p_up, &t.post_binds[k], (k * 256) as u32, false);
+                pass(&mut enc, &t.bloom_views[l - 1], &self.p_up, &t.post_binds[k], (k * 256) as u32, false, "bloom_up");
                 k += 1;
             }
         }
@@ -1240,16 +1439,18 @@ impl Gpu {
         let tone_bind = if bloom_passes == 0 { &t.tone_no_bloom_bind } else { t.post_binds.last().unwrap() };
         if let (Some(hi), true) = (&self.hi, self.depth != Depth::U8) {
             let pipe = if self.depth == Depth::F32 { &self.p_lin } else { &self.p_tone16 };
-            pass(&mut enc, &hi.view, pipe, tone_bind, (bloom_passes * 256) as u32, true);
+            pass(&mut enc, &hi.view, pipe, tone_bind, (bloom_passes * 256) as u32, true, "tone");
             enc.copy_texture_to_buffer(
                 wgpu::ImageCopyTexture { texture: &hi.tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
                 wgpu::ImageCopyBuffer { buffer: &hi.buf, layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(hi.padded), rows_per_image: Some(h) } },
                 wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
             );
+            if let Some(tm) = timer { tm.resolve(&mut enc); }
             q.submit(Some(enc.finish()));
             let slice = hi.buf.slice(..);
             slice.map_async(wgpu::MapMode::Read, |_| {});
             self.dev.poll(wgpu::Maintain::Wait);
+            if let Some(tm) = timer { tm.collect(&self.dev); }
             let data = slice.get_mapped_range();
             let row = |y: usize, bpp: usize| &data[y * hi.padded as usize..y * hi.padded as usize + w as usize * bpp];
             let out = if self.depth == Depth::F32 {
@@ -1269,16 +1470,18 @@ impl Gpu {
             hi.buf.unmap();
             return out;
         }
-        pass(&mut enc, &t.out_view, &self.p_tone, tone_bind, (bloom_passes * 256) as u32, true);
+        pass(&mut enc, &t.out_view, &self.p_tone, tone_bind, (bloom_passes * 256) as u32, true, "tone");
         enc.copy_texture_to_buffer(
             wgpu::ImageCopyTexture { texture: &t.out, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
             wgpu::ImageCopyBuffer { buffer: &t.readback, layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(t.padded), rows_per_image: Some(h) } },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
+        if let Some(tm) = timer { tm.resolve(&mut enc); }
         q.submit(Some(enc.finish()));
         let slice = t.readback.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
         self.dev.poll(wgpu::Maintain::Wait);
+        if let Some(tm) = timer { tm.collect(&self.dev); }
         let data = slice.get_mapped_range();
         let mut out = vec![0u8; (w * h * 4) as usize];
         for y in 0..h as usize {

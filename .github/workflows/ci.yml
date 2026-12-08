@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        # macos-14 foi desativado em 2026-11-02; um rótulo morto cancela o job sem rodar um passo.
+        os: [ubuntu-24.04, macos-latest]
+        features: [default, gui]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Linux GUI dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libx11-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev
+      - name: Release tests (GPU golden tests run separately)
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          if [ "$FEATURES" = gui ]; then
+            cargo test --release --locked --features gui
+          else
+            cargo test --release --locked
+          fi
+
+  visual:
+    runs-on: ubuntu-24.04
+    # duas builds release completas + cada fixture renderizada pelos dois binários em CPU
+    timeout-minutes: 120
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      # Do not compare the synthetic PR merge commit with its own parent.
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      LAMPIAO_ADAPTER: cpu
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install lavapipe
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers vulkan-tools
+          mkdir -p "$RUNNER_TEMP/xdg" "$GITHUB_WORKSPACE/visual-artifacts"
+          chmod 700 "$RUNNER_TEMP/xdg"
+          echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/xdg" >> "$GITHUB_ENV"
+          # O nome do arquivo do ICD mudou (Mesa 25: lvp_icd.json; antes lvp_icd.x86_64.json):
+          # descobrir em vez de fixar, senão o loader vê um caminho inexistente e não acha driver nenhum.
+          ls -l /usr/share/vulkan/icd.d/ > visual-artifacts/icd-list.txt 2>&1 || true
+          icd="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -type f -print -quit 2>/dev/null || true)"
+          echo "lavapipe ICD: ${icd:-não encontrado (o loader vai autodescobrir)}" | tee visual-artifacts/icd-resolved.txt
+          if [ -n "$icd" ]; then echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"; fi
+      - name: Record driver and prepare baseline
+        run: |
+          vulkaninfo --summary > visual-artifacts/vulkan.txt 2>&1 || true
+          cat visual-artifacts/vulkan.txt
+          grep -qiE 'llvmpipe|lavapipe' visual-artifacts/vulkan.txt || {
+            echo "::error::nenhum device Vulkan por software; o job visual precisa do lavapipe, não de uma GPU"; exit 1; }
+          base="${BASE_SHA:-$(git rev-parse HEAD^)}"
+          git worktree add --detach "$RUNNER_TEMP/lampiao-base" "$base"
+          git rev-parse HEAD > visual-artifacts/head-sha.txt
+          git -C "$RUNNER_TEMP/lampiao-base" rev-parse HEAD > visual-artifacts/base-sha.txt
+          echo "BASE_RESOLVED=$base" >> "$GITHUB_ENV"
+      - name: Build independent base and head binaries
+        run: |
+          set -o pipefail
+          # Base e head têm de compartilhar o MESMO grafo de dependências: uma diferença de
+          # bytes só pode vir do código. O Cargo.lock rastreado em main pode estar defasado,
+          # então o lock da head é copiado para a base — válido apenas se nenhum manifest mudar.
+          if ! git diff --quiet "${BASE_RESOLVED}" HEAD -- Cargo.toml '*/Cargo.toml'; then
+            echo "::error::Cargo.toml difere entre base e head; compartilhar o lock não vale. Compare revisões com o lock próprio de cada uma."
+            git diff --stat "${BASE_RESOLVED}" HEAD -- Cargo.toml '*/Cargo.toml'
+            exit 1
+          fi
+          cp Cargo.lock "$RUNNER_TEMP/lampiao-base/Cargo.lock"
+          cargo build --release --locked --bin lampiao --manifest-path "$RUNNER_TEMP/lampiao-base/Cargo.toml" --target-dir "$RUNNER_TEMP/base-target" 2>&1 | tee visual-artifacts/build-base.log
+          cargo build --release --locked --bin lampiao 2>&1 | tee visual-artifacts/build-head.log
+      - name: Compare base/head and head cache off/on
+        run: |
+          python3 tools/ci_visual.py \
+            --base-root "$RUNNER_TEMP/lampiao-base" \
+            --head-root "$GITHUB_WORKSPACE" \
+            --base-bin "$RUNNER_TEMP/base-target/release/lampiao" \
+            --head-bin "$GITHUB_WORKSPACE/target/release/lampiao" \
+            --artifacts "$GITHUB_WORKSPACE/visual-artifacts"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: visual-lavapipe-${{ github.run_id }}-${{ github.run_attempt }}
+          path: visual-artifacts/
+          if-no-files-found: error
+          retention-days: 14

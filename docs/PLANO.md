@@ -11,6 +11,37 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-08 — JasperEngine borrowings: per-stage profiling, shadow-layer cache, same-driver visual CI, compact schema budget** (extends 7.6; see [`AUDIT.md`](AUDIT.md) §7):
+  - ✅ 7.6a Added `src/profiling.rs` and `lampiao render --timings report.json`: CPU stages and GPU `TIMESTAMP_QUERY`
+    pass spans (`shadow`, `main`, `gi`, `scatter`, `fog`, `fx`, `bloom_*`, `tone`, `pt_trace`, `pt_aov`, `pt_denoise`)
+    as median/p95/mean, plus device, engine, shadow `reused`/`rendered` and `dropped_passes`. The feature is only
+    requested when `--timings` is passed, so the default device request and pixel path are untouched.
+  - ✅ 7.6b Added a conservative per-layer shadow cache in `src/gpu.rs`: a layer is reused only when its light matrix
+    and draw list are byte-identical and the instance/material buffers are unchanged; `LAMPIAO_SHADOW_CACHE=0`
+    disables it. Measured on a 148-object / 39-layer / 8-frame scene at 640×360: 38.6 → 26.9 ms/frame animated,
+    38.4 → 22.7 ms/frame static-camera, byte-identical output.
+  - ✅ Added `.github/workflows/ci.yml` + `tools/ci_visual.py`: base/head built side by side, same lavapipe adapter
+    verified from `lampiao probe`, unchanged fixtures compared byte-for-byte, cache off/on compared, artifacts kept on
+    failure (no reference is ever generated from the code under test).
+  - ✅ Fixed the first Actions run: `macos-14` is retired (2026-11-02) and cancelled the job before any step, so the
+    matrix uses `macos-latest`; Mesa 25 renamed the ICD to `lvp_icd.json`, so the job globs `lvp_icd*.json` instead of
+    hardcoding `lvp_icd.x86_64.json` and fails with the `vulkaninfo` text when no software device exists; the base
+    worktree builds with the head `Cargo.lock` (main's tracked lock lacks `symphonia-bundle-mp3`) only when no
+    `Cargo.toml` differs between revisions. Linux unit suites (`default` and `gui`) pass.
+  - ⚠️ Second run reached `tools/ci_visual.py`: 23 raster fixtures compare byte-identical and the shadow cache
+    off/on matches, but the 10 fixtures that build a `Pt` (the 9 `path_*` scenes and `exr`, whose `post.aov`
+    passes route through the path BVH) lose the Vulkan device inside `Pt::new` on lavapipe — identically in
+    base and head, so it is a driver gap in `main`, not a regression from this branch. The script now
+    classifies both-side failures as `unsupported` (never a silent pass) and keeps one-side failures as
+    errors; see [`AUDIT.md`](AUDIT.md) §6.
+  - ⬜ 7.6c Path engine on lavapipe: reproduce and fix the device loss (`dn_step` pipeline creation fails after
+    the device is already gone), so `post.engine: "path"` and `post.aov` render on the CPU backend at all —
+    `docs/PLANO.md` 0.1 assumed lavapipe CI would cover path with a tolerance compare.
+  - ✅ Added `mcp::tests::compact_schema_budget`: the compact tool array is capped at 3200 UTF-8 bytes and each tool at
+    700, with oversized negative controls.
+  - 182 unit tests (189 with `gui`) and the golden suite pass; all 24 raster goldens render byte-identical with the
+    cache on and off.
+
 - **2026-12-06 — Phase 7 complete: Bridge constraints, Coverage report, Bridge retirement, `edit-scene`, full MCP tools & Parallel BVH (7.1–7.6)** (branch `m8-phase7-polish`):
   - ✅ 7.1 Completed `py/lampiao_translate.py` with `translate_constraints` (all 15 constraints) and extra modifiers
     (`DECIMATE`, `REMESH`, `SCREW`, `SKIN`).

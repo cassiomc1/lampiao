@@ -111,11 +111,13 @@ class DriverLimitation(Exception):
 
 
 def signature(message, out):
-    # Última linha útil do stderr do render: o pânico do wgpu diz mais que o código de saída.
+    # A última linha útil do stderr do render: o motivo do pânico do wgpu diz mais que o
+    # código de saída, e a dica de backtrace nunca é a causa (é sempre a última linha).
     try:
         lines = [x.strip() for x in (out / "stderr.log").read_text(errors="replace").splitlines() if x.strip()]
     except OSError:
         lines = []
+    lines = [x for x in lines if not x.startswith(("note: run with", "Caused by:"))]
     return f"{message} | {lines[-1] if lines else 'sem stderr'}"
 
 
@@ -208,7 +210,7 @@ def main():
                     head_error = executed(args.head_bin, src, outputs / "head-off", 0)
                     verdict = classify(base_error, head_error)
                     if verdict == "unsupported":
-                        raise DriverLimitation(f"base e head perdem o device neste driver — {base_error}")
+                        raise DriverLimitation(f"render falha nos dois binários neste driver — {base_error}")
                     if verdict == "base-only":
                         raise ValueError(f"só a BASE falhou: {base_error}")
                     if verdict == "head-only":
@@ -243,7 +245,7 @@ def main():
                 on = executed(args.head_bin, source, cache_out / "on", 1, min_images=3)
                 verdict = classify(off, on)
                 if verdict == "unsupported":
-                    raise DriverLimitation(f"cache não testável neste driver — {off}")
+                    raise DriverLimitation(f"cache off/on não renderiza neste driver — {off}")
                 if verdict != "compare":
                     raise ValueError(f"cache off/on divergiu ao renderizar: {off or on}")
                 compare("head cache off/on (3 frames)", cache_out / "off", cache_out / "on", report)

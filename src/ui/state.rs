@@ -15,11 +15,11 @@ pub const ALL_MODIFIERS: &[&str] = &[
     "cloth", "soft_body", "smoke", "liquid",
 ];
 
-/// Todas as 16 constraints suportadas pelo Lampião.
+/// Todas as 17 constraints suportadas pelo Lampião.
 pub const ALL_CONSTRAINTS: &[&str] = &[
     "copy_location", "copy_rotation", "copy_scale", "copy_transforms",
     "limit_location", "limit_rotation", "limit_scale", "limit_distance",
-    "track_to", "damped_track", "follow_path", "child_of", "floor",
+    "track_to", "damped_track", "locked_track", "follow_path", "child_of", "floor",
     "clamp_to", "stretch_to", "ik",
 ];
 

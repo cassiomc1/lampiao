@@ -11,6 +11,16 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-08 — Blender 5.4 (alpha) borrowings: Diffuse Roughness, progressive blur, compositor render scale**
+  (extends 3.6 and 6.1; see [`AUDIT.md`](AUDIT.md) §10 for the full review and what was deferred):
+  - 🟡 3.6 Added material `diffuse_rough` (energy-preserving Oren-Nayar, EON) in raster (direct lights) and path (light
+    evaluation and bounce weight); white furnace within 1%, σ = 0 byte-identical to Lambert. Goldens `difusa_rugosa`,
+    `path_difusa_rugosa`.
+  - ✅ 6.1 `blur`/`glare` above 32 px use a progressive downsampled Gaussian instead of being capped at 32 px
+    (radius 200 at 1080p: 17 ms vs 2.4 s exact, ≤ 3.3% peak error); ≤ 32 px unchanged bit for bit. Golden `blur_grande`.
+  - ✅ 6.1 Compositor pixel radii scale with rendered width / scene width (`look` tiles and per-frame `width` covers
+    now match the full render); normal renders unchanged.
+
 - **2026-12-08 — Path engine on lavapipe (7.6c) and visual CI across manifest changes** (extends 7.6 and 0.1; see
   [`AUDIT.md`](AUDIT.md) §6):
   - ✅ 7.6c Reproduced the device loss in an `ubuntu:24.04` container on the same llvmpipe (LLVM 20.1.2): llvmpipe

@@ -1291,3 +1291,71 @@ mod tests {
         }
     }
 }
+
+/// Espelho em Rust de `eon()` (WGSL, em `common.wgsl` e `pt.wgsl`): o forno branco e o limite de
+/// Lambert são verificados aqui; `eon_constantes_iguais_nos_shaders` impede que as cópias divirjam.
+#[cfg(test)]
+mod eon_tests {
+    use glam::Vec3;
+    const PI: f32 = std::f32::consts::PI;
+    fn g(mu: f32) -> f32 {
+        let u = 1.0 - mu.clamp(0.0, 1.0);
+        u * (0.070154 + u * (0.414197 - 0.197232 * u))
+    }
+    /// π·f para albedo escalar
+    fn eon(rho: f32, sg: f32, n: Vec3, v: Vec3, l: Vec3) -> f32 {
+        let (mi, mo) = (n.dot(l).clamp(0.0, 1.0), n.dot(v).clamp(0.0, 1.0));
+        let s = l.dot(v) - mi * mo;
+        let t = if s > 0.0 { mi.max(mo).max(1e-4) } else { 1.0 };
+        let a = 1.0 / (1.0 + (0.5 - 2.0 / (3.0 * PI)) * sg);
+        let b = sg * a;
+        let (ea, eo, ei) = (a + b * 0.072495, a + b * g(mo), a + b * g(mi));
+        let rms = rho * rho * ea / (1.0 - rho * (1.0 - ea));
+        rho * (a + b * s / t).max(0.0) + rms * (1.0 - eo) * (1.0 - ei) / (1.0 - ea).max(1e-4)
+    }
+    /// albedo direcional ∫ f cosθᵢ dωᵢ por quadratura em (cosθ, φ)
+    fn albedo(rho: f32, sg: f32, mo: f32) -> f32 {
+        let n = Vec3::Z;
+        let v = Vec3::new((1.0 - mo * mo).sqrt(), 0.0, mo);
+        let (na, nb) = (200, 200);
+        let mut acc = 0.0;
+        for i in 0..na {
+            let mi = (i as f32 + 0.5) / na as f32;
+            let si = (1.0 - mi * mi).sqrt();
+            for j in 0..nb {
+                let ph = (j as f32 + 0.5) / nb as f32 * 2.0 * PI;
+                let l = Vec3::new(si * ph.cos(), si * ph.sin(), mi);
+                acc += eon(rho, sg, n, v, l) / PI * mi;
+            }
+        }
+        acc * (1.0 / na as f32) * (2.0 * PI / nb as f32)
+    }
+
+    #[test]
+    fn eon_forno_branco_e_lambert() {
+        for sg in [0.0f32, 0.3, 0.7, 1.0] {
+            for mo in [0.05f32, 0.3, 0.6, 0.95] {
+                let e = albedo(1.0, sg, mo);
+                assert!((e - 1.0).abs() < 0.01, "forno branco σ={sg} μo={mo}: {e}");
+                // albedo < 1 nunca cria energia e, sem rugosidade, é o próprio albedo (Lambert)
+                let e5 = albedo(0.5, sg, mo);
+                assert!(e5 <= 0.5 + 0.01, "σ={sg} μo={mo}: {e5}");
+            }
+        }
+        let (n, v, l) = (Vec3::Z, Vec3::new(0.6, 0.0, 0.8), Vec3::new(-0.3, 0.4, (1.0f32 - 0.25).sqrt()));
+        assert_eq!(eon(0.37, 0.0, n, v, l), 0.37);
+        // rugosa: retrorreflexão (luz e olho do mesmo lado) mais clara que o Lambert, contraluz mais escura
+        let back = eon(0.8, 1.0, n, v, v);
+        let fwd = eon(0.8, 1.0, n, v, Vec3::new(-0.6, 0.0, 0.8));
+        assert!(back > 0.8 && fwd < 0.8, "back={back} fwd={fwd}");
+    }
+
+    #[test]
+    fn eon_constantes_iguais_nos_shaders() {
+        for src in [include_str!("shaders/common.wgsl"), include_str!("shaders/pt.wgsl")] {
+            for k in ["0.070154", "0.414197", "0.197232", "0.072495", "(0.5 - 2.0 / (3.0 * PI))"] {
+                assert!(src.contains(k), "constante {k} ausente num shader");
+            }
+        }
+    }
+}

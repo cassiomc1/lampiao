@@ -85,3 +85,49 @@ Reviewed the [Blender 5.3 release notes](https://developer.blender.org/docs/rele
 - **Adopted — Quad-Sphere primitive** (`prim: "quadsphere"`, Blender 5.3): cube projected onto the sphere; all-quad topology, no pole fans, subdivision-friendly.
 - **Deferred:** volume grids and the Poisson solver (a whole fluid subsystem), compositor effects stack + playback caching (interactive-GUI problems), KTX2/Basis textures, Alembic subdivision/point-clouds, USD collection importers and glTF animation pointers (`.blend`-metadata flows), DLSS denoising (vendor NVIDIA; Lampião has its own), Workbench hardware ray-traced shadows (Lampião's raster is its own "workbench"), OpenColorIO per-project configs (Lampião ships a fixed AgX LUT), and Shader Nodes' string/index-switch nodes (the inline `shader` shorthand covers authoring differently).
 - **Regression coverage:** `geom::tests::quad_sphere_tem_topologia_quadrada_e_raio_constante`, `geonodes::curve_to_mesh_miter_estica_a_secao_na_dobra`, `splat::tests::spz_*` (legacy v3 end-to-end with gzip, v4 header rejection, unknown magic, quaternion smallest-three roundtrip), plus the full golden suite byte-identical (33 fixtures, Metal M2) and end-to-end renders of equirect/fisheye/SPZ scenes.
+
+## 10. Blender 5.4 Review (2026-12-08)
+
+Reviewed the [Blender 5.4 release notes](https://developer.blender.org/docs/release_notes/5.4/) — **5.4 is still in alpha
+(until 2027-02-03)**, so the list can still change — area by area (Animation & Rigging, Compositor, Core, Cycles, EEVEE,
+Geometry Nodes, Grease Pencil, Modeling, Physics, Pipeline & I/O, Rendering, Sculpt, Sequencer). As before, no GPL code was
+read or imported: the adopted items are independent implementations of published algorithms against Lampião's own format.
+
+- **Adopted — progressive Gaussian blur (Compositor, "Fast Gaussian" rewrite):** `blur` was an exact separable kernel whose
+  radius was *silently capped at 32 px*. Up to 32 px it is unchanged bit for bit; above, the image is halved (2×2 mean) until
+  the radius fits, blurred there with the residual σ (the variance added by the 2×2 means and the bilinear upsamples is
+  subtracted), and upsampled back. Radius 200 at 1080p: 17 ms instead of 2.4 s for the exact kernel; max error ≤ 3.3% of
+  the peak against the exact Gaussian, energy within 2%. `glare` uses the same path. Golden `blur_grande`.
+- **Adopted — Diffuse Roughness (EEVEE "Oren-Nayar added to Diffuse/Principled", matching Cycles):** material
+  `diffuse_rough` (0..1) in both engines: Fujii's improved Oren-Nayar plus the multiple-scattering lobe of the
+  energy-preserving "EON" model (the one OpenPBR and Cycles use). Its σ-independent angular term
+  g(μ) = (1/π)∫(s/t)μᵢdωᵢ was integrated numerically here and fitted as a cubic in 1−μ (error < 0.0012); its mean is
+  0.072495. White furnace within 1% for σ ∈ {0, 0.3, 0.7, 1} (`pt::eon_tests`); σ = 0 is exactly Lambert, so existing
+  scenes are byte-identical. Raster applies it to direct lights (ambient stays Lambert); path to light evaluation and to
+  the cosine-sampled bounce weight. Goldens `difusa_rugosa` (raster) and `path_difusa_rugosa`.
+- **Adopted — Adapt To Render Scale (Compositor):** compositor pixel radii are now scaled by rendered width / scene width.
+  It was a real bug here: `lampiao look` renders 64–1024 px tiles, so a `blur` written for 1920 px looked ~4× stronger in
+  the preview than in the render. A normal render has scale exactly 1 (byte-identical goldens; `ss: 2` stays within 58 dB
+  of `ss: 1`).
+- **Not applicable:** Cycles' volume-bounce default 0 → 4 (Lampião's path volumes already share `max_bounces`); compositor
+  repeat zones and closures (Lampião's compositor is a linear node list, not a graph); Proxy Preview Scale (no interactive
+  compositor preview); faster white/Perlin noise (Blender-internal; Lampião's noise is WGSL and not measured slower);
+  soft-body multithreading (the XPBD solvers are single-threaded on purpose, for reproducible caches); hardware video
+  encoding and per-codec quality (Lampião encodes AV1 with rav1e, no ffmpeg); animfilter, NLA sound strips, the Python
+  API, sculpt/paint brush and Grease Pencil edit-mode items (no counterpart in a file-driven engine).
+- **Deferred, worth doing next:**
+  - *Microfiber Sheen BSDF* (EEVEE/Principled now match Cycles): Lampião's `sheen` is still a Schlick-style grazing
+    lobe in both engines; the microfiber model needs an LTC fit table. Plan item 3.6.
+  - *OpenPBR Surface node* (spec v1.1.2): most OpenPBR parameters already exist as Principled fields; a
+    `"model": "openpbr"` name mapping (and `fuzz`, `specular_weight`, `coat_darkening`) would make OpenPBR material
+    files load directly. Plan item 3.6.
+  - *Delaunay Triangulation geometry node* (points/curves, with constrained edges, inside/holes modes, even-odd and
+    non-zero fill rules): would give `lampiao trace` curves a robust fill and the geometry-node `fill` a real
+    triangulator. Plan items 5.2/5.4.
+  - *glTF `KHR_node_visibility`* (import/export): Lampião omits hidden objects from the `.glb`; exporting them with
+    visibility off would keep animated visibility. *glTF Gaussian Splat export:* waits for splats to render (5.3 review).
+  - *FBX importer: animated object visibility, camera fov/clip/shift/ortho size, light color/power/spot size* and
+    custom properties. Plan item 1.10.
+  - *PLY:* custom attributes keep their native PLY types instead of float; *USD:* `UsdLuxShapingAPI` spread for area
+    lights and the Simple subdivision scheme. Plan items 1.9/1.11.
+

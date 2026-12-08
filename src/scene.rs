@@ -29,6 +29,10 @@ pub struct Scene {
     #[allow(dead_code)]
     #[serde(default)]
     pub version: u32,
+    /// largura para a qual os valores em px do compositor foram escritos, quando a renderização usa
+    /// outra (o `look` troca `width` pelo tamanho do tile); `None` = `width`. Não vem do JSON.
+    #[serde(skip)]
+    pub comp_ref_width: Option<u32>,
     pub width: u32,
     pub height: u32,
     /// superamostragem (1 ou 2): renderiza em ss× e reduz — antisserrilhado
@@ -319,6 +323,10 @@ pub struct Material {
     /// Cauchy spectral dispersion for glass/transmission (`KHR_materials_dispersion`, 0 = disabled)
     #[serde(default)]
     pub dispersion: f32,
+    /// rugosidade difusa (Oren-Nayar com conservação de energia, como o Diffuse Roughness do Cycles/EEVEE
+    /// 5.4 e do OpenPBR), 0..1; 0 = Lambert, bit a bit o resultado de antes
+    #[serde(default)]
+    pub diffuse_rough: f32,
     /// preset PBR calibrado (ex.: "brushed_steel", "oak_wood", "glass_clear") — `lampiao presets` lista todos
     #[serde(default)]
     pub preset: Option<String>,

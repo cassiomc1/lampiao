@@ -23,6 +23,11 @@ Newest first. Each entry names the plan items it moves; tables below carry a ✅
   - ✅ Added `.github/workflows/ci.yml` + `tools/ci_visual.py`: base/head built side by side, same lavapipe adapter
     verified from `lampiao probe`, unchanged fixtures compared byte-for-byte, cache off/on compared, artifacts kept on
     failure (no reference is ever generated from the code under test).
+  - ✅ Fixed the first Actions run: `macos-14` is retired (2026-11-02) and cancelled the job before any step, so the
+    matrix uses `macos-latest`; Mesa 25 renamed the ICD to `lvp_icd.json`, so the job globs `lvp_icd*.json` instead of
+    hardcoding `lvp_icd.x86_64.json` and fails with the `vulkaninfo` text when no software device exists; the base
+    worktree builds with the head `Cargo.lock` (main's tracked lock lacks `symphonia-bundle-mp3`) only when no
+    `Cargo.toml` differs between revisions. Linux unit suites (`default` and `gui`) pass.
   - ✅ Added `mcp::tests::compact_schema_budget`: the compact tool array is capped at 3200 UTF-8 bytes and each tool at
     700, with oversized negative controls.
   - 182 unit tests (189 with `gui`) and the golden suite pass; all 24 raster goldens render byte-identical with the

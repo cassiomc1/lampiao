@@ -1,21 +1,21 @@
-//! Orçamentos por alvo de destino para `lampiao check --target <alvo>`: triângulos por objeto, lado máximo de textura e
-//! o número de níveis de LOD que o alvo espera. Cada número é um padrão de planejamento, não um limite cobrado por
-//! uma engine: a tabela diz isso por linha (`source`), para que um agente não confunda um padrão com um limite oficial.
-//! Não substitui `--profile`, que continua sendo a checagem de geometria; `--target` soma orçamentos por cima dela.
+//! Per-target budgets for `lampiao check --target <target>`: triangles per object, maximum texture side and
+//! the number of LOD levels the target expects. Each number is a planning default, not a limit enforced by
+//! an engine: the table says so per row (`source`), so an agent does not mistake a default for an official limit.
+//! It does not replace `--profile`, which stays the geometry check; `--target` adds budgets on top of it.
 
 use serde_json::{json, Value};
 
-/// Um alvo de destino e seus orçamentos.
+/// A destination target and its budgets.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Target {
     pub name: &'static str,
-    /// triângulos máximos por objeto (padrão de planejamento para o alvo)
+    /// maximum triangles per object (planning default for the target)
     pub max_tris: usize,
-    /// lado máximo de textura em pixels (padrão de planejamento para o alvo)
+    /// maximum texture side in pixels (planning default for the target)
     pub max_texture: u32,
-    /// níveis de LOD sugeridos, contando o LOD0
+    /// suggested LOD levels, counting LOD0
     pub lod_levels: usize,
-    /// de onde vem o número: o padrão é um planejamento deste projeto, não uma regra da engine
+    /// where the number comes from: the default is this project's planning, not an engine rule
     pub source: &'static str,
 }
 
@@ -25,56 +25,56 @@ pub const TARGETS: &[Target] = &[
         max_tris: 100_000,
         max_texture: 2048,
         lod_levels: 3,
-        source: "padrão do lampiao: --profile game (100k) + 2048 px e 3 LODs como planejamento",
+        source: "lampiao default: --profile game (100k) + 2048 px and 3 LODs as planning",
     },
     Target {
         name: "unity",
         max_tris: 20_000,
         max_texture: 2048,
         lod_levels: 3,
-        source: "planejamento do lampiao para Unity (sem limite oficial citado)",
+        source: "lampiao planning for Unity (no official limit cited)",
     },
     Target {
         name: "mobile",
         max_tris: 5_000,
         max_texture: 1024,
         lod_levels: 2,
-        source: "planejamento do lampiao para celular (sem limite oficial citado)",
+        source: "lampiao planning for mobile (no official limit cited)",
     },
     Target {
         name: "print",
         max_tris: 2_000_000,
         max_texture: 8192,
         lod_levels: 1,
-        source: "planejamento do lampiao para impressão 3D (malha fechada e um LOD)",
+        source: "lampiao planning for 3D printing (closed mesh and one LOD)",
     },
 ];
 
-/// O alvo pelo nome, ou um erro que lista os válidos.
+/// The target by name, or an error that lists the valid ones.
 pub fn find(name: &str) -> Result<&'static Target, String> {
     TARGETS.iter().find(|t| t.name == name).ok_or_else(|| {
         let valid: Vec<&str> = TARGETS.iter().map(|t| t.name).collect();
-        format!("alvo inválido \"{name}\". Use: {}", valid.join(", "))
+        format!("invalid target \"{name}\". Use: {}", valid.join(", "))
     })
 }
 
-/// Avalia um objeto contra o alvo. `tris` é a contagem medida; `texture_sides` são os lados (largura e altura) das
-/// texturas que o objeto usa, já lidos pelo chamador. Devolve as violações como texto, em ordem estável.
+/// Checks an object against the target. `tris` is the measured count; `texture_sides` are the sides (width and height) of
+/// the textures the object uses, already read by the caller. Returns the violations as text, in a stable order.
 pub fn violations(target: &Target, tris: usize, texture_sides: &[(String, u32, u32)]) -> Vec<String> {
     let mut out = Vec::new();
     if tris > target.max_tris {
-        out.push(format!("{tris} triângulos excede o orçamento de {} para {}", target.max_tris, target.name));
+        out.push(format!("{tris} triangles exceed the budget of {} for {}", target.max_tris, target.name));
     }
     for (path, w, h) in texture_sides {
         let side = (*w).max(*h);
         if side > target.max_texture {
-            out.push(format!("textura {path} ({w}x{h}) excede {} px para {}", target.max_texture, target.name));
+            out.push(format!("texture {path} ({w}x{h}) exceeds {} px for {}", target.max_texture, target.name));
         }
     }
     out
 }
 
-/// O alvo como JSON, para a resposta do `check`.
+/// The target as JSON, for the `check` answer.
 pub fn json_of(target: &Target) -> Value {
     json!({
         "name": target.name,
@@ -99,7 +99,7 @@ mod tests {
     #[test]
     fn triangle_budget_is_strict_and_reported() {
         let m = find("mobile").unwrap();
-        assert!(violations(m, 5_000, &[]).is_empty(), "no limite exato não é violação");
+        assert!(violations(m, 5_000, &[]).is_empty(), "exactly at the limit is not a violation");
         let v = violations(m, 5_001, &[]);
         assert_eq!(v.len(), 1);
         assert!(v[0].contains("5001") && v[0].contains("mobile"));

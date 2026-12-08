@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Benchmark orientado a agentes para o Lampião (inspirado nos benchmarks de forma / bonedry / hullyeah).
+Agent-oriented benchmark for Lampião (inspired by the forma / bonedry / hullyeah benchmarks).
 Mede:
-  1. Economia de tokens/caracteres em cenas escritas com:
+  1. Token/character savings in scenes written with:
      - Presets PBR calibrados (`preset:*`)
      - Shader inline (`Material.shader`) vs grafo JSON verboso
      - Posicionamento relacional (`Object.place`)
   2. Economia de tokens do schema MCP (`lampiao mcp` vs `lampiao mcp --compact`)
-  3. Latência cold-start de `check`, `draw`, `condition` e `export` (.glb quantizado, .3mf, .usdz)
+  3. Cold-start latency of `check`, `draw`, `condition` and `export` (quantized .glb, .3mf, .usdz)
 """
 
 import json
@@ -22,7 +22,7 @@ BIN = Path(__file__).resolve().parent.parent / "target" / "release" / "lampiao"
 
 
 def approx_tokens(text: str) -> int:
-    # Aproximação conservadora (~4 chars/token) quando tiktoken não está instalado
+    # Conservative approximation (~4 chars/token) when tiktoken is not installed
     return max(1, (len(text) + 3) // 4)
 
 
@@ -40,10 +40,10 @@ def run_cmd(args: list[str], stdin_text: str | None = None) -> tuple[float, int,
 
 def main() -> int:
     if not BIN.exists():
-        print(f"Binário não encontrado em {BIN}. Compile com: cargo build --release", file=sys.stderr)
+        print(f"Binary not found at {BIN}. Build it with: cargo build --release", file=sys.stderr)
         return 1
 
-    # 1. Comparação de tokens: cena verbosa vs cena compacta com presets + shader inline + place
+    # 1. Token comparison: verbose scene vs compact scene with presets + inline shader + place
     verbose_scene = {
         "width": 512, "height": 512, "ss": 1,
         "materials": {
@@ -93,7 +93,7 @@ def main() -> int:
     mcp_full_tok = approx_tokens(out_full)
     mcp_comp_tok = approx_tokens(out_comp)
 
-    # 3. Latência cold-start real em pasta temporária
+    # 3. Real cold-start latency in a temporary folder
     with tempfile.TemporaryDirectory(prefix="lampiao_bench_") as td:
         sc_path = os.path.join(td, "scene.json")
         with open(sc_path, "w") as f:

@@ -1,12 +1,12 @@
-//! `lampiao compare <a.png|jpg> <b.png|jpg> [--diff out.png]`: compara duas imagens pixel a pixel e responde em JSON.
-//! Serve para checar um render contra uma referência sem depender de olhar a imagem: PSNR, diferença máxima e a
-//! contagem de pixels diferentes. `--diff` grava uma imagem em que cada pixel diferente aparece em vermelho,
-//! com a intensidade da diferença. Não altera nenhuma das duas entradas.
+//! `lampiao compare <a.png|jpg> <b.png|jpg> [--diff out.png]`: compares two images pixel by pixel and answers in JSON.
+//! Checks a render against a reference without having to look at the image: PSNR, maximum difference and the
+//! count of differing pixels. `--diff` writes an image where each differing pixel shows in red,
+//! scaled by the difference. Neither input is modified.
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
-/// Resultado de uma comparação entre duas imagens de mesmo tamanho (canais RGBA, 8 bits).
+/// Result of comparing two images of the same size (RGBA channels, 8 bits).
 #[derive(Debug, PartialEq)]
 pub struct Stats {
     pub width: u32,
@@ -14,7 +14,7 @@ pub struct Stats {
     pub pixels: usize,
     pub differing_pixels: usize,
     pub max_channel_diff: u8,
-    /// PSNR em dB sobre os canais RGB; `None` quando as imagens são idênticas (erro zero).
+    /// PSNR in dB over the RGB channels; `None` when the images are identical (zero error).
     pub psnr_db: Option<f64>,
 }
 
@@ -36,7 +36,7 @@ impl Stats {
     }
 }
 
-/// Compara dois buffers RGBA8 de mesmo tamanho. `a` e `b` têm 4 bytes por pixel.
+/// Compares two RGBA8 buffers of the same size. `a` and `b` have 4 bytes per pixel.
 pub fn compare_rgba(width: u32, height: u32, a: &[u8], b: &[u8]) -> Stats {
     let pixels = (width as usize) * (height as usize);
     let mut differing_pixels = 0usize;
@@ -63,13 +63,13 @@ pub fn compare_rgba(width: u32, height: u32, a: &[u8], b: &[u8]) -> Stats {
     Stats { width, height, pixels, differing_pixels, max_channel_diff, psnr_db }
 }
 
-/// Imagem de diferença: fundo = `a` esmaecido, pixels diferentes em vermelho com a intensidade do desvio máximo.
+/// Difference image: background = dimmed `a`, differing pixels in red scaled by the maximum deviation.
 pub fn diff_image(width: u32, height: u32, a: &[u8], b: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(a.len());
     for (pa, pb) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
         let d = (0..3).map(|c| pa[c].abs_diff(pb[c])).max().unwrap_or(0);
         if d == 0 {
-            // mantém a imagem de referência visível, em tom de cinza, para dar contexto ao vermelho
+            // keeps the reference image visible, in gray, to give the red some context
             let g = ((pa[0] as u16 + pa[1] as u16 + pa[2] as u16) / 3) as u8 / 2 + 64;
             out.extend_from_slice(&[g, g, g, 255]);
         } else {
@@ -81,10 +81,10 @@ pub fn diff_image(width: u32, height: u32, a: &[u8], b: &[u8]) -> Vec<u8> {
 }
 
 fn load(path: &str) -> Result<image::RgbaImage> {
-    Ok(image::open(path).with_context(|| format!("compare: lendo {path}"))?.to_rgba8())
+    Ok(image::open(path).with_context(|| format!("compare: reading {path}"))?.to_rgba8())
 }
 
-/// Entrada do subcomando: `args` é a linha de comando completa (`lampiao compare a b [--diff out]`).
+/// Subcommand entry: `args` is the full command line (`lampiao compare a b [--diff out]`).
 pub fn run_cli(args: &[String]) -> Result<()> {
     let a = args.get(2).filter(|x| !x.starts_with("--"));
     let b = args.get(3).filter(|x| !x.starts_with("--"));
@@ -97,14 +97,14 @@ pub fn run_cli(args: &[String]) -> Result<()> {
     if ia.dimensions() != ib.dimensions() {
         let (wa, ha) = ia.dimensions();
         let (wb, hb) = ib.dimensions();
-        bail!("compare: tamanhos diferentes ({wa}x{ha} e {wb}x{hb}); redimensione antes");
+        bail!("compare: different sizes ({wa}x{ha} and {wb}x{hb}); resize first");
     }
     let (w, h) = ia.dimensions();
     let stats = compare_rgba(w, h, ia.as_raw(), ib.as_raw());
     if let Some(out) = &diff_out {
         let img = diff_image(w, h, ia.as_raw(), ib.as_raw());
-        let buf = image::RgbaImage::from_raw(w, h, img).context("compare: buffer da diferença")?;
-        buf.save(out).with_context(|| format!("compare: gravando {out}"))?;
+        let buf = image::RgbaImage::from_raw(w, h, img).context("compare: difference buffer")?;
+        buf.save(out).with_context(|| format!("compare: writing {out}"))?;
     }
     let mut report = stats.json();
     report["a"] = json!(a);
@@ -134,7 +134,7 @@ mod tests {
     fn one_channel_off_by_five_is_counted_and_measured() {
         let a = vec![100u8, 100, 100, 255, 100, 100, 100, 255];
         let mut b = a.clone();
-        b[5] = 105; // segundo pixel, canal G
+        b[5] = 105; // second pixel, channel G
         let s = compare_rgba(2, 1, &a, &b);
         assert_eq!(s.differing_pixels, 1);
         assert_eq!(s.max_channel_diff, 5);
@@ -158,11 +158,11 @@ mod tests {
     fn diff_image_marks_only_differing_pixels_red() {
         let a = vec![200u8, 200, 200, 255, 200, 200, 200, 255];
         let mut b = a.clone();
-        b[4] = 150; // primeiro pixel do segundo par, canal R: desvio 50
+        b[4] = 150; // first pixel of the second pair, R channel: deviation 50
         let img = diff_image(2, 1, &a, &b);
         assert_eq!(img.len(), 8);
         assert_eq!(&img[4..8], &[255, 205, 205, 255]);
-        assert_ne!(img[0], 255); // pixel igual não fica vermelho
+        assert_ne!(img[0], 255); // an equal pixel does not turn red
         assert_eq!(img[0], img[1]);
     }
 }

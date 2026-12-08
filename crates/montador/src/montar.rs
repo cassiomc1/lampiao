@@ -52,7 +52,7 @@ fn montar_audio(p: &Plano) -> Result<AudioPronto> {
     grava("vozp", &[&voz])?;
     let voz_st = audio::estereo(vec![voz]);
 
-    // SFX (stem estéreo)
+    // SFX (stereo stem)
     let mut sfx = vec![vec![0f32; n], vec![0f32; n]];
     let mut cache: HashMap<&str, audio::Planar> = HashMap::new();
     for e in &a.sfx {
@@ -62,7 +62,7 @@ fn montar_audio(p: &Plano) -> Result<AudioPronto> {
     }
 
     grava("sfx", &[&sfx[0], &sfx[1]])?;
-    // mix = voz + room-tone + sfx + música (com sidechain pela voz)
+    // mix = voice + room tone + sfx + music (sidechained by the voice)
     let mut mix = vec![voz_st[0].clone(), voz_st[1].clone()];
     for k in 0..2 { for (m, s) in mix[k].iter_mut().zip(&sfx[k]) { *m += s; } }
     if let Some(rt) = &a.room_tone {
@@ -73,7 +73,7 @@ fn montar_audio(p: &Plano) -> Result<AudioPronto> {
     }
     if let Some(m) = &a.musica {
         let c = audio::estereo(audio::carregar_48k(&m.src)?);
-        // como `atrim=0:(dur-ini),afade...,adelay=ini`: a música (e seus fades) ocupa [ini, dur)
+        // like `atrim=0:(dur-ini),afade...,adelay=ini`: the music (and its fades) spans [ini, dur)
         let ini = amostra(m.ini).min(n);
         let nm = n - ini;
         let mut mu = vec![vec![0f32; n], vec![0f32; n]];
@@ -99,20 +99,20 @@ fn montar_audio(p: &Plano) -> Result<AudioPronto> {
         for k in 0..2 { for (x, s) in mix[k].iter_mut().zip(&mu[k]) { *x += s; } }
     }
 
-    // faixas extras (vinheta etc.), somadas como entradas a mais do amix final
+    // extra tracks (sting etc.), added as more inputs of the final amix
     for e in &a.extras {
         let c = audio::estereo(audio::carregar_48k(&e.src)?);
         for k in 0..2 { audio::somar(&mut mix[k], &c[k], amostra(e.ini), e.vol); }
     }
     if a.mix_mono {
-        // como o amix do ffmpeg com a voz mono na 1ª entrada: tudo é somado em mono (estéreo → mono
-        // a -3 dB por canal) e duplicado nos dois lados
+        // like ffmpeg's amix with the mono voice as the 1st input: everything is summed in mono (stereo → mono
+        // at -3 dB per channel) and duplicated on both sides
         let r = std::f32::consts::FRAC_1_SQRT_2;
         let m: Vec<f32> = mix[0].iter().zip(&mix[1]).map(|(l, rr)| (l + rr) * r * r).collect();
         mix = vec![m.clone(), m];
     }
     grava("mix", &[&mix[0], &mix[1]])?;
-    // loudness: ganho estático até o alvo + limitador de true peak com folga para o AAC
+    // loudness: static gain up to the target + true-peak limiter with headroom for AAC
     let teto = a.tp - 0.7;
     let (i0, _) = audio::medir(&mix[0], &mix[1])?;
     let mut g = 10f64.powf((a.lufs - i0) / 20.0);
@@ -137,7 +137,7 @@ pub fn montar(p: &Plano, saida: &str, threads: usize) -> Result<Relatorio> {
     let total_seg: usize = p.video.segmentos.iter().map(|s| s.quadros).sum();
     let total = total_seg.min((p.dur * fps - 1e-6).ceil() as usize);
 
-    // áudio em paralelo ao vídeo
+    // audio in parallel with the video
     let pa = p.clone();
     let h_audio = std::thread::spawn(move || {
         let t = Instant::now();
@@ -145,7 +145,7 @@ pub fn montar(p: &Plano, saida: &str, threads: usize) -> Result<Relatorio> {
         (r, t.elapsed().as_millis())
     });
 
-    // camada de legendas: PNGs únicos → YUVA recortado; quadro n → último item com início ≤ n
+    // subtitle layer: unique PNGs → cropped YUVA; frame n → last item with start ≤ n
     let mut unicos: Vec<String> = Vec::new();
     for c in &p.video.camada { if !unicos.contains(&c.png) { unicos.push(c.png.clone()); } }
     let lim = p.video.camada_faixa_limitada;
@@ -159,7 +159,7 @@ pub fn montar(p: &Plano, saida: &str, threads: usize) -> Result<Relatorio> {
                     ch.iter()
                         .map(|pth| {
                             let img = image::open(pth).with_context(|| format!("abrindo {pth}"))?.to_rgba8();
-                            anyhow::ensure!(img.width() as usize == w && img.height() as usize == h, "{pth}: camada {}x{} ≠ {w}x{h}", img.width(), img.height());
+                            anyhow::ensure!(img.width() as usize == w && img.height() as usize == h, "{pth}: layer {}x{} ≠ {w}x{h}", img.width(), img.height());
                             Ok((pth.clone(), Camada::de_rgba(img.as_raw(), w, h, lim).map(Arc::new)))
                         })
                         .collect()
@@ -172,8 +172,8 @@ pub fn montar(p: &Plano, saida: &str, threads: usize) -> Result<Relatorio> {
     let mut por_quadro: Vec<Option<Arc<Camada>>> = vec![None; total];
     let mut t = 0f64;
     for c in &p.video.camada {
-        // o concat do ffmpeg põe as PNGs na base de tempo do image2 (1/25 s) e o fps=N arredonda
-        // para o quadro mais próximo; `camada_grade` reproduz isso (0 = sem grade)
+        // ffmpeg's concat puts the PNGs on image2's time base (1/25 s) and fps=N rounds
+        // to the nearest frame; `camada_grade` reproduces that (0 = no grid)
         let tq = if p.video.camada_grade > 0.0 { (t * p.video.camada_grade).round() / p.video.camada_grade } else { t };
         let ini = (tq * fps).round() as usize;
         for q in por_quadro.iter_mut().skip(ini) { *q = camadas[&c.png].clone(); }
@@ -181,7 +181,7 @@ pub fn montar(p: &Plano, saida: &str, threads: usize) -> Result<Relatorio> {
     }
     let ms_camada = t0.elapsed().as_millis();
 
-    // decodificação (VideoToolbox) → filtros (threads) → codificação (VideoToolbox)
+    // decode (VideoToolbox) → filters (threads) → encode (VideoToolbox)
     let (tx_dec, rx_dec) = mpsc::sync_channel::<(usize, Quadro)>(4);
     let segs = p.video.segmentos.clone();
     let h_dec = std::thread::spawn(move || -> Result<(u128, u128)> {
@@ -242,7 +242,7 @@ pub fn montar(p: &Plano, saida: &str, threads: usize) -> Result<Relatorio> {
     }
     let us_filtros: u128 = h_filtros.into_iter().map(|h| h.join().unwrap()).sum();
     let (us_dec, _bloq) = h_dec.join().unwrap()?;
-    anyhow::ensure!(prox == total, "vídeo: {prox} de {total} quadros");
+    anyhow::ensure!(prox == total, "video: {prox} of {total} frames");
     let te = Instant::now();
     let h264 = enc.terminar()?;
     rel.ms_codif_espera = te.elapsed().as_millis() + ms_envio / 1000;
@@ -258,7 +258,7 @@ pub fn montar(p: &Plano, saida: &str, threads: usize) -> Result<Relatorio> {
     rel.tp_pre_aac = ap.tp;
     rel.dur_audio = ap.l.len() as f64 / TAXA as f64;
     if let Ok(dbg) = std::env::var("MONTAR_PCM_DEBUG") {
-        // depuração: PCM f32 intercalado antes do AAC
+        // debugging: interleaved f32 PCM before AAC
         let mut b = Vec::with_capacity(ap.l.len() * 8);
         for (l, r) in ap.l.iter().zip(&ap.r) { b.extend_from_slice(&l.to_le_bytes()); b.extend_from_slice(&r.to_le_bytes()); }
         std::fs::write(dbg, b)?;

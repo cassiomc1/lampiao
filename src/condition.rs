@@ -1,8 +1,8 @@
-//! Condicionamento de malhas de scan/GenAI (`lampiao condition`, inspirado em `hullyeah` e `bonedry`):
-//! - Inércia poliédrica exata (Blow & Binstock / Mirtich signed tetrahedra)
-//! - Decomposição em cascos convexos (estilo CoACD) para colisores compostos `rapier3d` / game engines
-//! - Checagem de estabilidade ("Make-It-Stand": projeção do centro de massa no polígono de apoio)
-//! - Geração automática de LODs via QEM decimate + exportação condicionada
+//! Conditioning of scan/GenAI meshes (`lampiao condition`, inspired by `hullyeah` and `bonedry`):
+//! - Exact polyhedral inertia (Blow & Binstock / Mirtich signed tetrahedra)
+//! - Convex hull decomposition (CoACD style) for compound `rapier3d` / game engine colliders
+//! - Stability check ("Make-It-Stand": projection of the center of mass onto the support polygon)
+//! - Automatic LOD generation via QEM decimate + conditioned export
 
 use crate::geom::{self, MeshData};
 use crate::mesh::Mesh;
@@ -11,18 +11,18 @@ use anyhow::Result;
 use glam::{DVec3, Vec2, Vec3};
 use serde_json::{json, Value};
 
-/// Resultado da integração poliédrica exata (Blow & Binstock 2004).
+/// Result of the exact polyhedral integration (Blow & Binstock 2004).
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
 pub struct PolyInertia {
     pub volume: f64,
     pub mass: f64,
     pub center_of_mass: [f64; 3],
-    /// Tensor de inércia 3x3 simétrico em torno do centro de massa: [Ixx, Iyy, Izz, Ixy, Ixz, Iyz]
+    /// Symmetric 3x3 inertia tensor about the center of mass: [Ixx, Iyy, Izz, Ixy, Ixz, Iyz]
     pub inertia: [f64; 6],
 }
 
-/// Calcula volume exato, centro de massa e tensor de inércia poliédrico 3×3 (Blow & Binstock).
+/// Computes the exact volume, center of mass and 3×3 polyhedral inertia tensor (Blow & Binstock).
 pub fn polyhedral_inertia(pos: &[Vec3], tris: &[[u32; 3]], mass: f64) -> PolyInertia {
     let mut vol6 = 0.0f64;
     let mut cm_acc = DVec3::ZERO;
@@ -62,10 +62,10 @@ pub fn polyhedral_inertia(pos: &[Vec3], tris: &[[u32; 3]], mass: f64) -> PolyIne
     }
     let cm = cm_acc / (4.0 * vol6);
     let rho = mass / volume;
-    // Integrais de segundo momento em torno da origem: diag/60, off/120
+    // Second-moment integrals about the origin: diag/60, off/120
     let cov_diag = diag * (rho / 60.0);
     let cov_off = off * (rho / 120.0);
-    // Teorema dos eixos paralelos para o centro de massa
+    // Parallel axis theorem to the center of mass
     let cxx = cov_diag.x - mass * cm.x * cm.x;
     let cyy = cov_diag.y - mass * cm.y * cm.y;
     let czz = cov_diag.z - mass * cm.z * cm.z;
@@ -133,7 +133,7 @@ fn convex_hull_2d(mut pts: Vec<Vec2>) -> Vec<Vec2> {
     lower
 }
 
-/// Verifica se a projeção XY do centro de massa cai dentro do polígono convexo de apoio da base.
+/// Checks whether the XY projection of the center of mass falls inside the base's convex support polygon.
 pub fn check_stability(pos: &[Vec3], tris: &[[u32; 3]]) -> StabilityReport {
     if pos.is_empty() || tris.is_empty() {
         return StabilityReport { stable: false, support_z: 0.0, com: [0.0; 3], margin_m: -1.0, support_hull_verts: 0 };
@@ -171,7 +171,7 @@ pub fn check_stability(pos: &[Vec3], tris: &[[u32; 3]]) -> StabilityReport {
         };
     }
 
-    // Distância assinada do COM ao polígono convexo CCW (positivo = dentro)
+    // Signed distance from the COM to the CCW convex polygon (positive = inside)
     let mut min_edge_dist = f32::INFINITY;
     for i in 0..hull.len() {
         let a = hull[i];
@@ -191,21 +191,21 @@ pub fn check_stability(pos: &[Vec3], tris: &[[u32; 3]]) -> StabilityReport {
     }
 }
 
-// ------------------------------------------------------------------ Decomposição Convexa (estilo CoACD)
+// ------------------------------------------------------------------ Convex decomposition (CoACD style)
 
-/// Um casco convexo simples (nuvem de pontos + triângulos) pronto para colisor ou exportação.
+/// A simple convex hull (point cloud + triangles) ready for a collider or export.
 #[derive(Clone, Debug)]
 pub struct ConvexHull {
     pub verts: Vec<Vec3>,
     pub tris: Vec<[u32; 3]>,
 }
 
-/// Constrói um casco convexo 3D aproximado (18-DOP / extremas direcionais + fechamento incremental) em Rust puro.
+/// Builds an approximate 3D convex hull (18-DOP / directional extremes + incremental closure) in pure Rust.
 pub fn convex_hull_3d(pts: &[Vec3]) -> ConvexHull {
     if pts.len() < 4 {
         return ConvexHull { verts: pts.to_vec(), tris: Vec::new() };
     }
-    // Filtra pontos extremos em 42 direções uniformes + 6 eixos para garantir simplicidade e robustez
+    // Keep extreme points in 42 uniform directions + 6 axes for simplicity and robustness
     let mut dirs = vec![
         Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z,
     ];
@@ -232,7 +232,7 @@ pub fn convex_hull_3d(pts: &[Vec3]) -> ConvexHull {
         }
     }
     if extreme.len() < 4 {
-        // Fallback: caixa envolvente
+        // Fallback: bounding box
         let mut mn = Vec3::splat(f32::INFINITY);
         let mut mx = Vec3::splat(f32::NEG_INFINITY);
         for p in pts {
@@ -247,7 +247,7 @@ pub fn convex_hull_3d(pts: &[Vec3]) -> ConvexHull {
         return ConvexHull { verts, tris };
     }
 
-    // Fechamento convexo incremental 3D sobre os vértices extremos
+    // Incremental 3D convex closure over the extreme vertices
     let mut verts = vec![extreme[0]];
     let pick = |pred: &dyn Fn(Vec3) -> f32| -> Option<Vec3> {
         extreme.iter().copied().max_by(|a, b| pred(*a).total_cmp(&pred(*b)))
@@ -308,8 +308,8 @@ pub fn convex_hull_3d(pts: &[Vec3]) -> ConvexHull {
     ConvexHull { verts, tris: faces }
 }
 
-/// Decomposição convexa recursiva estilo CoACD: divide a malha ao longo do eixo principal quando a concavidade
-/// (razão volume do casco / volume real ou dispersão) excede o limiar, até `max_hulls` partes.
+/// Recursive CoACD-style convex decomposition: splits the mesh along the main axis when the concavity
+/// (hull volume / real volume ratio, or spread) exceeds the threshold, up to `max_hulls` parts.
 pub fn decompose_convex_hulls(pos: &[Vec3], tris: &[[u32; 3]], max_hulls: usize) -> Vec<ConvexHull> {
     if pos.is_empty() || tris.is_empty() {
         return Vec::new();
@@ -338,7 +338,7 @@ pub fn decompose_convex_hulls(pos: &[Vec3], tris: &[[u32; 3]], max_hulls: usize)
             }
             return;
         }
-        // Estima concavidade comparando distância máxima dos vértices internos ao casco
+        // Estimate concavity by comparing the maximum distance of interior vertices to the hull
         let hull_vol = polyhedral_inertia(&hull.verts, &hull.tris, 1.0).volume;
         let sub_tris: Vec<[u32; 3]> = tri_ids.iter().map(|&ti| tris[ti]).collect();
         let mesh_vol = polyhedral_inertia(pos, &sub_tris, 1.0).volume;
@@ -348,7 +348,7 @@ pub fn decompose_convex_hulls(pos: &[Vec3], tris: &[[u32; 3]], max_hulls: usize)
             return;
         }
 
-        // Divide pelo maior eixo da AABB (plano mediano)
+        // Split along the largest AABB axis (median plane)
         let ext = mx - mn;
         let axis = if ext.x >= ext.y && ext.x >= ext.z {
             0
@@ -385,7 +385,7 @@ pub fn decompose_convex_hulls(pos: &[Vec3], tris: &[[u32; 3]], max_hulls: usize)
     hulls
 }
 
-/// Condiciona um `Mesh` (weld + auto-LODs via QEM + hulls + relatório de inércia/estabilidade).
+/// Conditions a `Mesh` (weld + auto-LODs via QEM + hulls + inertia/stability report).
 pub fn condition_mesh(m: &Mesh, weld_dist: f32, lod_ratios: &[f32], max_hulls: usize) -> (Mesh, Vec<(f32, Mesh)>, Vec<ConvexHull>, Value) {
     let mut cleaned = m.clone();
     if weld_dist > 0.0 {
@@ -864,7 +864,7 @@ pub fn run_condition_cli(args: &[String]) -> Result<()> {
             }
             std::fs::write(&p, &bytes)?;
         }
-        // Grava arquivos de LOD se --lods foi especificado
+        // Write LOD files if --lods was given
         let out_p = std::path::Path::new(&op);
         let stem = out_p.file_stem().and_then(|s| s.to_str()).unwrap_or("out");
         let ext = out_p.extension().and_then(|s| s.to_str()).unwrap_or("glb");
@@ -901,7 +901,7 @@ mod tests {
         let tris: Vec<[u32; 3]> = md.i.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
         let pi = polyhedral_inertia(&pos, &tris, 6.0);
         assert!((pi.volume - 1.0).abs() < 1e-5, "vol={}", pi.volume);
-        // Para cubo unitário de massa M=6: Ixx = Iyy = Izz = M*(1²+1²)/12 = 1.0
+        // For a unit cube of mass M=6: Ixx = Iyy = Izz = M*(1²+1²)/12 = 1.0
         for i in 0..3 {
             assert!((pi.inertia[i] - 1.0).abs() < 1e-4, "I[{i}]={}", pi.inertia[i]);
         }

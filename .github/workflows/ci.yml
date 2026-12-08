@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-14 foi desativado em 2026-11-02; um rótulo morto cancela o job sem rodar um passo.
+        # macos-14 was retired on 2026-11-02; a dead label cancels the job without running a step.
         os: [ubuntu-24.04, macos-latest]
         features: [default, gui]
     runs-on: ${{ matrix.os }}
@@ -37,7 +37,7 @@ jobs:
 
   visual:
     runs-on: ubuntu-24.04
-    # duas builds release completas + cada fixture renderizada pelos dois binários em CPU
+    # two full release builds + every fixture rendered by both binaries on the CPU
     timeout-minutes: 120
     env:
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -57,18 +57,18 @@ jobs:
           mkdir -p "$RUNNER_TEMP/xdg" "$GITHUB_WORKSPACE/visual-artifacts"
           chmod 700 "$RUNNER_TEMP/xdg"
           echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/xdg" >> "$GITHUB_ENV"
-          # O nome do arquivo do ICD mudou (Mesa 25: lvp_icd.json; antes lvp_icd.x86_64.json):
-          # descobrir em vez de fixar, senão o loader vê um caminho inexistente e não acha driver nenhum.
+          # The ICD file name changed (Mesa 25: lvp_icd.json; before lvp_icd.x86_64.json):
+          # discover it instead of hardcoding it, otherwise the loader sees a missing path and finds no driver at all.
           ls -l /usr/share/vulkan/icd.d/ > visual-artifacts/icd-list.txt 2>&1 || true
           icd="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -type f -print -quit 2>/dev/null || true)"
-          echo "lavapipe ICD: ${icd:-não encontrado (o loader vai autodescobrir)}" | tee visual-artifacts/icd-resolved.txt
+          echo "lavapipe ICD: ${icd:-not found (the loader will autodiscover)}" | tee visual-artifacts/icd-resolved.txt
           if [ -n "$icd" ]; then echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"; fi
       - name: Record driver and prepare baseline
         run: |
           vulkaninfo --summary > visual-artifacts/vulkan.txt 2>&1 || true
           cat visual-artifacts/vulkan.txt
           grep -qiE 'llvmpipe|lavapipe' visual-artifacts/vulkan.txt || {
-            echo "::error::nenhum device Vulkan por software; o job visual precisa do lavapipe, não de uma GPU"; exit 1; }
+            echo "::error::no software Vulkan device; the visual job needs lavapipe, not a GPU"; exit 1; }
           base="${BASE_SHA:-$(git rev-parse HEAD^)}"
           git worktree add --detach "$RUNNER_TEMP/lampiao-base" "$base"
           git rev-parse HEAD > visual-artifacts/head-sha.txt
@@ -77,16 +77,16 @@ jobs:
       - name: Build independent base and head binaries
         run: |
           set -o pipefail
-          # Base e head têm de compartilhar o MESMO grafo de dependências: uma diferença de
-          # bytes só pode vir do código. O Cargo.lock rastreado em main pode estar defasado,
-          # então o lock da head é copiado para a base.
+          # Base and head must share the SAME dependency graph: a byte difference
+          # can only come from the code. The Cargo.lock tracked on main may be stale,
+          # so the head's lock is copied to the base.
           cp Cargo.lock "$RUNNER_TEMP/lampiao-base/Cargo.lock"
           base_locked=--locked
           if ! git diff --quiet "${BASE_RESOLVED}" HEAD -- Cargo.toml '*/Cargo.toml'; then
-            # Manifest mudou (ex.: dependência nova na head): o Cargo ajusta o lock copiado de
-            # forma mínima para a base. Só é aceito se o ajuste apenas REMOVER pacotes — toda
-            # crate que a base usa continua na mesma versão (e checksum) que a head usa.
-            echo "::notice::Cargo.toml difere entre base e head; lock da head reduzido ao grafo da base."
+            # Manifest changed (e.g. a new dependency in the head): Cargo minimally adjusts the copied lock
+            # for the base. It is only accepted if the adjustment just REMOVES packages — every
+            # crate the base uses stays at the same version (and checksum) the head uses.
+            echo "::notice::Cargo.toml differs between base and head; head lock reduced to the base graph."
             git diff --stat "${BASE_RESOLVED}" HEAD -- Cargo.toml '*/Cargo.toml'
             base_locked=
             cargo metadata --format-version 1 --manifest-path "$RUNNER_TEMP/lampiao-base/Cargo.toml" > /dev/null
@@ -97,9 +97,9 @@ jobs:
                   return {(x["name"], x["version"]): x.get("checksum") for x in tomllib.load(f)["package"]}
           head, base = pkgs(sys.argv[1]), pkgs(sys.argv[2])
           extra = {k: v for k, v in base.items() if head.get(k, object()) != v}
-          print("removidos para a base:", sorted(f"{n} {v}" for n, v in head.keys() - base.keys()))
+          print("removed for the base:", sorted(f"{n} {v}" for n, v in head.keys() - base.keys()))
           if extra:
-              print("::error::o lock da base ganhou ou trocou pacotes em relação à head:", sorted(f"{n} {v}" for n, v in extra))
+              print("::error::the base lock gained or changed packages relative to the head:", sorted(f"{n} {v}" for n, v in extra))
               sys.exit(1)
           PY
           fi

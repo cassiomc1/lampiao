@@ -1,4 +1,4 @@
-//! Cena em execução: estado dos objetos, fusão da geometria estática, materiais na GPU e montagem de cada quadro.
+//! Running scene: object state, static geometry merging, GPU materials and assembly of each frame.
 use crate::geom::{self, MeshData, Vertex};
 use crate::gpu::{Draw, FogU, FrameU, Gpu, GpuMat, Instance, LightU, MatU, MAX_FOGS, MAX_LIGHTS, SHADOW_LAYERS};
 use crate::scene::{Delta, Frame, Kind, Material, Prim, Proj, Scene};
@@ -26,7 +26,7 @@ struct SkinJob {
     glb: Rc<geom::Glb>,
     prim: usize,
     first: u32,
-    /// malha desta parte (para a caixa acompanhar a pose)
+    /// mesh of this part (so the box follows the pose)
     mesh: usize,
     anim: Option<usize>,
     speed: f32,
@@ -49,9 +49,9 @@ enum Rend {
     Dyn(Vec<Src>),
     Text(HashMap<String, Src>),
     Rain { src: Src, drops: Vec<[f32; 5]> },
-    /// instâncias de uma malha só: matriz local de cada cópia (Alt+D / coleção instanciada do Blender)
+    /// instances of a single mesh: local matrix of each copy (Alt+D / Blender's instanced collection)
     Inst { parts: Vec<Src>, mats: Vec<Mat4> },
-    /// sistema de partículas pré-simulado ou carregado de cache `.lptc`
+    /// particle system pre-simulated or loaded from a `.lptc` cache
     Particles { parts: Vec<Src>, cache: crate::particles::ParticleCache },
 }
 
@@ -91,39 +91,39 @@ pub struct World {
     skin_jobs: Vec<SkinJob>,
     sim: Option<crate::physics::Sim>,
     prev_world: Vec<Mat4>,
-    /// path com borrão de movimento: matrizes, olho e alvo na abertura do obturador e sua duração (s)
+    /// path with motion blur: matrices, eye and target at shutter open and its duration (s)
     mb_open: Option<(Vec<Mat4>, Vec3, Vec3, f32)>,
     prev_cam: crate::scene::Cam,
     prev_sig: u64,
     have_prev: bool,
-    /// aviso de câmera panorâmica no raster já emitido (uma vez por execução)
+    /// panoramic camera warning in raster already emitted (once per run)
     proj_warned: bool,
-    /// motor "path": cópia da geometria em CPU (para a BVH), imagens por material e o traçador
+    /// "path" engine: CPU copy of the geometry (for the BVH), images per material and the tracer
     path: bool,
     cpu_v: Vec<Vertex>,
     cpu_i: Vec<u32>,
     pt_imgs: Vec<[Option<Rc<crate::pt::Img>>; 3]>,
-    /// objeto dono de cada triângulo dos lotes estáticos fundidos (u32::MAX = o dono é o do desenho)
+    /// owner object of each triangle of the merged static batches (u32::MAX = the owner is the draw's)
     tri_obj: Vec<u32>,
-    /// nomes dos materiais (passe `material`) e passes pedidos
+    /// material names (`material` pass) and requested passes
     pub mat_names: Vec<String>,
     aov: Vec<String>,
-    /// quando true (ex.: durante arraste interativo na GUI), pula o passe AOV para manter 60+ FPS
+    /// when true (e.g. during interactive dragging in the GUI), skips the AOV pass to keep 60+ FPS
     pub skip_aov: bool,
-    /// passes do último quadro renderizado, para o chamador gravar
+    /// passes of the last rendered frame, for the caller to write
     pub aov_out: Vec<crate::pt::AovImg>,
     pt: Option<crate::pt::Pt>,
     env_tex: tex::Env,
     skin_ver: u64,
-    /// WGSL dos grafos de nós (o path tracer é criado depois e precisa dele)
+    /// WGSL of the node graphs (the path tracer is created later and needs it)
     graph_wgsl: String,
-    /// valores atuais das entradas animadas dos grafos (buffer `ngp` nos dois motores) e o índice de cada uma
+    /// current values of the graphs' animated inputs (`ngp` buffer in both engines) and the index of each
     ngp: Vec<[f32; 4]>,
     ngp_ix: HashMap<(String, String, String), usize>,
-    /// mapeamento determinístico de nomes de grupos de luz para IDs (1..N; 0 = padrão)
+    /// deterministic mapping of light group names to IDs (1..N; 0 = default)
     light_groups: HashMap<String, u32>,
-    /// exportação (`load_opts(.., keep = true)`): malhas locais por objeto, texto por corpo, instâncias e imagens
-    /// de cada material (cor, normal, metal/rugosidade, emissão), alinhadas com `mats`
+    /// export (`load_opts(.., keep = true)`): local meshes per object, text per body, instances and images
+    /// of each material (color, normal, metal/roughness, emission), aligned with `mats`
     exp: Option<Exp>,
 }
 
@@ -147,7 +147,7 @@ fn local(s: &ObjState) -> Mat4 {
 
 fn mat_u(m: &Material, has_albedo: bool, has_bump: bool, has_emit_tex: bool, graph: Option<crate::nodes::Graph>) -> MatU {
     let p = m.plaster.unwrap_or([0.5; 3]);
-    // grafo com emissão e emit_k 0 (o padrão): força 1, senão a saída emit não acenderia; um quadro ainda pode zerar
+    // graph with emission and emit_k 0 (the default): strength 1, otherwise the emit output would not light up; a frame can still zero it
     let ek = match graph {
         Some(g) if g.sets & crate::nodes::F_EMIT != 0 && m.emit_k == 0.0 => 1.0,
         _ => m.emit_k,
@@ -158,7 +158,7 @@ fn mat_u(m: &Material, has_albedo: bool, has_bump: bool, has_emit_tex: bool, gra
         p0: [m.rough, m.metal, m.transm, m.tex_scale],
         p1: [m.bump, m.wet, if m.box_map { 1.0 } else { 0.0 }, if m.plaster.is_some() { 1.0 } else { 0.0 }],
         tint: [m.tint[0], m.tint[1], m.tint[2], if has_albedo { 1.0 } else { 0.0 }],
-        // w = raio do subsurface (m); o rgb é a cor do reboco (se houver)
+        // w = subsurface radius (m); rgb is the plaster color (if any)
         plaster: [p[0], p[1], p[2], m.sss_radius],
         f: [if has_bump { 1.0 } else { 0.0 }, 0.0, if has_emit_tex { 1.0 } else { 0.0 }, 0.0],
         flame: [0.0; 4],
@@ -176,18 +176,18 @@ impl World {
         Self::load_opts(sc, frames, base_dir, false)
     }
 
-    /// `keep`: guarda a geometria local de cada objeto e as imagens dos materiais, para `export`.
+    /// `keep`: keeps each object's local geometry and the material images, for `export`.
     pub fn load_opts(mut sc: Scene, frames: &[Frame], base_dir: &std::path::Path, keep: bool) -> anyhow::Result<World> {
         let t0 = std::time::Instant::now();
         // Expande presets PBR calibrados (`preset:*`), shaders inline (`Material.shader`) e posicionamento relacional (`Object.place`)
         crate::presets::expand_scene(&mut sc)?;
         crate::place::resolve_placements(&mut sc, base_dir)?;
-        // nós de material: cada grafo vira WGSL, compilado junto com os shaders dos dois motores
+        // material nodes: each graph becomes WGSL, compiled together with the shaders of both engines
         let graphs = {
             let mut names: Vec<&String> = sc.materials.keys().collect();
             names.sort();
             let list: Vec<(&String, &Material)> = names.into_iter().map(|k| (k, &sc.materials[k])).collect();
-            // entradas de nó que algum quadro muda (as curvas de `anim` já foram escritas nos quadros)
+            // node inputs that some frame changes (the `anim` curves were already written into the frames)
             let mut anim = crate::nodes::Anim::new();
             for f in frames {
                 for (m, d) in &f.mat {
@@ -200,7 +200,7 @@ impl World {
             }
             crate::nodes::compile(&list, &anim)?
         };
-        // valores das entradas animadas e onde cada uma fica em `ngp`
+        // values of the animated inputs and where each one sits in `ngp`
         let mut ngp: Vec<[f32; 4]> = graphs.params.iter().map(|p| p.init).collect();
         let ngp_ix: HashMap<(String, String, String), usize> = graphs.params.iter().enumerate().map(|(i, p)| ((p.mat.clone(), p.node.clone(), p.input.clone()), i)).collect();
         for f in frames {
@@ -211,7 +211,7 @@ impl World {
                         let dim = k.map(|k| graphs.params[k].dim).unwrap_or(1);
                         anyhow::ensure!(
                             dim == 3 || matches!(v, crate::scene::NVal::N(_)),
-                            "quadro {}: mat.{m}.nodes.{n}.{i} é um número, veio um vetor",
+                            "frame {}: mat.{m}.nodes.{n}.{i} is a number, got a vector",
                             f.f
                         );
                     }
@@ -236,7 +236,7 @@ impl World {
             if pp.is_absolute() { p.to_string() } else { base_dir.join(pp).to_string_lossy().to_string() }
         };
         let n = sc.objects.len();
-        // objetos usados como protótipo de instância: a malha deles é guardada uma vez, em espaço local
+        // objects used as instance prototypes: their mesh is kept once, in local space
         let used_src = {
             let mut u = vec![false; n];
             for o in &sc.objects {
@@ -248,7 +248,7 @@ impl World {
             }
             u
         };
-        // ---- estado inicial e o que muda ao longo dos quadros
+        // ---- initial state and what changes across frames
         let st: Vec<ObjState> = sc
             .objects
             .iter()
@@ -278,9 +278,9 @@ impl World {
                 light_groups.entry(g.clone()).or_insert(next_id);
             }
         }
-        let mut posed = vec![false; n];   // GLB com pose de ossos/morph em algum quadro: skinning por quadro
+        let mut posed = vec![false; n];   // GLB with a bone/morph pose in some frame: per-frame skinning
         let mut vis_key: Vec<String> = sc.objects.iter().map(|o| {
-            // câmera/sombra também separam lotes: cada desenho leva as suas bandeiras
+            // camera/shadow also split batches: each draw carries its own flags
             format!(
                 "{}{}{}{}",
                 if o.hide { "h" } else { "v" },
@@ -292,8 +292,8 @@ impl World {
         let mut bodies: Vec<Vec<String>> = st.iter().map(|s| vec![s.body.clone()]).collect();
         for (fi, f) in frames.iter().enumerate() {
             for (k, d) in &f.set {
-                let i: usize = k.parse().map_err(|_| anyhow::anyhow!("quadro {}: índice de objeto inválido {k}", f.f))?;
-                anyhow::ensure!(i < n, "quadro {}: objeto {i} não existe", f.f);
+                let i: usize = k.parse().map_err(|_| anyhow::anyhow!("frame {}: invalid object index {k}", f.f))?;
+                anyhow::ensure!(i < n, "frame {}: object {i} does not exist", f.f);
                 if d.loc.is_some() || d.rot.is_some() || d.scale.is_some() || d.path_offset.is_some() {
                     moves[i] = true;
                 }
@@ -330,18 +330,18 @@ impl World {
                 _ => {}
             }
         }
-        // curvas 3D (kind: "curve")
+        // 3D curves (kind: "curve")
         let mut curves: Vec<Option<crate::pathcurve::PathCurve>> = Vec::with_capacity(n);
         for (i, o) in sc.objects.iter().enumerate() {
             if let Kind::Curve { points, cyclic, resolution } = &o.kind {
                 let c = crate::pathcurve::PathCurve::from_input(points, *cyclic, *resolution)
-                    .map_err(|e| anyhow::anyhow!("objeto {i} (\"{}\"): {e:#}", o.name))?;
+                    .map_err(|e| anyhow::anyhow!("object {i} (\"{}\"): {e:#}", o.name))?;
                 curves.push(Some(c));
             } else {
                 curves.push(None);
             }
         }
-        // ordem topológica (pais + alvos de constraints antes dos dependentes) e "mexe" propagado
+        // topological order (parents + constraint targets before dependents) and propagated "moves"
         let parents: Vec<Option<usize>> = sc.objects.iter().map(|o| o.parent).collect();
         let cs_refs: Vec<&[crate::constraints::Constraint]> = sc.objects.iter().map(|o| o.constraints.as_slice()).collect();
         let order = crate::constraints::dep_order(n, &parents, &cs_refs)?;
@@ -369,12 +369,12 @@ impl World {
         for a in &sc.post.aov {
             anyhow::ensure!(crate::pt::AOV_NAMES.contains(&a.as_str()), "post.aov: \"{a}\" (use {:?})", crate::pt::AOV_NAMES);
         }
-        // geometria e imagens em CPU: para o path tracer e para os passes (AOV), que usam a mesma BVH
+        // CPU geometry and images: for the path tracer and for the passes (AOV), which use the same BVH
         let use_pt = sc.post.engine == "path" || !sc.post.aov.is_empty();
         let path = sc.post.engine == "path";
         if path {
-            // o que o motor path ainda não faz (relevo e normal map já fazem): avisa em vez de ignorar calado
-            // rótulos vêm da matriz de paridade (src/parity.rs), a mesma que gera a tabela do FORMATO.md
+            // what the path engine does not do yet (bump and normal map already work): warn instead of silently ignoring
+            // labels come from the parity matrix (src/parity.rs), the same one that generates the FORMATO.md table
             let mut ign: Vec<&str> = Vec::new();
             if sc.post.gi > 0.0 { ign.push(crate::parity::label("gi")); }
             if sc.objects.iter().any(|o| !o.vis.diffuse || !o.vis.glossy) { ign.push(crate::parity::label("vis_diffuse_glossy")); }
@@ -391,7 +391,7 @@ impl World {
                 eprintln!("{}", serde_json::json!({"ev": "warn", "msg": "ignorado no engine raster", "what": ign}));
             }
         }
-        anyhow::ensure!(path || sc.post.engine == "raster", "post.engine: \"{}\" (use \"raster\" ou \"path\")", sc.post.engine);
+        anyhow::ensure!(path || sc.post.engine == "raster", "post.engine: \"{}\" (use \"raster\" or \"path\")", sc.post.engine);
         let mut pt_imgs: Vec<[Option<Rc<crate::pt::Img>>; 3]> = Vec::new();
         let mut exp = Exp::default();
         let mut exp_rgba: HashMap<(String, usize), Rc<Vec<u8>>> = HashMap::new();
@@ -421,7 +421,7 @@ impl World {
             gmats.push(GpuMat { u, bind: gpu.mat_bind(&a.view, &b.view, &c.view, nearest), blend, nearest });
             mats.len() - 1
         };
-        // texturas de cada material (albedo, emissão, relevo: a ordem dos slots do nó `image`), para o `displace`
+        // textures of each material (albedo, emission, bump: the slot order of the `image` node), for `displace`
         let mut mat_tex: HashMap<String, [Rc<tex::Tex>; 3]> = HashMap::new();
         let mut names: Vec<&String> = sc.materials.keys().collect();
         names.sort();
@@ -430,7 +430,7 @@ impl World {
             let a = match &m.albedo_tex { Some(p) => cache.get(&gpu.dev, &gpu.q, &resolve(p), true)?, None => white.clone() };
             let b = match &m.bump_tex { Some(p) => cache.get(&gpu.dev, &gpu.q, &resolve(p), false)?, None => flat.clone() };
             let c = match &m.emit_tex { Some(p) => cache.get(&gpu.dev, &gpu.q, &resolve(p), true)?, None => white.clone() };
-            // com grafo, as texturas só entram pelo nó `image` (ficam ligadas, mas o caminho fixo não as aplica)
+            // with a graph, textures only come in through the `image` node (they stay bound, but the fixed path does not apply them)
             let g = graphs.graphs.get(name).copied();
             let fixed = g.is_none();
             let u = mat_u(m, fixed && m.albedo_tex.is_some(), fixed && m.bump_tex.is_some(), fixed && m.emit_tex.is_some(), g);
@@ -451,10 +451,10 @@ impl World {
         let default_mat = add_mat(mat_u(&serde_json::from_str::<Material>("{}")?, false, false, false, None), &white, &flat, &white, false, false, &mut mats, &mut gmats);
         pt_imgs.push([None, None, None]);
         exp.img.push([None, None, None, None]);
-        mat_names.push("(padrão)".into());
+        mat_names.push("(padrão)".into()); // output name kept: it is written to aov_ids.json and the golden refs
         let mid = |m: &Option<String>| m.as_ref().and_then(|x| mat_ix.get(x).copied()).unwrap_or(default_mat);
 
-        // ---- geometria: estática fundida por (material, visibilidade); dinâmica uma malha por objeto
+        // ---- geometry: static merged by (material, visibility); dynamic one mesh per object
         let mut all_v: Vec<Vertex> = Vec::new();
         let mut all_i: Vec<u32> = Vec::new();
         let mut meshes: Vec<MeshRange> = Vec::new();
@@ -470,7 +470,7 @@ impl World {
         let mut glb_mats: HashMap<(String, bool), Vec<usize>> = HashMap::new();
         let mut glb_tex: HashMap<(String, usize, bool), Rc<tex::Tex>> = HashMap::new();
         let mut glb_cpu: HashMap<(String, usize, bool), Rc<crate::pt::Img>> = HashMap::new();
-        // materiais de arquivo (GLB, MTL) → materiais da cena; texturas compartilhadas por (arquivo, imagem, sRGB)
+        // file materials (GLB, MTL) → scene materials; textures shared by (file, image, sRGB)
         let mut reg_mats = |src: &[geom::GlbMat], images: &[geom::GlbImage], p: &str, flame: Option<[f32; 4]>, label: &dyn Fn(usize) -> String,
                             mats: &mut Vec<MatU>, gmats: &mut Vec<GpuMat>, pt_imgs: &mut Vec<[Option<Rc<crate::pt::Img>>; 3]>, mat_names: &mut Vec<String>,
                             exp_img: &mut Vec<[Option<crate::export::ImgSrc>; 4]>| -> Vec<usize> {
@@ -529,7 +529,7 @@ impl World {
             }
             ids
         };
-        // arquivos importados (OBJ/PLY/STL): malha poligonal e materiais do MTL, por caminho
+        // imported files (OBJ/PLY/STL): polygon mesh and MTL materials, by path
         let mut imp_cache: HashMap<String, Rc<crate::import::Imported>> = HashMap::new();
         let mut imp_mats: HashMap<String, Vec<usize>> = HashMap::new();
         let mut imp_parts: HashMap<String, Rc<Vec<(u32, Rc<MeshData>)>>> = HashMap::new();
@@ -539,9 +539,9 @@ impl World {
         let mut dyn_mesh_cache: HashMap<String, usize> = HashMap::new();
         let mut skin_jobs: Vec<SkinJob> = Vec::new();
         let mut skinned_parts: Vec<Src> = Vec::new();
-        // malha local (na posição de repouso) dos objetos usados por `kind: "instance"`
+        // local mesh (in rest position) of the objects used by `kind: "instance"`
         let mut proto: Vec<Option<Vec<(Rc<MeshData>, usize)>>> = vec![None; n];
-        // avaliador da altura dos grafos na GPU: montado no primeiro `displace`
+        // GPU evaluator of graph heights: built at the first `displace`
         let height_eval: std::cell::RefCell<Option<crate::heighteval::HeightEval>> = Default::default();
         exp.parts = vec![Vec::new(); n];
         exp.text = vec![HashMap::new(); n];
@@ -554,13 +554,13 @@ impl World {
             ) || matches!(&o.kind, Kind::Glb { nla, ik, .. } if !nla.is_empty() || !ik.is_empty())
                 || posed[i];
             let is_static = !moves[i] && !other[i] && !rigged;
-            // (malha local, material, chave da malha para reaproveitar)
+            // (local mesh, material, mesh key for reuse)
             let mut parts: Vec<(Rc<MeshData>, usize, String)> = Vec::new();
             match &o.kind {
                 Kind::Mesh { mesh, mat, modifiers } => {
                     let height = |mat: &str, inp: &[crate::heighteval::HIn]| -> anyhow::Result<Vec<f32>> {
                         let g = graphs.graphs.get(mat).filter(|g| g.sets & crate::nodes::F_HEIGHT != 0).ok_or_else(|| {
-                            anyhow::anyhow!("displace: material \"{mat}\" não existe ou não liga \"height\" no grafo (nodes + out.height)")
+                            anyhow::anyhow!("displace: material \"{mat}\" does not exist or does not link \"height\" in the graph (nodes + out.height)")
                         })?;
                         let mut he = height_eval.borrow_mut();
                         let he = he.get_or_insert_with(|| crate::heighteval::HeightEval::new(&gpu, &graphs.wgsl, &ngp));
@@ -573,7 +573,7 @@ impl World {
                         let im = match imp_cache.get(&format!("{p}{up:?}")) {
                             Some(x) => x.clone(),
                             None => {
-                                let x = Rc::new(crate::import::load(&p, fmt, up).map_err(|e| anyhow::anyhow!("objeto \"{}\": {e:#}", o.name))?);
+                                let x = Rc::new(crate::import::load(&p, fmt, up).map_err(|e| anyhow::anyhow!("object \"{}\": {e:#}", o.name))?);
                                 for w in &x.warns {
                                     eprintln!("{}", serde_json::json!({"ev": "warn", "msg": format!("{path}: {w}")}));
                                 }
@@ -584,12 +584,12 @@ impl World {
                         if !imp_parts.contains_key(&key) {
                             let mut pm = im.mesh.clone();
                             if !modifiers.is_empty() {
-                                crate::modifiers::apply_with(&mut pm, modifiers, Some(&height)).map_err(|e| anyhow::anyhow!("objeto \"{}\": {e}", o.name))?;
+                                crate::modifiers::apply_with(&mut pm, modifiers, Some(&height)).map_err(|e| anyhow::anyhow!("object \"{}\": {e}", o.name))?;
                             }
                             let v: Vec<(u32, Rc<MeshData>)> = pm.mat_slots().into_iter().map(|k| (k, Rc::new(pm.to_meshdata_where(Some(k))))).collect();
                             imp_parts.insert(key.clone(), Rc::new(v));
                         }
-                        // `mat` do objeto vale para a malha toda; sem ele, os materiais do MTL (face sem `usemtl`: o padrão)
+                        // the object's `mat` applies to the whole mesh; without it, the MTL materials (face without `usemtl`: the default)
                         let ids = if mat.is_some() || im.mats.is_empty() {
                             Vec::new()
                         } else {
@@ -609,7 +609,7 @@ impl World {
                         if !modifiers.is_empty() && !prim_cache.contains_key(&key) {
                             let base = prim_mesh(mesh, &resolve);
                             let mut pm = crate::mesh::Mesh::from_meshdata(&base);
-                            crate::modifiers::apply_with(&mut pm, modifiers, Some(&height)).map_err(|e| anyhow::anyhow!("objeto \"{}\": {e}", o.name))?;
+                            crate::modifiers::apply_with(&mut pm, modifiers, Some(&height)).map_err(|e| anyhow::anyhow!("object \"{}\": {e}", o.name))?;
                             prim_cache.insert(key.clone(), Rc::new(pm.to_meshdata()));
                         }
                         let md = prim_cache
@@ -684,14 +684,14 @@ impl World {
                         (Kind::Glb { anim: Some(a), .. }, Some(r)) => r.find(a).map(Some).or(if posed[i] || !extra_anims.is_empty() { Some(None) } else { None }),
                         (Kind::Glb { nla, ik, .. }, Some(_)) if !nla.is_empty() || !ik.is_empty() || !extra_anims.is_empty() => Some(None),
                         (_, Some(_)) if posed[i] => Some(None),
-                        // shape keys com peso padrão ≠ 0: precisa do caminho com morph mesmo sem pose
+                        // shape keys with default weight ≠ 0: needs the morph path even without a pose
                         (_, Some(r)) if r.prims.iter().any(|p| !p.morph_pos.is_empty() && p.morph_default.iter().any(|w| *w != 0.0)) => Some(None),
                         _ => None,
                     };
                     for (pi, (md, mi)) in g.prims.iter().enumerate() {
                         let m = mi.and_then(|k| ids.get(k).copied()).unwrap_or(default_mat);
                         if let (Some(a), Kind::Glb { anim_speed, anim_offset, anim_loop, nla, ik, skinning, .. }) = (ai, &o.kind) {
-                            // malha própria deste objeto: os vértices mudam a cada quadro
+                            // this object's own mesh: the vertices change every frame
                             let mesh = push_mesh(md, &mut all_v, &mut all_i, &mut meshes);
                             skin_jobs.push(SkinJob {
                                 obj: i, glb: g.clone(), prim: pi, first: meshes[mesh].base as u32, mesh, anim: a,
@@ -724,7 +724,7 @@ impl World {
                         u.p0[3] = 1.0;
                         u.p1[2] = 0.0;
                         u.g[0] = 1.0;
-                        u.x = [0.0; 4];   // o texto usa só a cor do material, sem o grafo
+                        u.x = [0.0; 4];   // text uses only the material color, without the graph
                         let m = add_mat(u, &t, &flat, &white, false, false, &mut mats, &mut gmats);
                         pt_imgs.push([ti_cpu, None, None]);
                         exp.img.push([ti_exp, None, None, None]);
@@ -744,18 +744,18 @@ impl World {
                     continue;
                 }
                 Kind::Instance { of, grid, spacing, jitter, spin, seed } => {
-                    anyhow::ensure!(*of < i, "instância {i}: \"of\" ({of}) precisa apontar um objeto anterior");
+                    anyhow::ensure!(*of < i, "instance {i}: \"of\" ({of}) must point to an earlier object");
                     let src = proto[*of].clone().ok_or_else(|| anyhow::anyhow!(
-                        "instância {i}: objeto {of} não é uma malha (empty, luz, névoa, texto, chuva ou outra instância)"
+                        "instance {i}: object {of} is not a mesh (empty, light, fog, text, rain or another instance)"
                     ))?;
-                    // as cópias partem da posição do protótipo (o `loc/rot/scale` e os pais dele, no carregamento);
-                    // a grade é a deste objeto instanciado
+                    // the copies start from the prototype's position (its `loc/rot/scale` and parents, at load);
+                    // the grid is this instancing object's
                     let base = world[*of];
                     let places: Vec<Mat4> = placements(*grid, *spacing, *jitter, *spin, *seed)
                         .into_iter()
                         .map(|p| base * p)
                         .collect();
-                    anyhow::ensure!(places.len() <= 65536, "instância {i}: {} cópias (máx. 65536)", places.len());
+                    anyhow::ensure!(places.len() <= 65536, "instance {i}: {} copies (max 65536)", places.len());
                     let mut v = Vec::new();
                     for (k, (md, m)) in src.iter().enumerate() {
                         let mesh = *dyn_mesh_cache
@@ -779,8 +779,8 @@ impl World {
                     };
                     let mut v = Vec::new();
                     if let Some(of) = spec.of {
-                        anyhow::ensure!(of < i, "partículas {i}: \"of\" ({of}) precisa apontar um objeto anterior");
-                        let src = proto[of].clone().ok_or_else(|| anyhow::anyhow!("partículas {i}: objeto {of} não é uma malha"))?;
+                        anyhow::ensure!(of < i, "particles {i}: \"of\" ({of}) must point to an earlier object");
+                        let src = proto[of].clone().ok_or_else(|| anyhow::anyhow!("particles {i}: object {of} is not a mesh"))?;
                         for (k, (md, m)) in src.iter().enumerate() {
                             let mesh = *dyn_mesh_cache.entry(format!("ptc{i}#{k}")).or_insert_with(|| push_mesh(md, &mut all_v, &mut all_i, &mut meshes));
                             v.push(Src { mesh, mat: *m });
@@ -824,7 +824,7 @@ impl World {
         let mut batches = Vec::new();
         let mut owners: Vec<(u32, Vec<u32>)> = Vec::new();
         for ((m, _), (md, rep, objs)) in buckets {
-            // divide lotes enormes para o buffer de índices não estourar limites de draw
+            // split huge batches so the index buffer does not exceed draw limits
             let mesh = push_mesh(&md, &mut all_v, &mut all_i, &mut meshes);
             batches.push(Batch { src: Src { mesh, mat: m }, rep });
             owners.push((meshes[mesh].first / 3, objs));
@@ -1017,14 +1017,14 @@ impl World {
         }
     }
 
-    /// A cena no estado do último quadro aplicado (`frame`), para os exportadores: objetos visíveis com as malhas
-    /// locais (modificadores aplicados, esqueletos na pose do quadro) e a matriz de mundo, materiais e avisos.
-    /// Precisa de `load_opts(.., keep = true)`.
+    /// The scene in the state of the last applied frame (`frame`), for the exporters: visible objects with their
+    /// local meshes (modifiers applied, skeletons in the frame pose) and world matrix, materials and warnings.
+    /// Needs `load_opts(.., keep = true)`.
     pub fn export(&self, tq: f32) -> anyhow::Result<(crate::export::ExpScene, Vec<String>)> {
         use crate::export::{ExpMat, ExpObj, ExpScene, ImgSrc};
-        let ex = self.exp.as_ref().ok_or_else(|| anyhow::anyhow!("export: mundo carregado sem keep"))?;
+        let ex = self.exp.as_ref().ok_or_else(|| anyhow::anyhow!("export: world loaded without keep"))?;
         let mut warns: Vec<String> = Vec::new();
-        // (objeto, força de emissão do objeto quando ele a sobrepõe, como no desenho de `Rend::Dyn`)
+        // (object, the object's emission strength when it overrides it, as in the `Rend::Dyn` draw)
         let mut objs: Vec<(ExpObj, Option<f32>)> = Vec::new();
         for (i, o) in self.sc.objects.iter().enumerate() {
             let s = &self.st[i];
@@ -1035,12 +1035,12 @@ impl World {
             let skinned = self.skin_jobs.iter().any(|j| j.obj == i);
             let dyn_ek = matches!(self.rend[i], Rend::Dyn(_)) && !self.flame_obj[i] && s.emit_k >= 0.0;
             if self.flame_obj[i] {
-                warns.push(format!("objeto \"{}\": flame (chama pintada) não é exportada", o.name));
+                warns.push(format!("object \"{}\": flame (painted flame) is not exported", o.name));
             }
             let parts: Vec<(Rc<MeshData>, usize)>;
             let mut xf = vec![w];
             if let Some((p, places)) = &ex.inst[i] {
-                // como no desenho: matriz do objeto instância × posição de cada cópia
+                // as in the draw: instance object matrix × position of each copy
                 parts = p.clone();
                 xf = places.iter().map(|m| w * *m).collect();
             } else if let Some(p) = ex.text[i].get(&s.body) {
@@ -1056,7 +1056,7 @@ impl World {
             } else {
                 parts = ex.parts[i].clone();
                 if parts.is_empty() && matches!(o.kind, Kind::Rain { .. } | Kind::Fog { .. }) {
-                    warns.push(format!("objeto \"{}\": chuva e névoa não são exportadas", o.name));
+                    warns.push(format!("object \"{}\": rain and fog are not exported", o.name));
                 }
             }
             let parts: Vec<_> = parts.into_iter().filter(|(m, _)| !m.i.is_empty()).collect();
@@ -1064,11 +1064,11 @@ impl World {
                 objs.push((ExpObj { name: o.name.clone(), parts, xf }, dyn_ek.then_some(s.emit_k)));
             }
         }
-        anyhow::ensure!(!objs.is_empty(), "export: nada visível com malha neste quadro");
+        anyhow::ensure!(!objs.is_empty(), "export: nothing visible with a mesh in this frame");
         let mut imgs: Vec<ImgSrc> = Vec::new();
         let mut seen: HashMap<String, usize> = HashMap::new();
         let mut mats: Vec<ExpMat> = Vec::new();
-        // material da cena (índice em `self.mats`) com a força de emissão efetiva → material exportado
+        // scene material (index in `self.mats`) with the effective emission strength → exported material
         let mut made: HashMap<(usize, u32), usize> = HashMap::new();
         let mut warned = std::collections::HashSet::new();
         let mut out_objs = Vec::new();
@@ -1085,8 +1085,8 @@ impl World {
                 let name = self.mat_names[k].clone();
                 if warned.insert(k) {
                     let mut why: Vec<&str> = Vec::new();
-                    if u.x[0] > 0.0 { why.push("grafo de nós (sai o valor fixo; assar é o item 1.13)"); }
-                    if u.f[0] > 0.5 && u.f[1] < 0.5 { why.push("bump_tex de altura (glTF só tem mapa de normais)"); }
+                    if u.x[0] > 0.0 { why.push("node graph (the fixed value is exported; use `lampiao bake` to bake it)"); }
+                    if u.f[0] > 0.5 && u.f[1] < 0.5 { why.push("height bump_tex (glTF only has normal maps)"); }
                     if u.p1[2] > 0.5 { why.push("box_map"); }
                     if u.p1[3] > 0.5 { why.push("plaster"); }
                     if u.p1[1] > 0.0 { why.push("wet"); }
@@ -1094,11 +1094,11 @@ impl World {
                     if u.g[1] > 0.0 || u.g[2] > 0.5 { why.push("toon/unlit"); }
                     if u.g[3] > 0.0 { why.push("subsurface"); }
                     if !why.is_empty() {
-                        warns.push(format!("material \"{name}\": {} não entra(m) na exportação", why.join(", ")));
+                        warns.push(format!("material \"{name}\": {} not included in the export", why.join(", ")));
                     }
                 }
-                // cada imagem só vale se o material a usa: cor (tint.w), mapa de normais (f.x e f.y),
-                // metal/rugosidade (f.w), emissão (f.z, e só com força > 0)
+                // each image only counts if the material uses it: color (tint.w), normal map (f.x and f.y),
+                // metal/roughness (f.w), emission (f.z, and only with strength > 0)
                 let on = [u.tint[3] > 0.5, u.f[0] > 0.5 && u.f[1] > 0.5, u.f[3] > 0.5, u.f[2] > 0.5 && strength > 0.0];
                 let mut img = [None; 4];
                 for slot in 0..4 {
@@ -1114,7 +1114,7 @@ impl World {
                     }
                     img[slot] = Some(id);
                 }
-                // como no shader: com textura de emissão, emissão = textura × força (a cor `emit` não entra)
+                // as in the shader: with an emission texture, emission = texture × strength (the `emit` color does not count)
                 let emit = if img[3].is_some() { [strength; 3] } else { [u.emit[0] * strength, u.emit[1] * strength, u.emit[2] * strength] };
                 let name = if made.keys().any(|(m, _)| *m == k) { format!("{name}@{strength}") } else { name };
                 mats.push(ExpMat {
@@ -1137,8 +1137,8 @@ impl World {
         Ok((ExpScene { objs: out_objs, mats, imgs }, warns))
     }
 
-    /// Aplica as mudanças do quadro e, se `render`, devolve a imagem RGBA (w, h, bytes).
-    /// Objetos visíveis no estado atual (depois de aplicar o último quadro).
+    /// Applies the frame's changes and, if `render`, returns the RGBA image (w, h, bytes).
+    /// Visible objects in the current state (after applying the last frame).
     pub fn visible_count(&self) -> usize {
         self.st.iter().filter(|s| !s.hide).count()
     }
@@ -1169,7 +1169,7 @@ impl World {
             }
             self.world[i] = m;
         }
-        // assinatura de visibilidade: troca de cenário = corte (sem borrão entre planos)
+        // visibility signature: a set change = a cut (no blur between shots)
         let mut sig: u64 = 1469598103934665603;
         for (i, s) in self.st.iter().enumerate() {
             if s.hide {
@@ -1183,7 +1183,7 @@ impl World {
             || (prev_cam.lens - self.cam.lens).abs() > 1.0;
         self.prev_sig = sig;
         self.have_prev = true;
-        // path: cada amostra tem seu instante no obturador [f - mb, f]; aqui só a abertura
+        // path: each sample has its instant in the shutter [f - mb, f]; here only the opening
         self.mb_open = None;
         if self.path && mb > 0.0 && !cut && self.prev_world.len() == self.world.len() {
             let u0 = 1.0 - mb;
@@ -1196,7 +1196,7 @@ impl World {
         if !render {
             return None;
         }
-        // esqueletos: pose do quadro (uma vez por quadro, mesmo com borrão de movimento)
+        // skeletons: frame pose (once per frame, even with motion blur)
         let tq = f.t.unwrap_or(f.f as f32 / self.sc.fps);
         for j in &self.skin_jobs {
             let s = &self.st[j.obj];
@@ -1204,8 +1204,8 @@ impl World {
                 continue;
             }
             if let Some(v) = skin_of(s, j, tq, &self.world) {
-                // a caixa do desenho passa a ser a da pose: é ela que deixa cortar o personagem das
-                // camadas de sombra que não o enxergam (a caixa do arquivo é a da pose de repouso)
+                // the draw's box becomes the pose's: it is what lets the character be culled from the
+                // shadow layers that cannot see it (the file's box is the rest pose's)
                 let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
                 for x in &v {
                     let p = Vec3::from(x.pos);
@@ -1226,7 +1226,7 @@ impl World {
         }
         let n = if mb > 0.0 && !cut && !self.path { self.sc.post.mb_samples.clamp(2, 32) } else { 1 };
         let t = f.t.unwrap_or(f.f as f32 / self.sc.fps);
-        // valores em px escritos para a largura da cena; um quadro com outra largura (capa, `look`) os escala
+        // px values written for the scene width; a frame with another width (cover, `look`) scales them
         let ref_w = self.sc.comp_ref_width.unwrap_or(self.sc.width).max(1);
         let apply_comp = move |res: Option<(u32, u32, crate::gpu::Pix)>, nodes: &[crate::compositor::CompNode]| {
             res.map(|(w, h, p)| (w, h, crate::compositor::apply(p, w, h, nodes, w as f32 / ref_w as f32)))
@@ -1241,7 +1241,7 @@ impl World {
         let (e1, g1) = (Vec3::from(self.cam.pos), Vec3::from(self.cam.target));
         let mut res = None;
         for s in 0..n {
-            // obturador terminando no quadro: [f - mb, f]
+            // shutter ending at the frame: [f - mb, f]
             let u = 1.0 - mb * (1.0 - (s as f32 + 0.5) / n as f32);
             for i in 0..cur.len() {
                 self.world[i] = lerp_m(&self.prev_world[i], &cur[i], u);
@@ -1256,11 +1256,11 @@ impl World {
         let sc = &self.sc;
         let (w, h) = (f.width.unwrap_or(sc.width), f.height.unwrap_or(sc.height));
         let ss = sc.ss.clamp(1, 2);
-        // ---- câmera (sensor 36 mm no lado maior, como o Blender em AUTO)
+        // ---- camera (36 mm sensor on the longer side, like Blender in AUTO)
         let cam = &self.cam;
         if cam.projection != Proj::Persp && !self.proj_warned {
             self.proj_warned = true;
-            eprintln!("{{\"ev\":\"warn\",\"msg\":\"câmera panorâmica ({}) só é suportada no motor path; o raster usou perspectiva\",\"frame\":{}}}",
+            eprintln!("{{\"ev\":\"warn\",\"msg\":\"panoramic camera ({}) is only supported by the path engine; raster used perspective\",\"frame\":{}}}",
                 match cam.projection { Proj::Equirect => "equirect", Proj::Fisheye => "fisheye", Proj::Persp => "persp" }, f.f);
         }
         let aspect = w as f32 / h as f32;
@@ -1272,7 +1272,7 @@ impl World {
         let vp = proj * view;
         let fwd = (tgt - eye).normalize_or_zero();
 
-        // ---- instâncias e desenhos
+        // ---- instances and draws
         let mut inst: Vec<Instance> = Vec::new();
         let mut draws: Vec<Draw> = Vec::new();
         let ident = Mat4::IDENTITY.to_cols_array_2d();
@@ -1281,7 +1281,7 @@ impl World {
             let mr = &meshes[src.mesh];
             let k = inst.len() as u32;
             inst.push(Instance { m: m.to_cols_array_2d(), prm });
-            let (lo, hi) = caixa_no_mundo(mr.lo, mr.hi, &m);
+            let (lo, hi) = box_in_world(mr.lo, mr.hi, &m);
             let d = Draw { first_index: mr.first, index_count: mr.count, base_vertex: mr.base, mat: src.mat, inst: k..k + 1, shadow, cam, lo, hi, obj };
             if gm[src.mat].blend {
                 transp.push((m.transform_point3(mr.center).distance(eye), d));
@@ -1317,7 +1317,7 @@ impl World {
                     }
                 }
                 Rend::Inst { parts, mats } => {
-                    // uma chamada por parte, com todas as cópias num intervalo de instâncias só (instancing de verdade)
+                    // one call per part, with all copies in a single instance range (real instancing)
                     for src in parts {
                         let mr = &self.meshes[src.mesh];
                         let k0 = inst.len() as u32;
@@ -1325,14 +1325,14 @@ impl World {
                         for m in mats {
                             let wm = self.world[i] * *m;
                             inst.push(Instance { m: wm.to_cols_array_2d(), prm: [src.mat as f32, -1.0, 0.0, vis.bits()] });
-                            let (a, b) = caixa_no_mundo(mr.lo, mr.hi, &wm);
+                            let (a, b) = box_in_world(mr.lo, mr.hi, &wm);
                             lo = lo.min(a);
                             hi = hi.max(b);
                         }
                         let k1 = inst.len() as u32;
                         let d = Draw { first_index: mr.first, index_count: mr.count, base_vertex: mr.base, mat: src.mat, inst: k0..k1, shadow: vis.shadow, cam: vis.cam, lo, hi, obj: i as u32 };
                         if self.gmats[src.mat].blend {
-                            // vidro/transparente: ordena pelo centro do arranjo (a origem do objeto)
+                            // glass/transparent: sort by the arrangement's center (the object origin)
                             transp.push((self.world[i].transform_point3(Vec3::ZERO).distance(eye), d));
                         } else {
                             draws.push(d);
@@ -1349,7 +1349,7 @@ impl World {
                         inst.push(Instance { m: m.to_cols_array_2d(), prm: [src.mat as f32, -1.0, 0.0, vis.bits()] });
                     }
                     let k1 = inst.len() as u32;
-                    // gota não lança sombra: a caixa guardada é só a da malha
+                    // a drop casts no shadow: the stored box is only the mesh's
                     draws.push(Draw { first_index: mr.first, index_count: mr.count, base_vertex: mr.base, mat: src.mat, inst: k0..k1, shadow: false, cam: vis.cam, lo: mr.lo, hi: mr.hi, obj: i as u32 });
                 }
                 Rend::Particles { parts, cache } => {
@@ -1362,7 +1362,7 @@ impl World {
                                 for &p in ps {
                                     let wm = crate::particles::instance_mat(self.world[i], p);
                                     inst.push(Instance { m: wm.to_cols_array_2d(), prm: [src.mat as f32, -1.0, 0.0, vis.bits()] });
-                                    let (a, b) = caixa_no_mundo(mr.lo, mr.hi, &wm);
+                                    let (a, b) = box_in_world(mr.lo, mr.hi, &wm);
                                     lo = lo.min(a);
                                     hi = hi.max(b);
                                 }
@@ -1383,7 +1383,7 @@ impl World {
         transp.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         draws.extend(transp.into_iter().map(|x| x.1));
 
-        // ---- luzes e sombras
+        // ---- lights and shadows
         struct L {
             u: LightU,
             kind: u32,
@@ -1409,7 +1409,7 @@ impl World {
                 let (kind, inten) = match ltype.as_str() {
                     "SUN" => (2u32, c * s.energy),
                     "SPOT" => (1, c * s.energy / (4.0 * std::f32::consts::PI)),
-                    "AREA" => (3, c * s.energy / std::f32::consts::PI), // emissor lambertiano: I = P/π
+                    "AREA" => (3, c * s.energy / std::f32::consts::PI), // Lambertian emitter: I = P/π
                     _ => (0, c * s.energy / (4.0 * std::f32::consts::PI)),
                 };
                 let lum = inten.dot(Vec3::new(0.2126, 0.7152, 0.0722));
@@ -1417,7 +1417,7 @@ impl World {
                 let imp = if kind == 2 { 1e9 * lum } else { lum / (d2 + 1.0) };
                 let cos_half = (spot * 0.5).cos();
                 if kind != 2 && d2 < 900.0 {
-                    // luz indireta falsa: proporcional à potência que sai de fato (spot = só a fração do cone)
+                    // fake indirect light: proportional to the power actually emitted (spot = only the cone fraction)
                     let frac = if kind == 1 { (1.0 - cos_half) * 0.5 } else if kind == 3 { 0.125 } else { 1.0 };
                     bounce += inten * frac / (d2 + 4.0);
                 }
@@ -1455,7 +1455,7 @@ impl World {
         ls.sort_by(|a, b| b.imp.partial_cmp(&a.imp).unwrap_or(std::cmp::Ordering::Equal));
         ls.truncate(MAX_LIGHTS);
         if self.path {
-            // luzes do path tracer: col.w = 0 faz sombra, -2 não faz
+            // path tracer lights: col.w = 0 casts shadows, -2 does not
             let pl: Vec<LightU> = ls.iter().map(|l| { let mut u = l.u; u.col[3] = if l.shadow { 0.0 } else { -2.0 }; u }).collect();
             let img = self.draw_path(f, eye, tgt, w, h, &inst, &draws, &pl, true);
             return Some((w, h, img.unwrap_or(crate::gpu::Pix::U8(Vec::new()))));
@@ -1490,7 +1490,7 @@ impl World {
             }
         }
         let mut lights: Vec<LightU> = ls.iter().map(|l| l.u).collect();
-        // ---- oclusão do céu: mapas ortográficos vindos de direções do céu (tipo 4, sem luz própria)
+        // ---- sky occlusion: orthographic maps from sky directions (type 4, no light of their own)
         let np = sc.post.sky_probes.min(12) as usize;
         if self.env[0] > 0.0 && np > 0 {
             let focus = eye + fwd * 6.0;
@@ -1499,7 +1499,7 @@ impl World {
                 if smats.len() >= SHADOW_LAYERS as usize || lights.len() >= MAX_LIGHTS {
                     break;
                 }
-                let hi = k * 3 >= np * 2; // ~1/3 das direções mais altas
+                let hi = k * 3 >= np * 2; // ~1/3 of the highest directions
                 let (el, n_ring, j) = if hi { (68f32, np - np * 2 / 3, k - np * 2 / 3) } else { (32f32, np * 2 / 3, k) };
                 let az = (j as f32 + if hi { 0.5 } else { 0.0 }) / n_ring.max(1) as f32 * std::f32::consts::TAU;
                 let el = el.to_radians();
@@ -1511,22 +1511,22 @@ impl World {
             }
         }
 
-        // ---- cada camada de sombra só redesenha o que a sua projeção pode enxergar. Com luz pontual
-        // (6 faces) e `sky_probes` a cena inteira é redesenhada dezenas de vezes por quadro, e o que está
-        // fora do mapa não apareceria nele de jeito nenhum.
+        // ---- each shadow layer only redraws what its projection can see. With a point light
+        // (6 faces) and `sky_probes` the whole scene is redrawn dozens of times per frame, and what is
+        // outside the map would never show up in it anyway.
         let mut shadow_draws: Vec<Vec<Draw>> = Vec::with_capacity(smats.len());
         for m in &smats {
-            let planos = planos_de_recorte(m);
-            let mut lista = Vec::new();
+            let planes = planos_de_recorte(m);
+            let mut list = Vec::new();
             for d in &draws {
-                if d.shadow && !self.gmats[d.mat].blend && !caixa_fora(&planos, d.lo, d.hi) {
-                    lista.push(d.clone());
+                if d.shadow && !self.gmats[d.mat].blend && !box_outside(&planes, d.lo, d.hi) {
+                    list.push(d.clone());
                 }
             }
-            shadow_draws.push(lista);
+            shadow_draws.push(list);
         }
 
-        // ---- névoa: caixas visíveis (AABB no mundo), as mais densas primeiro
+        // ---- fog: visible boxes (world AABB), densest first
         let (nf, fu) = self.collect_fogs();
         let dawn = sc.world.dawn_color.unwrap_or([0.55, 0.62, 0.72]);
         let b = bounce * sc.post.bounce;
@@ -1560,7 +1560,7 @@ impl World {
             fxu.dof = [zf, scale, 24.0 * ss as f32, 1.0];
         }
         let gi_strength = if sc.post.gi_mode.eq_ignore_ascii_case("sdf") && sc.post.gi > 0.0 {
-            // Modo SDF/SHaRC multi-bounce aproximado: amplifica o retorno indireto difuso mantendo estabilidade
+            // Approximate SDF/SHaRC multi-bounce mode: amplifies the diffuse indirect return while staying stable
             (sc.post.gi * 1.45).min(2.0)
         } else {
             sc.post.gi
@@ -1570,7 +1570,7 @@ impl World {
             return None;
         }
         if !self.aov.is_empty() && !self.skip_aov {
-            // passes do raster: mesma geometria do último sub-quadro, pela BVH do path tracer
+            // raster passes: same geometry as the last sub-frame, through the path tracer's BVH
             self.draw_path(f, eye, tgt, w, h, &inst, &draws, &[], false);
         }
         Some((w, h, img))
@@ -1578,8 +1578,8 @@ impl World {
 }
 
 impl World {
-    /// Motor "path": junta a geometria do quadro (as mesmas instâncias do raster), refaz a BVH só se algo mudou
-    /// e traça `post.samples` caminhos por pixel.
+    /// "path" engine: gathers the frame's geometry (the same instances as raster), rebuilds the BVH only if something changed
+    /// and traces `post.samples` paths per pixel.
     #[allow(clippy::too_many_arguments)]
     fn draw_path(&mut self, f: &Frame, eye: Vec3, tgt: Vec3, w: u32, h: u32, inst: &[Instance], draws: &[Draw], lights: &[LightU], beauty: bool) -> Option<crate::gpu::Pix> {
         if self.pt.is_none() {
@@ -1594,7 +1594,7 @@ impl World {
         let pieces: Vec<crate::pt::Piece> = draws
             .iter()
             .map(|d| {
-                // matriz fechamento → abertura do dono (só quem se moveu)
+                // shutter close → open matrix of the owner (only those that moved)
                 let mot = self.mb_open.as_ref().zip(self.world.get(d.obj as usize)).and_then(|((open, ..), cur)| {
                     let m = open[d.obj as usize] * cur.inverse();
                     (m.is_finite() && !m.abs_diff_eq(Mat4::IDENTITY, 1e-6)).then_some(m)
@@ -1606,7 +1606,7 @@ impl World {
                 crate::pt::Piece { first_index: d.first_index, index_count: d.index_count, base_vertex: d.base_vertex, inst: d.inst.clone(), cam: d.cam, shadow: d.shadow, holdout, shadow_catcher, light_group, obj: d.obj, mot }
             })
             .collect();
-        // assinatura da geometria: instâncias (matriz + material/emissão), faixas e versão do skinning
+        // geometry signature: instances (matrix + material/emission), ranges and skinning version
         let mut sig: u64 = 1469598103934665603;
         let mut mix = |b: &[u8]| {
             for &x in b {
@@ -1703,7 +1703,7 @@ impl World {
         img
     }
 
-    /// Caixas de névoa/volume visíveis (AABB no mundo), ordenadas da mais densa para a menos densa.
+    /// Visible fog/volume boxes (world AABB), sorted from densest to least dense.
     fn collect_fogs(&self) -> (usize, [FogU; MAX_FOGS]) {
         let mut fogs: Vec<(f32, FogU)> = Vec::new();
         for (i, o) in self.sc.objects.iter().enumerate() {
@@ -1745,13 +1745,13 @@ impl World {
     }
 }
 
-/// near do mapa de sombra = raio da luz (mín. 4 mm, máx. 5 cm): o que fica dentro da esfera da luz não faz sombra,
-/// como no Cycles, onde a esfera de raio R "vaza" por cascas finas (por exemplo, a chama em volta da luz de uma vela).
+/// shadow map near = light radius (min 4 mm, max 5 cm): what is inside the light's sphere casts no shadow,
+/// as in Cycles, where a sphere of radius R "leaks" through thin shells (for example, the flame around a candle light).
 pub fn shadow_near(r: f32) -> f32 {
     r.clamp(0.004, 0.05)
 }
 
-/// Índice do look na LUT do AgX (tools/gerar_lut_agx.py: LOOKS).
+/// Index of the look in the AgX LUT (tools/gerar_lut_agx.py: LOOKS).
 pub fn look_index(l: &str) -> f32 {
     match l {
         "khronos_neutral" | "pbr_neutral" => -1.0,
@@ -1761,23 +1761,23 @@ pub fn look_index(l: &str) -> f32 {
         "agx_medium_low_contrast" => 4.0,
         "agx_low_contrast" => 5.0,
         "standard" => 6.0,
-        _ => 1.0, // agx_punchy (padrão)
+        _ => 1.0, // agx_punchy (default)
     }
 }
 
-/// Planos do volume de recorte de uma matriz mundo→clip, na forma `n·p + d >= 0` para o que está dentro.
-/// Vale para os mapas de sombra e para a câmera: o lampião usa profundidade 0..1 (reversa infinita na
-/// câmera: perto em z = w, longe em z = 0), então `0 <= z <= w`.
+/// Clip volume planes of a world→clip matrix, in the form `n·p + d >= 0` for what is inside.
+/// Works for shadow maps and for the camera: Lampião uses 0..1 depth (reversed infinite for the
+/// camera: near at z = w, far at z = 0), so `0 <= z <= w`.
 fn planos_de_recorte(m: &Mat4) -> [glam::Vec4; 6] {
     let linha = |i: usize| glam::Vec4::new(m.col(0)[i], m.col(1)[i], m.col(2)[i], m.col(3)[i]);
     let (r0, r1, r2, r3) = (linha(0), linha(1), linha(2), linha(3));
     [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2]
 }
 
-/// `true` só quando a caixa está inteiramente fora do volume — aí nada dela pode aparecer.
-fn caixa_fora(planos: &[glam::Vec4; 6], lo: Vec3, hi: Vec3) -> bool {
-    for p in planos {
-        // canto mais adiantado no sentido do plano: se ele ficou para trás, a caixa toda ficou
+/// `true` only when the box is entirely outside the volume — then none of it can show up.
+fn box_outside(planes: &[glam::Vec4; 6], lo: Vec3, hi: Vec3) -> bool {
+    for p in planes {
+        // the corner furthest along the plane normal: if it is behind, the whole box is
         let q = Vec3::new(if p.x >= 0.0 { hi.x } else { lo.x }, if p.y >= 0.0 { hi.y } else { lo.y }, if p.z >= 0.0 { hi.z } else { lo.z });
         if p.x * q.x + p.y * q.y + p.z * q.z + p.w < -1e-6 {
             return true;
@@ -1786,9 +1786,9 @@ fn caixa_fora(planos: &[glam::Vec4; 6], lo: Vec3, hi: Vec3) -> bool {
     false
 }
 
-/// Caixa alinhada aos eixos da malha depois da matriz do objeto: 8 cantos transformados, o que continua
-/// conservador com rotação (a caixa cresce em vez de cortar).
-fn caixa_no_mundo(lo: Vec3, hi: Vec3, m: &Mat4) -> (Vec3, Vec3) {
+/// Axis-aligned box of the mesh after the object matrix: 8 transformed corners, which stays
+/// conservative under rotation (the box grows instead of clipping).
+fn box_in_world(lo: Vec3, hi: Vec3, m: &Mat4) -> (Vec3, Vec3) {
     let (mut a, mut b) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     for i in 0..8 {
         let p = Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
@@ -1799,8 +1799,8 @@ fn caixa_no_mundo(lo: Vec3, hi: Vec3, m: &Mat4) -> (Vec3, Vec3) {
     (a, b)
 }
 
-/// Matrizes das cópias de uma instância: grade centrada na origem do objeto, com deslocamento e giro
-/// determinísticos (mesma semente = mesma cena, como o Randomize do Blender com seed).
+/// Matrices of an instance's copies: a grid centered on the object origin, with deterministic offset and
+/// rotation (same seed = same scene, like Blender's Randomize with a seed).
 fn placements(grid: [u32; 3], spacing: [f32; 3], jitter: f32, spin: f32, seed: u32) -> Vec<Mat4> {
     let g = [grid[0].max(1), grid[1].max(1), grid[2].max(1)];
     let mut out = Vec::with_capacity((g[0] as usize) * (g[1] as usize) * (g[2] as usize));
@@ -1837,42 +1837,42 @@ fn placements(grid: [u32; 3], spacing: [f32; 3], jitter: f32, spin: f32, seed: u
 mod tests {
     use super::*;
 
-    /// Câmera como em `draw`: reversa infinita, 50 mm.
+    /// Camera as in `draw`: reversed infinite, 50 mm.
     fn camera(eye: Vec3, tgt: Vec3) -> Mat4 {
         Mat4::perspective_infinite_reverse_rh(0.8, 1.5, 0.02) * Mat4::look_at_rh(eye, tgt, Vec3::Z)
     }
 
     #[test]
     fn caixa_atras_da_camera_e_descartada() {
-        let planos = planos_de_recorte(&camera(Vec3::new(0.0, 0.0, 1.6), Vec3::new(0.0, 1.0, 1.6)));
-        assert!(!caixa_fora(&planos, Vec3::new(-0.5, 3.0, 1.0), Vec3::new(0.5, 4.0, 2.2)), "à frente tem que ficar");
-        assert!(caixa_fora(&planos, Vec3::new(-0.5, -3.0, 1.0), Vec3::new(0.5, -2.0, 2.2)), "atrás tem que sair");
-        assert!(caixa_fora(&planos, Vec3::new(50.0, 3.0, 1.0), Vec3::new(51.0, 4.0, 2.2)), "lado tem que sair");
-        assert!(!caixa_fora(&planos, Vec3::splat(-10.0), Vec3::splat(10.0)), "caixa que contém a câmera fica");
+        let planes = planos_de_recorte(&camera(Vec3::new(0.0, 0.0, 1.6), Vec3::new(0.0, 1.0, 1.6)));
+        assert!(!box_outside(&planes, Vec3::new(-0.5, 3.0, 1.0), Vec3::new(0.5, 4.0, 2.2)), "in front must stay");
+        assert!(box_outside(&planes, Vec3::new(-0.5, -3.0, 1.0), Vec3::new(0.5, -2.0, 2.2)), "behind must be culled");
+        assert!(box_outside(&planes, Vec3::new(50.0, 3.0, 1.0), Vec3::new(51.0, 4.0, 2.2)), "to the side must be culled");
+        assert!(!box_outside(&planes, Vec3::splat(-10.0), Vec3::splat(10.0)), "a box containing the camera stays");
     }
 
     #[test]
     fn mapa_de_sombra_ortografico_descarta_o_que_esta_fora() {
-        // sol: caixa de ±30 em volta do foco, olho 150 atrás da direção da luz
+        // sun: ±30 box around the focus, eye 150 behind along the light direction
         let m = Mat4::orthographic_rh(-30.0, 30.0, -30.0, 30.0, 0.1, 300.0) * Mat4::look_to_rh(Vec3::new(0.0, 0.0, 150.0), -Vec3::Z, Vec3::Y);
-        let planos = planos_de_recorte(&m);
-        assert!(!caixa_fora(&planos, Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0)));
-        assert!(caixa_fora(&planos, Vec3::new(100.0, -1.0, -1.0), Vec3::new(101.0, 1.0, 1.0)), "fora do quadro");
-        assert!(caixa_fora(&planos, Vec3::new(-1.0, -1.0, -400.0), Vec3::new(1.0, 1.0, -401.0)), "além do plano distante");
+        let planes = planos_de_recorte(&m);
+        assert!(!box_outside(&planes, Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0)));
+        assert!(box_outside(&planes, Vec3::new(100.0, -1.0, -1.0), Vec3::new(101.0, 1.0, 1.0)), "outside the frame");
+        assert!(box_outside(&planes, Vec3::new(-1.0, -1.0, -400.0), Vec3::new(1.0, 1.0, -401.0)), "beyond the far plane");
     }
 
     #[test]
-    fn caixa_no_mundo_cobre_os_cantos_girados() {
+    fn box_in_world_cobre_os_cantos_girados() {
         let (lo, hi) = (Vec3::new(-1.0, -2.0, -3.0), Vec3::new(1.0, 2.0, 3.0));
-        assert_eq!(caixa_no_mundo(lo, hi, &Mat4::IDENTITY), (lo, hi));
+        assert_eq!(box_in_world(lo, hi, &Mat4::IDENTITY), (lo, hi));
         let t = Vec3::new(10.0, 0.0, 0.0);
-        assert_eq!(caixa_no_mundo(lo, hi, &Mat4::from_translation(t)), (lo + t, hi + t));
+        assert_eq!(box_in_world(lo, hi, &Mat4::from_translation(t)), (lo + t, hi + t));
         let m = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_4);
-        let (a, b) = caixa_no_mundo(lo, hi, &m);
+        let (a, b) = box_in_world(lo, hi, &m);
         for i in 0..8 {
             let p = Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
             let w = m.transform_point3(p);
-            assert!(w.cmpge(a).all() && w.cmple(b).all(), "canto {i} ficou fora da caixa");
+            assert!(w.cmpge(a).all() && w.cmple(b).all(), "corner {i} ended up outside the box");
         }
     }
 
@@ -1885,13 +1885,13 @@ mod tests {
         let a = placements([2, 2, 1], [1.0; 3], 0.0, 0.0, 5);
         let b = placements([2, 2, 1], [1.0; 3], 0.0, 0.0, 6);
         for (x, y) in a.iter().zip(&b) {
-            assert_eq!(x.to_cols_array(), y.to_cols_array(), "sem jitter a semente não muda nada");
+            assert_eq!(x.to_cols_array(), y.to_cols_array(), "without jitter the seed changes nothing");
         }
         let c = placements([2, 2, 1], [1.0; 3], 0.2, 0.0, 5);
-        assert_ne!(a[0].to_cols_array(), c[0].to_cols_array(), "jitter desloca as cópias");
+        assert_ne!(a[0].to_cols_array(), c[0].to_cols_array(), "jitter moves the copies");
         let d = placements([1, 1, 1], [1.0; 3], 0.0, 0.5, 5);
         assert_eq!(d.len(), 1);
-        assert_ne!(d[0].to_cols_array(), Mat4::IDENTITY.to_cols_array(), "spin gira a cópia única");
+        assert_ne!(d[0].to_cols_array(), Mat4::IDENTITY.to_cols_array(), "spin rotates the single copy");
     }
 
     #[test]
@@ -1904,7 +1904,7 @@ mod tests {
     }
 }
 
-/// Malha de uma primitiva (ou malha bruta; arquivo ruim vira malha vazia com aviso).
+/// Mesh of a primitive (or raw mesh; a bad file becomes an empty mesh with a warning).
 fn prim_mesh(mesh: &Prim, resolve: &dyn Fn(&str) -> String) -> MeshData {
     match mesh {
         Prim::Box { size } => geom::make_box(*size),
@@ -1914,15 +1914,15 @@ fn prim_mesh(mesh: &Prim, resolve: &dyn Fn(&str) -> String) -> MeshData {
         Prim::QuadSphere { r, segs } => geom::make_quad_sphere(*r, *segs),
         Prim::Rock { radius, seed, detail, fractures } => geom::make_rock(*radius, *seed, *detail, *fractures),
         Prim::Raw { path } => geom::load_raw(&resolve(path)).unwrap_or_else(|e| {
-            eprintln!("{{\"ev\":\"warn\",\"msg\":\"malha {path}: {e}\"}}");
+            eprintln!("{{\"ev\":\"warn\",\"msg\":\"mesh {path}: {e}\"}}");
             MeshData::default()
         }),
-        // importados vão pela malha poligonal (`import.rs`), não por aqui
+        // imported files go through the polygon mesh (`import.rs`), not through here
         Prim::Obj { .. } | Prim::Ply { .. } | Prim::Stl { .. } | Prim::Usda { .. } | Prim::Fbx { .. } => MeshData::default(),
     }
 }
 
-/// Vértices da parte `j` na pose do quadro (tempo `tq`), no espaço do objeto.
+/// Vertices of part `j` in the frame pose (time `tq`), in object space.
 fn skin_of(s: &ObjState, j: &SkinJob, tq: f32, world: &[Mat4]) -> Option<Vec<Vertex>> {
     let r = j.glb.rig.as_ref()?;
     let at = s.anim_t.unwrap_or(tq * j.speed + j.offset);

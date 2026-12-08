@@ -1,6 +1,6 @@
-//! Ferramentas de inspeção, validação geométrica (`check`), medição espacial (`measure`),
-//! resumo de cena (`inspect`) e preparação de estúdio (`stage`) em Rust puro.
-//! Todas avaliam a cena sem precisar de GPU (`World::load_opts(..., true)` + `w.export`).
+//! Inspection tools, geometry validation (`check`), spatial measurement (`measure`),
+//! scene summary (`inspect`) and studio setup (`stage`) in pure Rust.
+//! All of them evaluate the scene without a GPU (`World::load_opts(..., true)` + `w.export`).
 
 use crate::export::ExpScene;
 use crate::{curves, scene, world};
@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-// ------------------------------------------------------------------ avaliação comum
+// ------------------------------------------------------------------ shared evaluation
 
 pub struct EvalCtx {
     pub scene: scene::Scene,
@@ -21,20 +21,20 @@ pub struct EvalCtx {
 
 pub fn eval_scene(scene_path: &str, frames_path: Option<&str>, want_frame: Option<i64>) -> Result<EvalCtx> {
     let sc: scene::Scene =
-        serde_json::from_str(&std::fs::read_to_string(scene_path).with_context(|| format!("lendo {scene_path}"))?)
+        serde_json::from_str(&std::fs::read_to_string(scene_path).with_context(|| format!("reading {scene_path}"))?)
             .map_err(|e| anyhow::anyhow!("{scene_path}: {e}"))?;
     let mut frames = match frames_path {
         Some(fp) => scene::load_frames(fp)?,
         None => vec![serde_json::from_str::<scene::Frame>(r#"{"f": 1}"#)?],
     };
-    anyhow::ensure!(!frames.is_empty(), "frames.jsonl sem quadros");
+    anyhow::ensure!(!frames.is_empty(), "frames.jsonl has no frames");
     curves::apply(&sc, &mut frames)?;
     let fps = sc.fps;
     let n = match want_frame {
         Some(w) => frames
             .iter()
             .position(|f| f.f == w)
-            .ok_or_else(|| anyhow::anyhow!("--frame {w}: quadro não existe em frames.jsonl"))?,
+            .ok_or_else(|| anyhow::anyhow!("--frame {w}: frame does not exist in frames.jsonl"))?,
         None => 0,
     };
     let base = Path::new(scene_path).parent().unwrap_or(Path::new(".")).to_path_buf();
@@ -105,8 +105,8 @@ pub fn obj_world_aabb(obj: &crate::export::ExpObj) -> Aabb {
     b
 }
 
-/// Seleciona objetos por nome (com suporte simples a prefixo `*`) ou todos os objetos de cena
-/// (excluindo `Stage_*` quando `exclude_stage` é true e nenhum filtro foi passado).
+/// Selects objects by name (with simple `*` prefix support) or all scene objects
+/// (excluding `Stage_*` when `exclude_stage` is true and no filter was given).
 pub fn select_exp_objects<'a>(
     exp: &'a ExpScene,
     filter: &[String],
@@ -132,7 +132,7 @@ pub fn select_exp_objects<'a>(
         };
         if matched.is_empty() {
             let valid: Vec<&str> = exp.objs.iter().map(|o| o.name.as_str()).collect();
-            bail!("objeto \"{pat}\" não encontrado. Disponíveis: {}", valid.join(", "));
+            bail!("object \"{pat}\" not found. Available: {}", valid.join(", "));
         }
         for m in matched {
             if !out.iter().any(|x: &&crate::export::ExpObj| std::ptr::eq(*x, m)) {
@@ -152,7 +152,7 @@ fn fmt3(v: Vec3) -> String {
     format!("({:.4}, {:.4}, {:.4})", v.x, v.y, v.z)
 }
 
-// ------------------------------------------------------------------ análise geométrica (check)
+// ------------------------------------------------------------------ geometry analysis (check)
 
 #[derive(Debug, Default, Clone)]
 pub struct UvStats {
@@ -187,14 +187,14 @@ impl MeshAnalysis {
     }
 }
 
-/// Analisa uma lista de vértices + triângulos em world-space (puro Rust, sem dependências externas).
+/// Analyzes a list of vertices + triangles in world space (pure Rust, no external dependencies).
 pub fn analyze_triangles(pos: &[Vec3], uv: Option<&[[f32; 2]]>, tris: &[[u32; 3]]) -> MeshAnalysis {
     let mut a = MeshAnalysis { verts: pos.len(), tris: tris.len(), ..Default::default() };
     if pos.is_empty() || tris.is_empty() {
         return a;
     }
 
-    // Bounding box e detecção de vértices duplicados (grade de 1e-5 m)
+    // Bounding box and duplicate vertex detection (1e-5 m grid)
     let mut bb_min = [f64::INFINITY; 3];
     let mut bb_max = [f64::NEG_INFINITY; 3];
     let mut pos_map: HashMap<(i64, i64, i64), u32> = HashMap::with_capacity(pos.len());
@@ -216,13 +216,13 @@ pub fn analyze_triangles(pos: &[Vec3], uv: Option<&[[f32; 2]]>, tris: &[[u32; 3]
         });
         welded[i] = id;
     }
-    // Em malhas trianguladas com UV/normais divididos, vértices no mesmo local podem ser costuras.
-    // Contamos duplicatas usando posições exatas soldadas para topologia de arestas.
+    // In triangulated meshes with split UVs/normals, vertices at the same location may be seams.
+    // We count duplicates using exact welded positions for the edge topology.
     a.duplicate_verts = pos.len().saturating_sub(unique_count as usize);
     a.size = [bb_max[0] - bb_min[0], bb_max[1] - bb_min[1], bb_max[2] - bb_min[2]];
 
-    // Arestas (sobre vértices soldados para não gerar falsos boundary_edges em costuras de UV/normal)
-    // Valor: (count, forward_count, backward_count)
+    // Edges (over welded vertices so UV/normal seams do not produce false boundary_edges)
+    // Value: (count, forward_count, backward_count)
     let mut edge_uses: HashMap<(u32, u32), (u32, u32, u32)> = HashMap::with_capacity(tris.len() * 2);
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); unique_count as usize];
     let mut uv_stats = uv.map(|_| UvStats::default());
@@ -287,7 +287,7 @@ pub fn analyze_triangles(pos: &[Vec3], uv: Option<&[[f32; 2]]>, tris: &[[u32; 3]
         }
     }
 
-    // Contagem de shells conectados (componentes conexos de triângulos)
+    // Count of connected shells (connected components of triangles)
     let mut visited = vec![false; tris.len()];
     let mut stack = Vec::new();
     for start in 0..tris.len() {
@@ -362,14 +362,14 @@ pub fn run_check(
     target: Option<&str>,
 ) -> Result<Value> {
     if !matches!(profile, "general" | "game" | "print") {
-        bail!("perfil inválido \"{profile}\". Use: general, game ou print");
+        bail!("invalid profile \"{profile}\". Use: general, game or print");
     }
-    // `--target` soma orçamentos de alvo (triângulos, textura) por cima da checagem de perfil
+    // `--target` adds target budgets (triangles, texture) on top of the profile check
     let target = target.map(crate::budgets::find).transpose().map_err(anyhow::Error::msg)?;
     let ctx = eval_scene(scene_path, frames_path, frame)?;
     let selected = select_exp_objects(&ctx.exp, objects, false)?;
     if selected.is_empty() {
-        return Ok(json!({"ev": "check", "profile": profile, "frame": ctx.frame_num, "objects": [], "summary": "nenhuma malha para verificar"}));
+        return Ok(json!({"ev": "check", "profile": profile, "frame": ctx.frame_num, "objects": [], "summary": "no mesh to check"}));
     }
     let game = profile == "game";
     let print = profile == "print";
@@ -391,60 +391,60 @@ pub fn run_check(
         let mut infos: Vec<String> = Vec::new();
 
         if s.nonmanifold_edges > 0 {
-            errs.push(format!("{} arestas non-manifold (3+ faces compartilham a mesma aresta)", s.nonmanifold_edges));
+            errs.push(format!("{} non-manifold edges (3+ faces share the same edge)", s.nonmanifold_edges));
         }
         if s.flipped_edges > 0 {
-            errs.push(format!("{} arestas com normais invertidas entre faces vizinhas", s.flipped_edges));
+            errs.push(format!("{} edges with flipped normals between neighbouring faces", s.flipped_edges));
         } else if s.closed && s.volume < 0.0 {
-            errs.push("malha do avesso (volume negativo: todas as normais apontam para dentro)".into());
+            errs.push("inside-out mesh (negative volume: all normals point inwards)".into());
         }
         if s.boundary_edges > 0 {
-            let msg = format!("{} arestas de borda (superfície aberta)", s.boundary_edges);
+            let msg = format!("{} boundary edges (open surface)", s.boundary_edges);
             if print {
-                errs.push(format!("não é watertight: {msg}"));
+                errs.push(format!("not watertight: {msg}"));
             } else {
                 infos.push(msg);
             }
         }
         if s.degenerate_faces > 0 {
-            warns.push(format!("{} triângulos degenerados (área ~ 0)", s.degenerate_faces));
+            warns.push(format!("{} degenerate triangles (area ~ 0)", s.degenerate_faces));
         }
         if s.zero_length_edges > 0 {
-            warns.push(format!("{} arestas de comprimento zero", s.zero_length_edges));
+            warns.push(format!("{} zero-length edges", s.zero_length_edges));
         }
         if neg_det {
-            warns.push("transformação com escala negativa (espelhada)".into());
+            warns.push("transform with a negative scale (mirrored)".into());
         }
         if game {
             match &s.uv {
-                None => warns.push("sem coordenadas UV".into()),
+                None => warns.push("no UV coordinates".into()),
                 Some(uv) => {
                     if uv.collapsed_faces > 0 {
-                        warns.push(format!("{} faces com área nula em UV", uv.collapsed_faces));
+                        warns.push(format!("{} faces with zero UV area", uv.collapsed_faces));
                     }
                     if uv.outside > 0 {
-                        infos.push(format!("{} cantos com UV fora de 0..1 (ok se textura repete)", uv.outside));
+                        infos.push(format!("{} corners with UV outside 0..1 (ok if the texture repeats)", uv.outside));
                     }
                 }
             }
         }
         if let Some(lim) = budget {
             if s.tris > lim {
-                warns.push(format!("{} triângulos excede o orçamento de {lim}", s.tris));
+                warns.push(format!("{} triangles exceed the budget of {lim}", s.tris));
             }
         }
         if let Some(t) = target {
             let sides = target_texture_sides(&ctx.exp, obj);
             for v in crate::budgets::violations(t, s.tris, &sides) {
-                warns.push(format!("alvo {}: {v}", t.name));
+                warns.push(format!("target {}: {v}", t.name));
             }
         }
         if print {
             if s.shells > 1 {
-                warns.push(format!("{} shells separados (fatiadores podem tratar como peças soltas)", s.shells));
+                warns.push(format!("{} separate shells (slicers may treat them as loose parts)", s.shells));
             }
             infos.push(format!(
-                "dimensões {:.1} x {:.1} x {:.1} mm",
+                "dimensions {:.1} x {:.1} x {:.1} mm",
                 s.size[0] * 1000.0,
                 s.size[1] * 1000.0,
                 s.size[2] * 1000.0
@@ -504,7 +504,7 @@ pub fn run_check(
         }));
     }
 
-    // Grafo de contato par-a-par entre objetos selecionados (INTERSECTING / CONTACT / NEAR_GAP / DISJOINT)
+    // Pairwise contact graph between the selected objects (INTERSECTING / CONTACT / NEAR_GAP / DISJOINT)
     let mut contacts = Vec::new();
     let boxes: Vec<(&str, Aabb)> = selected.iter().map(|o| (o.name.as_str(), obj_world_aabb(o))).collect();
     for i in 0..boxes.len() {
@@ -538,7 +538,7 @@ pub fn run_check(
 
     let ok = total_errors == 0;
     let summary = format!(
-        "perfil={profile} | {} objeto(s) | {total_tris} triângulos | {} contato(s) | {total_errors} erro(s), {total_warnings} aviso(s)",
+        "profile={profile} | {} object(s) | {total_tris} triangles | {} contact(s) | {total_errors} error(s), {total_warnings} warning(s)",
         items.len(),
         contacts.len()
     );
@@ -559,10 +559,10 @@ pub fn run_check(
     }))
 }
 
-// ------------------------------------------------------------------ medição espacial (measure)
+// ------------------------------------------------------------------ spatial measurement (measure)
 
-/// Texturas usadas pelos materiais de um objeto, como (caminho, largura, altura). Arquivos são lidos só no cabeçalho
-/// (`image::image_dimensions`); texturas já em memória usam o tamanho que trazem.
+/// Textures used by an object's materials, as (path, width, height). Files are read only for their header
+/// (`image::image_dimensions`); textures already in memory use the size they carry.
 fn target_texture_sides(exp: &ExpScene, obj: &crate::export::ExpObj) -> Vec<(String, u32, u32)> {
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
@@ -578,7 +578,7 @@ fn target_texture_sides(exp: &ExpScene, obj: &crate::export::ExpObj) -> Vec<(Str
                         out.push((p.clone(), w, h));
                     }
                 }
-                Some(crate::export::ImgSrc::Rgba { w, h, .. }) => out.push((format!("textura em memória #{img}"), *w, *h)),
+                Some(crate::export::ImgSrc::Rgba { w, h, .. }) => out.push((format!("in-memory texture #{img}"), *w, *h)),
                 None => {}
             }
         }
@@ -717,7 +717,7 @@ pub fn run_measure(
         }
         "distance" => {
             let selected = select_exp_objects(&ctx.exp, objects, false)?;
-            anyhow::ensure!(selected.len() == 2, "measure distance precisa de exatamente 2 objetos (recebeu {})", selected.len());
+            anyhow::ensure!(selected.len() == 2, "measure distance needs exactly 2 objects (got {})", selected.len());
             let (oa, ob) = (selected[0], selected[1]);
             let (ba, bb) = (obj_world_aabb(oa), obj_world_aabb(ob));
             let gap = aabb_gap(ba, bb);
@@ -742,11 +742,11 @@ pub fn run_measure(
                 orig_d,
                 fmt3(orig_b - orig_a),
                 fmt3(gap),
-                if aabb_overlap { "AABBs se sobrepõem" } else { "separados" }
+                if aabb_overlap { "AABBs overlap" } else { "separate" }
             );
             let surface_json = if let Some((d, p_on_a, p_on_b)) = best {
                 report.push_str(&format!(
-                    "\n  surface closest: {:.4} m ({} em {}, {} em {})",
+                    "\n  surface closest: {:.4} m ({} at {}, {} at {})",
                     d,
                     fmt3(p_on_a),
                     oa.name,
@@ -798,14 +798,14 @@ pub fn run_measure(
                 "frame": ctx.frame_num,
                 "count": pairs.len(),
                 "pairs": pairs,
-                "report": if lines.is_empty() { "nenhuma sobreposição de AABB encontrada".into() } else { lines.join("\n") },
+                "report": if lines.is_empty() { "no AABB overlap found".into() } else { lines.join("\n") },
             }))
         }
-        other => bail!("action inválida \"{other}\". Use: bounds, distance ou overlaps"),
+        other => bail!("invalid action \"{other}\". Use: bounds, distance or overlaps"),
     }
 }
 
-// ------------------------------------------------------------------ resumo de cena (inspect)
+// ------------------------------------------------------------------ scene summary (inspect)
 
 fn kind_info(k: &scene::Kind) -> (&'static str, Option<&str>, usize) {
     match k {
@@ -834,7 +834,7 @@ pub fn run_inspect(
     if let Some(name) = object_name {
         let Some(so) = ctx.scene.objects.iter().find(|o| o.name == name) else {
             let valid: Vec<&str> = ctx.scene.objects.iter().map(|o| o.name.as_str()).collect();
-            bail!("objeto \"{name}\" não encontrado. Disponíveis: {}", valid.join(", "));
+            bail!("object \"{name}\" not found. Available: {}", valid.join(", "));
         };
         let (kind_name, mat_name, mod_count) = kind_info(&so.kind);
         let bounds = exp_map.get(name).map(|eo| {
@@ -918,7 +918,7 @@ pub fn run_inspect(
         "warns": ctx.warns,
         "objects": objs_json,
         "report": format!(
-            "cena {}x{} ({}, engine={}) | {} objeto(s), {} luz(es), {} material(is), {total_tris} triângulos\n{}",
+            "scene {}x{} ({}, engine={}) | {} object(s), {} light(s), {} material(s), {total_tris} triangles\n{}",
             ctx.scene.width,
             ctx.scene.height,
             ctx.scene.format,
@@ -931,7 +931,7 @@ pub fn run_inspect(
     }))
 }
 
-// ------------------------------------------------------------------ staging automático (stage)
+// ------------------------------------------------------------------ automatic staging (stage)
 
 pub fn angle_dir(name: &str) -> Option<Vec3> {
     Some(match name {
@@ -947,7 +947,7 @@ pub fn angle_dir(name: &str) -> Option<Vec3> {
     })
 }
 
-/// Calcula posição e alvo de câmera perspectiva (sensor 36 mm) que enquadra confortavelmente `b`.
+/// Computes the position and target of a perspective camera (36 mm sensor) that frames `b` comfortably.
 pub fn frame_camera(b: Aabb, dir: Vec3, lens_mm: f32, margin: f32) -> ([f32; 3], [f32; 3]) {
     let dir = dir.normalize_or_zero();
     let dir = if dir.length_squared() < 1e-6 { Vec3::new(1.0, -1.0, 0.72).normalize() } else { dir };
@@ -979,10 +979,10 @@ pub fn run_stage(
     objects: &[String],
 ) -> Result<Value> {
     let dir = angle_dir(view).ok_or_else(|| {
-        anyhow::anyhow!("view inválida \"{view}\". Use: iso, iso_back, front, back, right, left, top, bottom")
+        anyhow::anyhow!("invalid view \"{view}\". Use: iso, iso_back, front, back, right, left, top, bottom")
     })?;
     if !matches!(preset, "studio" | "dark" | "bright") {
-        bail!("preset inválido \"{preset}\". Use: studio, dark ou bright");
+        bail!("invalid preset \"{preset}\". Use: studio, dark or bright");
     }
 
     let ctx = eval_scene(scene_path, None, None)?;
@@ -999,9 +999,9 @@ pub fn run_stage(
     let radius = (bounds.size().length() * 0.5).max(0.5);
     let (cam_pos, cam_target) = frame_camera(bounds, dir, 50.0, 1.35);
 
-    // Edita o JSON cru preservando o restante da cena
+    // Edits the raw JSON keeping the rest of the scene
     let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(scene_path)?)?;
-    let root = doc.as_object_mut().ok_or_else(|| anyhow::anyhow!("scene.json não é um objeto JSON"))?;
+    let root = doc.as_object_mut().ok_or_else(|| anyhow::anyhow!("scene.json is not a JSON object"))?;
 
     let (bg_color, ground_color, key_e, fill_e, rim_e) = match preset {
         "dark" => ([0.02, 0.025, 0.035], [0.06, 0.065, 0.075], 90.0, 28.0, 55.0),
@@ -1010,17 +1010,17 @@ pub fn run_stage(
     };
     let e_scale = (radius / 1.5).powi(2).max(0.25);
 
-    // Mundo
+    // World
     root.insert("world".into(), json!({"color": bg_color}));
 
-    // Material do chão
+    // Floor material
     let mats = root.entry("materials").or_insert_with(|| json!({})).as_object_mut().unwrap();
     mats.insert(
         "Stage_GroundMat".into(),
         json!({"base": ground_color, "rough": 0.72, "metal": 0.0}),
     );
 
-    // Remove antigos Stage_* e adiciona novos
+    // Remove old Stage_* objects and add new ones
     let objs = root.entry("objects").or_insert_with(|| json!([])).as_array_mut().unwrap();
     objs.retain(|o| !o.get("name").and_then(|n| n.as_str()).is_some_and(|n| n.starts_with("Stage_")));
 
@@ -1064,11 +1064,11 @@ pub fn run_stage(
         "size": radius * 0.35
     }));
 
-    // Valida antes de gravar
-    let _: scene::Scene = serde_json::from_value(doc.clone()).context("stage: cena resultante inválida")?;
+    // Validate before writing
+    let _: scene::Scene = serde_json::from_value(doc.clone()).context("stage: invalid resulting scene")?;
     let dest_scene = out_scene.unwrap_or(scene_path);
     let txt = serde_json::to_string_pretty(&doc)?;
-    std::fs::write(dest_scene, txt.as_bytes()).with_context(|| format!("gravando {dest_scene}"))?;
+    std::fs::write(dest_scene, txt.as_bytes()).with_context(|| format!("writing {dest_scene}"))?;
 
     let cam_line = json!({
         "f": 1,
@@ -1076,7 +1076,7 @@ pub fn run_stage(
         "env": {"world": 0.45, "exposure": 0.0}
     });
     if let Some(fp) = frames_out {
-        std::fs::write(fp, format!("{cam_line}\n")).with_context(|| format!("gravando {fp}"))?;
+        std::fs::write(fp, format!("{cam_line}\n")).with_context(|| format!("writing {fp}"))?;
     }
 
     Ok(json!({
@@ -1090,9 +1090,9 @@ pub fn run_stage(
     }))
 }
 
-// ------------------------------------------------------------------ diff de cena para edit-scene
+// ------------------------------------------------------------------ scene diff for edit-scene
 
-/// Produz um resumo compacto das diferenças entre dois `scene.json` (antes e depois de um patch).
+/// Produces a compact summary of the differences between two `scene.json` (before and after a patch).
 pub fn diff_scene_json(before: &Value, after: &Value) -> Value {
     let mut added_objs = Vec::new();
     let mut removed_objs = Vec::new();

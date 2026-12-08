@@ -1,5 +1,5 @@
-//! Viewport 3D: câmera orbital livre, projeção 3D→2D, grid e eixos, gizmos de translação/rotação/escala,
-//! transformações modais por teclado (`G`/`R`/`S` + `X`/`Y`/`Z` + entrada numérica), seleção e box select.
+//! 3D viewport: free orbit camera, 3D→2D projection, grid and axes, translate/rotate/scale gizmos,
+//! modal keyboard transforms (`G`/`R`/`S` + `X`/`Y`/`Z` + numeric input), selection and box select.
 use crate::ui::theme;
 use egui::{Color32, Pos2, Rect, Stroke, Vec2 as EguiVec2};
 use glam::{Mat4, Vec3, Vec4};
@@ -63,7 +63,7 @@ impl AxisConstraint {
     }
 }
 
-/// Estado de uma transformação modal ativa (`G`/`R`/`S` no viewport).
+/// State of an active modal transform (`G`/`R`/`S` in the viewport).
 #[derive(Clone, Debug)]
 pub struct ModalTransform {
     pub op: TransformOp,
@@ -71,11 +71,11 @@ pub struct ModalTransform {
     pub start_mouse: Pos2,
     pub num_input: String,
     pub orig_transforms: Vec<(usize, Vec3, Vec3, Vec3)>,
-    /// true quando iniciado arrastando um eixo do gizmo com o mouse (soltar LMB confirma imediatamente)
+    /// true when started by dragging a gizmo axis with the mouse (releasing LMB confirms immediately)
     pub from_gizmo_drag: bool,
 }
 
-/// Câmera orbital livre do viewport (Z-up, igual ao Lampião e Blender).
+/// Free orbit camera of the viewport (Z-up, same as Lampião and Blender).
 #[derive(Clone, Debug)]
 pub struct OrbitCam {
     pub target: Vec3,
@@ -152,7 +152,7 @@ impl OrbitCam {
         proj * view
     }
 
-    /// Projeta ponto 3D do mundo para coordenadas de tela dentro de `rect`.
+    /// Projects a 3D world point to screen coordinates inside `rect`.
     pub fn project(&self, p: Vec3, rect: Rect) -> Option<Pos2> {
         let aspect = (rect.width() / rect.height().max(1.0)).max(0.1);
         let clip = self.view_proj(aspect) * Vec4::new(p.x, p.y, p.z, 1.0);
@@ -168,7 +168,7 @@ impl OrbitCam {
         Some(Pos2::new(sx, sy))
     }
 
-    /// Gera raio `(origem, direção)` a partir de uma posição de mouse em `rect`.
+    /// Builds a ray `(origin, direction)` from a mouse position in `rect`.
     #[allow(dead_code)]
     pub fn ray(&self, mouse: Pos2, rect: Rect) -> (Vec3, Vec3) {
         let aspect = (rect.width() / rect.height().max(1.0)).max(0.1);
@@ -183,7 +183,7 @@ impl OrbitCam {
     }
 }
 
-/// Desenha o grid 3D infinito + eixos X/Y/Z no plano Z=0 sobre o viewport.
+/// Draws the infinite 3D grid + X/Y/Z axes on the Z=0 plane over the viewport.
 pub fn draw_grid_overlay(painter: &egui::Painter, cam: &OrbitCam, rect: Rect) {
     let half = 10i32;
     let grid_col = Color32::from_rgba_unmultiplied(255, 255, 255, 22);
@@ -198,7 +198,7 @@ pub fn draw_grid_overlay(painter: &egui::Painter, cam: &OrbitCam, rect: Rect) {
             }
         }
     }
-    // Eixos principais X (vermelho) e Y (verde) no chão, Z (azul) vertical
+    // Main axes X (red) and Y (green) on the floor, Z (blue) vertical
     if let (Some(a), Some(b)) = (cam.project(Vec3::new(-half as f32, 0.0, 0.0), rect), cam.project(Vec3::new(half as f32, 0.0, 0.0), rect)) {
         painter.line_segment([a, b], Stroke::new(1.5_f32, theme::AXIS_X.gamma_multiply(0.75)));
     }
@@ -210,7 +210,7 @@ pub fn draw_grid_overlay(painter: &egui::Painter, cam: &OrbitCam, rect: Rect) {
     }
 }
 
-/// Desenha o gizmo 3D (Mover/Rotacionar/Escalar) no centro do objeto selecionado e devolve o eixo clicado (se houver).
+/// Draws the 3D gizmo (Move/Rotate/Scale) at the selected object's center and returns the clicked axis (if any).
 pub fn draw_gizmo(
     painter: &egui::Painter,
     cam: &OrbitCam,
@@ -261,7 +261,7 @@ pub fn draw_gizmo(
     hit_axis
 }
 
-/// Desenha marcadores leves para objetos selecionados, luzes e curvas.
+/// Draws light markers for selected objects, lights and curves.
 pub fn draw_object_markers(
     painter: &egui::Painter,
     cam: &OrbitCam,
@@ -302,7 +302,7 @@ pub fn draw_object_markers(
     }
 }
 
-/// Calcula o delta de transformação modal a partir do deslocamento do mouse ou do valor numérico digitado.
+/// Computes the modal transform delta from the mouse offset or the typed numeric value.
 pub fn compute_modal_transform(
     mt: &ModalTransform,
     mouse: Pos2,
@@ -367,8 +367,8 @@ pub fn compute_modal_transform(
     }
 }
 
-/// Cubo / gizmo de navegação 3D no canto superior direito do viewport.
-/// Retorna `true` se o usuário clicou em um eixo para alinhar a vista.
+/// 3D navigation cube / gizmo in the viewport's top-right corner.
+/// Returns `true` if the user clicked an axis to align the view.
 pub fn draw_nav_gizmo(ui: &egui::Ui, painter: &egui::Painter, cam: &mut OrbitCam, rect: Rect) -> bool {
     let center = Pos2::new(rect.right() - 52.0, rect.top() + 52.0);
     let radius = 34.0;
@@ -392,7 +392,7 @@ pub fn draw_nav_gizmo(ui: &egui::Ui, painter: &egui::Painter, cam: &mut OrbitCam
         (Vec3::Z, "+Z", theme::AXIS_Z, true, 4u8),
         (-Vec3::Z, "-Z", theme::AXIS_Z.gamma_multiply(0.55), false, 5u8),
     ];
-    // Ordena do mais distante para o mais próximo da câmera
+    // Sort from farthest to closest to the camera
     handles.sort_by(|a, b| {
         let da = a.0.dot(fwd);
         let db = b.0.dot(fwd);
@@ -437,7 +437,7 @@ pub fn draw_nav_gizmo(ui: &egui::Ui, painter: &egui::Painter, cam: &mut OrbitCam
     false
 }
 
-/// Picking exato por pixel usando o passe `object` da GPU (ID 0 = fundo, id = obj_idx + 1).
+/// Exact per-pixel picking using the GPU `object` pass (ID 0 = background, id = obj_idx + 1).
 pub fn pick_object_by_id(obj_ids: &[u16], w: u32, h: u32, mouse: Pos2, rect: Rect) -> Option<usize> {
     if obj_ids.len() != (w * h) as usize || w == 0 || h == 0 {
         return None;
@@ -450,7 +450,7 @@ pub fn pick_object_by_id(obj_ids: &[u16], w: u32, h: u32, mouse: Pos2, rect: Rec
     if id > 0 { Some((id - 1) as usize) } else { None }
 }
 
-/// Desenha contorno âmbar rápido (4 vizinhos, <2 ms em Retina) sobre a textura RGBA ao redor dos objetos selecionados.
+/// Draws a fast amber outline (4 neighbours, <2 ms on Retina) over the RGBA texture around the selected objects.
 pub fn composite_selection_outline(rgba: &mut [u8], w: u32, h: u32, obj_ids: &[u16], selected: &[usize]) {
     if selected.is_empty() || obj_ids.len() != (w * h) as usize || rgba.len() != (w * h * 4) as usize || w < 3 || h < 3 {
         return;
@@ -486,7 +486,7 @@ pub fn composite_selection_outline(rgba: &mut [u8], w: u32, h: u32, obj_ids: &[u
     }
 }
 
-/// Picking rápido por distância projetada + raio quando o passe `object` não está disponível.
+/// Fast picking by projected distance + radius when the `object` pass is not available.
 pub fn pick_object_fallback(
     cam: &OrbitCam,
     rect: Rect,
@@ -622,7 +622,7 @@ mod tests {
     fn orbit_cam_projeta_origem_no_centro() {
         let cam = OrbitCam { target: Vec3::ZERO, yaw: 0.0, pitch: 0.0, dist: 5.0, lens: 50.0, ortho: false };
         let rect = Rect::from_min_size(Pos2::ZERO, EguiVec2::new(800.0, 600.0));
-        let p = cam.project(Vec3::ZERO, rect).expect("origem visível");
+        let p = cam.project(Vec3::ZERO, rect).expect("origin visible");
         assert!((p.x - 400.0).abs() < 1.0);
         assert!((p.y - 300.0).abs() < 1.0);
     }

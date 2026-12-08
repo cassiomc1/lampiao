@@ -1,40 +1,43 @@
 # lampiao-montador (`lampiao montar`)
 
-Montagem final do vídeo **sem ffmpeg**, só no macOS. Faz o mesmo que o passo `montar` do
+Final video assembly **without ffmpeg**, macOS only. It does the same as the `montar` step of
 `skill-minilab-v2` (`minilab3d.py::etapa_montar`):
 
-| etapa | ffmpeg hoje | aqui |
+| step | ffmpeg today | here |
 |---|---|---|
-| demux dos clipes | `-i clip.mp4` | `demux.rs` (MP4 → avcC + tabela de amostras, B-frames reordenados por PTS) |
-| decodificação | libavcodec | VideoToolbox (`vt.rs`), saída `420f` (YUV 4:2:0 full range) |
-| escala + recorte | `scale=W:H:force_original_aspect_ratio=increase:flags=lanczos,crop=W:H` | Lanczos-3 separável por plano (`quadro.rs::Escala`) |
-| nitidez | `cas=0.25` | porte de `cas_slice8` (vf_cas.c), nos 3 planos |
-| corte/duração | `fps=24,tpad=stop_mode=clone,-frames:v N` | N quadros por segmento; repete o último se faltar |
-| concatenação | concat demuxer + `-c copy` | direto na fila de quadros (sem encode intermediário) |
-| legendas | concat de PNGs + `overlay` | PNG → YUVA 4:2:0 recortado nas linhas com alfa; troca no quadro `round(round(t·25)/25·fps)` (grade do image2) |
-| stems voz/SFX | `adelay`, `aresample`, `aformat`, `volume`, `amix` | `audio.rs` (symphonia + sinc Kaiser; mono→estéreo a −3 dB) |
-| cadeia da voz | `highpass=80,acompressor=...` | biquad RBJ + porte de `compressor()` (af_sidechaincompress.c) |
-| room-tone | `anoisesrc=color=brown` (semente aleatória) | mesmo filtro marrom, **semente fixa** (determinístico) |
-| música | `-stream_loop -1`, `atrim`, `afade`, `adelay` (8 s com vinheta), `sidechaincompress` | loop, fades lineares a partir de `musica.ini`, mesmo compressor com a voz de chave |
-| vinheta | `vinheta.mp3` como entrada extra do `amix` | `audio.extras` (mp3 com gapless, sem o atraso do encoder) |
-| mixagem | `amix=inputs=4:normalize=0` (voz mono na 1ª entrada → mix **mono**: SFX/música entram como 0,5·(L+R)) | igual por padrão (`audio.mix_mono: true`); `false` dá estéreo de verdade |
-| loudness | `loudnorm=I=-14:TP=-1.5` (dinâmico, 1 passada) | ganho estático medido com `ebur128` + limitador de pico com lookahead (teto TP−0,7 dB antes do AAC) |
-| codificação | libx264 CRF 16 (segmentos) + CRF 18 (final) | VideoToolbox H.264 High, 1 geração só (6 Mb/s padrão) |
-| AAC | `aac` nativo (trava no ffmpeg 9.1) | AudioToolbox AAC-LC 192 kb/s; priming do `kAudioConverterPrimeInfo` no `elst` + `sgpd/sbgp roll` |
-| mux | mov muxer `+faststart` | `mux.rs`: `moov` antes do `mdat`, chunks de 0,5 s intercalados, `colr nclx` full range |
+| clip demux | `-i clip.mp4` | `demux.rs` (MP4 → avcC + sample table, B-frames reordered by PTS) |
+| decoding | libavcodec | VideoToolbox (`vt.rs`), `420f` output (full-range YUV 4:2:0) |
+| scale + crop | `scale=W:H:force_original_aspect_ratio=increase:flags=lanczos,crop=W:H` | separable Lanczos-3 per plane (`quadro.rs::Escala`) |
+| sharpening | `cas=0.25` | port of `cas_slice8` (vf_cas.c), on all 3 planes |
+| trim/duration | `fps=24,tpad=stop_mode=clone,-frames:v N` | N frames per segment; repeats the last one if short |
+| concatenation | concat demuxer + `-c copy` | straight into the frame queue (no intermediate encode) |
+| captions | PNG concat + `overlay` | PNG → YUVA 4:2:0 cropped to the rows with alpha; switches at frame `round(round(t·25)/25·fps)` (image2 grid) |
+| voice/SFX stems | `adelay`, `aresample`, `aformat`, `volume`, `amix` | `audio.rs` (symphonia + Kaiser sinc; mono→stereo at −3 dB) |
+| voice chain | `highpass=80,acompressor=...` | RBJ biquad + port of `compressor()` (af_sidechaincompress.c) |
+| room tone | `anoisesrc=color=brown` (random seed) | same brown filter, **fixed seed** (deterministic) |
+| music | `-stream_loop -1`, `atrim`, `afade`, `adelay` (8 s with the intro sting), `sidechaincompress` | loop, linear fades from `musica.ini`, same compressor keyed by the voice |
+| intro sting | `vinheta.mp3` as an extra `amix` input | `audio.extras` (gapless mp3, without the encoder delay) |
+| mixing | `amix=inputs=4:normalize=0` (mono voice on the 1st input → **mono** mix: SFX/music enter as 0.5·(L+R)) | same by default (`audio.mix_mono: true`); `false` gives true stereo |
+| loudness | `loudnorm=I=-14:TP=-1.5` (dynamic, 1 pass) | static gain measured with `ebur128` + lookahead peak limiter (ceiling TP−0.7 dB before AAC) |
+| encoding | libx264 CRF 16 (segments) + CRF 18 (final) | VideoToolbox H.264 High, a single generation (6 Mb/s default) |
+| AAC | native `aac` (hangs in ffmpeg 9.1) | AudioToolbox AAC-LC 192 kb/s; `kAudioConverterPrimeInfo` priming in `elst` + `sgpd/sbgp roll` |
+| mux | mov muxer `+faststart` | `mux.rs`: `moov` before `mdat`, interleaved 0.5 s chunks, full-range `colr nclx` |
 
-## Uso
+## Usage
 
 ```
 lampiao montar plano.json saida.mp4 [--threads 2]
 ```
 
-Eventos no stderr como o resto do lampião: `{"ev":"done","relatorio":{...ms por etapa, lufs_pre_aac...}}`
-ou `{"ev":"error","msg":...}`. `--threads` = threads de filtro (padrão 2; decodificação e codificação
-são no hardware). Para depuração: `MONTAR_PCM_DEBUG=arq.f32` grava o PCM final antes do AAC e
-`MONTAR_STEMS_DEBUG=pasta` grava os stems de voz e SFX.
+Events on stderr like the rest of Lampião: `{"ev":"done","relatorio":{...ms per step, lufs_pre_aac...}}`
+or `{"ev":"error","msg":...}`. `--threads` = filter threads (default 2; decoding and encoding
+run in hardware). For debugging: `MONTAR_PCM_DEBUG=file.f32` writes the final PCM before AAC and
+`MONTAR_STEMS_DEBUG=folder` writes the voice and SFX stems.
 
-## Plano
+## Plan
+
+The plan's JSON keys are Portuguese on purpose: they are the contract with the video pipeline that writes
+`plano.json`.
 
 ```json
 {
@@ -61,26 +64,34 @@ são no hardware). Para depuração: `MONTAR_PCM_DEBUG=arq.f32` grava o PCM fina
 }
 ```
 
-Valores em dB do ffmpeg viram lineares aqui (`-18dB` → 0.125893, `1.5dB` → 1.188502, `-20dB` → 0.1).
-`camada[].dur` segue o `camada.txt` (o último item sem `duration` do concat é descartado).
-`qualidade` (0–1) troca o bitrate médio pelo modo qualidade do VideoToolbox.
+| key | meaning |
+|---|---|
+| `segmentos[].quadros` | frames taken from each clip |
+| `nitidez` | sharpening strength (CAS) |
+| `camada`, `camada_grade`, `camada_faixa_limitada` | caption layer, its time grid, limited-range conversion |
+| `qualidade` | 0–1: VideoToolbox quality mode instead of the average bitrate |
+| `voz`, `voz_proc` | voice stems and the voice chain |
+| `musica`, `semente` | music track; room-tone noise seed |
 
-## Desenvolvimento
+ffmpeg dB values become linear here (`-18dB` → 0.125893, `1.5dB` → 1.188502, `-20dB` → 0.1).
+`camada[].dur` follows `camada.txt` (the concat's last item without `duration` is dropped).
 
-O crate compila sozinho (bem mais leve que o lampião inteiro):
+## Development
+
+The crate builds on its own (much lighter than the whole of Lampião):
 
 ```
 nice -n 10 cargo build --release -j 2 --manifest-path crates/montador/Cargo.toml
 crates/montador/target/release/montar plano.json saida.mp4
 ```
 
-## Resultados (contar-ate-100, 07/12/2026)
+## Results (contar-ate-100, 2026-12-07)
 
-| | Short 9:16 | Longo 16:9 |
+| | Short 9:16 | Long 16:9 |
 |---|---|---|
-| quadros / duração | 815 / 33,996 s | 3035 / 126,445 s |
-| tempo (relógio, `nice`, carga 4–6) | ~15–17 s | 60,5 s |
-| ffmpeg (passo `montar`) | ~40 s | 249 s (`final.log`) |
-| SSIM contra a saída do ffmpeg | 0,9916 (mín. 0,982) | 0,9885 (mín. 0,972) |
-| loudness | -14,0 LUFS, TP -2,1 | -14,0 LUFS, TP -2,1 (ffmpeg: -14,5) |
-| memória (RSS máx.) | ~225 MB | ~480 MB |
+| frames / duration | 815 / 33.996 s | 3035 / 126.445 s |
+| time (wall clock, `nice`, load 4–6) | ~15–17 s | 60.5 s |
+| ffmpeg (`montar` step) | ~40 s | 249 s (`final.log`) |
+| SSIM against the ffmpeg output | 0.9916 (min. 0.982) | 0.9885 (min. 0.972) |
+| loudness | -14.0 LUFS, TP -2.1 | -14.0 LUFS, TP -2.1 (ffmpeg: -14.5) |
+| memory (max RSS) | ~225 MB | ~480 MB |

@@ -1,10 +1,10 @@
-//! Malha poligonal (item 0.2 do PLANO): vértices soldados, faces com n lados e atributos por canto (UV, normal),
-//! por aresta (vinco, peso de bevel, quina, costura), por face (material, suave) e grupos de vértices com peso.
-//! É a base dos modificadores, geometry nodes, importadores e UV. Guarda como o Blender guarda (cantos/"loops");
-//! a vizinhança (meia-aresta, arestas, bordas) sai de `topo()` quando uma operação precisa.
+//! Polygon mesh: welded vertices, n-sided faces and per-corner attributes (UV, normal),
+//! per-edge (crease, bevel weight, sharp, seam), per-face (material, smooth) and weighted vertex groups.
+//! It is the base of the modifiers, geometry nodes, importers and UV. It stores data like Blender does (corners/"loops");
+//! adjacency (half-edge, edges, borders) comes from `topo()` when an operation needs it.
 //!
-//! Ida e volta: `from_meshdata` + `to_meshdata` devolvem os mesmos triângulos, na mesma ordem, com os mesmos atributos
-//! (testado), então passar uma malha por aqui não muda a imagem.
+//! Round trip: `from_meshdata` + `to_meshdata` return the same triangles, in the same order, with the same attributes
+//! (tested), so passing a mesh through here does not change the image.
 
 use crate::geom::{MeshData, Vertex};
 use glam::{Vec2, Vec3};
@@ -12,30 +12,30 @@ use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Face {
-    /// primeiro canto em `corner_*`
+    /// first corner in `corner_*`
     pub start: u32,
     pub len: u32,
     pub mat: u32,
-    /// sombreamento suave (normais por canto) ou chapado (normal da face)
+    /// smooth shading (per-corner normals) or flat (face normal)
     pub smooth: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EdgeData {
-    /// vinco da subdivisão (0..1)
+    /// subdivision crease (0..1)
     pub crease: f32,
-    /// peso do bevel (0..1)
+    /// bevel weight (0..1)
     pub bevel: f32,
-    /// quina: separa as normais suaves
+    /// sharp edge: splits the smooth normals
     pub sharp: bool,
-    /// costura do desdobramento UV
+    /// UV unwrap seam
     pub seam: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct VertexGroup {
     pub name: String,
-    /// peso por vértice (0 = fora do grupo)
+    /// per-vertex weight (0 = outside the group)
     pub w: Vec<f32>,
 }
 
@@ -43,23 +43,23 @@ pub struct VertexGroup {
 pub struct Mesh {
     pub pos: Vec<Vec3>,
     pub faces: Vec<Face>,
-    /// vértice de cada canto
+    /// vertex of each corner
     pub corner_vert: Vec<u32>,
-    /// UV de cada canto (origem em cima, como `Vertex.uv`)
+    /// UV of each corner (origin at the top, like `Vertex.uv`)
     pub corner_uv: Vec<Vec2>,
-    /// normal de cada canto (recalculada por `recompute_normals` depois de mexer na forma)
+    /// normal of each corner (recomputed by `recompute_normals` after changing the shape)
     pub corner_nrm: Vec<Vec3>,
-    /// dados por aresta, pela chave (menor vértice, maior vértice); ausente = padrão
+    /// per-edge data, by key (lower vertex, higher vertex); absent = default
     pub edges: HashMap<(u32, u32), EdgeData>,
     pub groups: Vec<VertexGroup>,
-    /// coordenada "generated" por vértice (0..1 na caixa da malha original; deformar não mexe nela, como no Blender;
-    /// vértices novos de um modificador interpolam a dos vizinhos)
+    /// "generated" coordinate per vertex (0..1 in the original mesh box; deforming does not change it, as in Blender;
+    /// new vertices from a modifier interpolate their neighbours')
     pub gen: Vec<Vec3>,
 }
 
-/// Com `LAMPIAO_MESH_ROUNDTRIP=1`, passa a malha pela malha poligonal e volta (verificação: as imagens douradas
-/// têm de sair idênticas). Primitivas, malha bruta e capim; GLB fica de fora porque pele e shape keys indexam os
-/// vértices originais.
+/// With `LAMPIAO_MESH_ROUNDTRIP=1`, passes the mesh through the polygon mesh and back (check: the golden images
+/// must come out identical). Primitives, raw mesh and grass; GLB is left out because skin and shape keys index the
+/// original vertices.
 pub fn debug_roundtrip(md: MeshData) -> MeshData {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *ON.get_or_init(|| std::env::var("LAMPIAO_MESH_ROUNDTRIP").is_ok_and(|v| v == "1")) {
@@ -73,16 +73,16 @@ pub fn ekey(a: u32, b: u32) -> (u32, u32) {
     if a < b { (a, b) } else { (b, a) }
 }
 
-/// Vizinhança derivada: arestas únicas, meia-aresta gêmea de cada canto e faces de cada aresta.
+/// Derived adjacency: unique edges, the twin half-edge of each corner and the faces of each edge.
 #[derive(Debug)]
 pub struct Topo {
-    /// arestas (a < b)
+    /// edges (a < b)
     pub edges: Vec<(u32, u32)>,
-    /// aresta que sai de cada canto (canto → próximo canto da face); u32::MAX se degenerada (a == b)
+    /// edge leaving each corner (corner → next corner of the face); u32::MAX if degenerate (a == b)
     pub corner_edge: Vec<u32>,
-    /// cantos (de início) que usam cada aresta
+    /// (starting) corners that use each edge
     pub edge_corners: Vec<Vec<u32>>,
-    /// face de cada canto
+    /// face of each corner
     pub corner_face: Vec<u32>,
 }
 
@@ -95,7 +95,7 @@ impl Topo {
     pub fn nonmanifold_edges(&self) -> usize {
         self.edge_corners.iter().filter(|c| c.len() > 2).count()
     }
-    /// Gêmea de um canto: o canto da face vizinha que percorre a mesma aresta (só em aresta com 2 faces).
+    /// Twin of a corner: the corner of the neighbouring face that runs along the same edge (only on edges with 2 faces).
     pub fn twin(&self, c: u32) -> Option<u32> {
         let e = *self.corner_edge.get(c as usize)?;
         let cs = self.edge_corners.get(e as usize)?;
@@ -116,8 +116,8 @@ impl Mesh {
         if c + 1 == r.end { r.start } else { c + 1 }
     }
 
-    /// Soldagem exata por posição; triângulos vizinhos no padrão (a,b,c),(a,c,d) que `geom::quad` gera viram um
-    /// quadrilátero (a,b,c,d) quando os 4 vértices são distintos e os atributos dos cantos compartilhados batem.
+    /// Exact weld by position; neighbouring triangles in the (a,b,c),(a,c,d) pattern that `geom::quad` produces become a
+    /// quad (a,b,c,d) when the 4 vertices are distinct and the attributes of the shared corners match.
     pub fn from_meshdata(md: &MeshData) -> Mesh {
         let key = |p: [f32; 3]| [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()];
         let mut ix: HashMap<[u32; 3], u32> = HashMap::new();
@@ -139,12 +139,12 @@ impl Mesh {
         while k < tris.len() {
             let t0 = tris[k];
             if let Some(t1) = tris.get(k + 1) {
-                // mesmo canto (índice de vértice da MeshData) em a e c: atributos iguais por construção
+                // same corner (MeshData vertex index) at a and c: equal attributes by construction
                 if t1[0] == t0[0] && t1[1] == t0[2] {
                     let q = [t0[0], t0[1], t0[2], t1[2]];
                     let w: Vec<u32> = q.iter().map(|&i| vmap[i as usize]).collect();
                     let distinct = (0..4).all(|i| (i + 1..4).all(|j| w[i] != w[j]));
-                    // só junta se `triangulate_face` for refazer o mesmo leque (convexo pelo mesmo teste)
+                    // only merge if `triangulate_face` would redo the same fan (convex by the same test)
                     let p: Vec<Vec3> = w.iter().map(|&i| m.pos[i as usize]).collect();
                     if distinct && is_convex(&p, newell(&p)) {
                         m.push_face(&q.map(|i| md.v[i as usize]), &w);
@@ -161,8 +161,8 @@ impl Mesh {
         m
     }
 
-    /// Lê das normais/UVs por canto o que a malha triangular só guardava implícito: face chapada (todos os cantos com a
-    /// normal da face), aresta quina (normais diferentes dos dois lados) e costura (UVs diferentes dos dois lados).
+    /// Reads from the per-corner normals/UVs what the triangle mesh only kept implicitly: flat face (all corners with the
+    /// face normal), sharp edge (different normals on both sides) and seam (different UVs on both sides).
     pub(crate) fn derive_flags(&mut self) {
         for f in 0..self.faces.len() {
             let n = self.face_normal(f);
@@ -184,7 +184,7 @@ impl Mesh {
                 sharp |= self.corner_nrm[x].distance(self.corner_nrm[y]) > 1e-5;
                 seam |= self.corner_uv[x] != self.corner_uv[y];
             }
-            // entre duas faces chapadas a normal muda de qualquer jeito: não precisa marcar
+            // between two flat faces the normal changes anyway: no need to mark it
             sharp &= self.faces[fa].smooth || self.faces[fb].smooth;
             if sharp || seam {
                 self.edges.insert(topo.edges[e], EdgeData { sharp, seam, ..Default::default() });
@@ -192,7 +192,7 @@ impl Mesh {
         }
     }
 
-    /// Face com vértice repetido (lasca de área zero, como os polos da esfera UV).
+    /// Face with a repeated vertex (zero-area sliver, like the UV sphere poles).
     pub fn is_degenerate(&self, f: usize) -> bool {
         let r = self.face_corners(f);
         r.clone().any(|i| r.clone().filter(|&j| j > i).any(|j| self.corner_vert[i] == self.corner_vert[j]))
@@ -208,7 +208,7 @@ impl Mesh {
         self.faces.push(Face { start, len: vs.len() as u32, mat: 0, smooth: true });
     }
 
-    /// Adiciona uma face (vértices já existentes) com UV/normal por canto.
+    /// Adds a face (existing vertices) with per-corner UV/normal.
     pub fn add_face(&mut self, verts: &[u32], uv: &[Vec2], nrm: &[Vec3], mat: u32, smooth: bool) {
         let start = self.corner_vert.len() as u32;
         self.corner_vert.extend_from_slice(verts);
@@ -217,7 +217,7 @@ impl Mesh {
         self.faces.push(Face { start, len: verts.len() as u32, mat, smooth });
     }
 
-    /// Triângulos (cantos) de uma face: leque a partir do 1º canto se a face for convexa, senão recorte de orelhas.
+    /// Triangles (corners) of a face: a fan from the 1st corner if the face is convex, otherwise ear clipping.
     pub fn triangulate_face(&self, f: usize) -> Vec<[u32; 3]> {
         let r = self.face_corners(f);
         let cs: Vec<u32> = r.clone().map(|c| c as u32).collect();
@@ -232,7 +232,7 @@ impl Mesh {
         ear_clip(&p, n).into_iter().map(|t| [cs[t[0]], cs[t[1]], cs[t[2]]]).collect()
     }
 
-    /// Volta para triângulos com vértices separados por canto (cada combinação vértice+UV+normal vira um vértice).
+    /// Back to triangles with vertices split per corner (each vertex+UV+normal combination becomes a vertex).
     pub fn to_meshdata(&self) -> MeshData {
         self.to_meshdata_where(None)
     }
@@ -245,7 +245,7 @@ impl Mesh {
         v
     }
 
-    /// Como `to_meshdata`, só com as faces do material `mat` (`None` = todas).
+    /// Like `to_meshdata`, only with the faces of material `mat` (`None` = all).
     pub fn to_meshdata_where(&self, mat: Option<u32>) -> MeshData {
         let mut md = MeshData::default();
         let mut seen: HashMap<(u32, [u32; 2], [u32; 3]), u32> = HashMap::new();
@@ -297,13 +297,13 @@ impl Mesh {
         newell(&p).normalize_or_zero()
     }
 
-    /// Normais por canto: chapada em face não suave; nas suaves, média (pelo ângulo do canto) das faces em volta do
-    /// vértice que se ligam sem atravessar quina (`sharp`) nem ângulo acima de `auto_smooth` (radianos).
+    /// Per-corner normals: flat on non-smooth faces; on smooth ones, the (corner-angle weighted) mean of the faces around the
+    /// vertex that connect without crossing a sharp edge (`sharp`) or an angle above `auto_smooth` (radians).
     pub fn recompute_normals(&mut self, auto_smooth: Option<f32>) {
         let topo = self.topo();
         let fnrm: Vec<Vec3> = (0..self.faces.len()).map(|f| self.face_normal(f)).collect();
         let nc = self.corner_vert.len();
-        // une cantos do mesmo vértice em faces vizinhas suaves pela aresta comum
+        // join corners of the same vertex on smooth neighbouring faces through the shared edge
         let mut parent: Vec<u32> = (0..nc as u32).collect();
         fn find(p: &mut [u32], x: u32) -> u32 {
             let mut r = x;
@@ -319,7 +319,7 @@ impl Mesh {
             r
         }
         let cos_lim = auto_smooth.map(|a| a.cos());
-        // lascas com vértice repetido não ligam as vizinhas (a aresta delas tem 3+ cantos e travaria a suavização)
+        // slivers with a repeated vertex do not link their neighbours (their edge has 3+ corners and would block smoothing)
         let degen: Vec<bool> = (0..self.faces.len()).map(|f| self.is_degenerate(f)).collect();
         for (e, cs) in topo.edge_corners.iter().enumerate() {
             let cs: Vec<u32> = cs.iter().copied().filter(|&c| !degen[topo.corner_face[c as usize] as usize]).collect();
@@ -336,7 +336,7 @@ impl Mesh {
                     continue;
                 }
             }
-            // ka vai de a para b na face fa; na face fb a aresta vai de b para a (kb começa em b)
+            // ka goes from a to b on face fa; on face fb the edge goes from b to a (kb starts at b)
             let (na, nb) = (self.next_corner(fa, ka), self.next_corner(fb, kb));
             for (x, y) in [(ka, nb), (na, kb)] {
                 if self.corner_vert[x] == self.corner_vert[y] {
@@ -363,7 +363,7 @@ impl Mesh {
             let r = find(&mut parent, c as u32) as usize;
             acc[r] += wn[c];
         }
-        // cantos das lascas: média (por ângulo) das faces boas em volta do vértice
+        // sliver corners: (angle-weighted) mean of the good faces around the vertex
         let mut vavg = vec![Vec3::ZERO; self.pos.len()];
         for c in 0..nc {
             if !degen[topo.corner_face[c] as usize] {
@@ -385,41 +385,41 @@ impl Mesh {
         }
     }
 
-    /// Problemas estruturais (índices fora, faces com menos de 3 cantos, atributos de tamanho errado).
+    /// Structural problems (out-of-range indices, faces with fewer than 3 corners, wrongly sized attributes).
     pub fn validate(&self) -> Result<(), String> {
         let nc = self.corner_vert.len();
         if self.corner_uv.len() != nc || self.corner_nrm.len() != nc {
-            return Err(format!("atributos por canto com tamanho errado ({} cantos)", nc));
+            return Err(format!("per-corner attributes with the wrong size ({} corners)", nc));
         }
         let mut next = 0u32;
         for (i, f) in self.faces.iter().enumerate() {
             if f.len < 3 {
-                return Err(format!("face {i} com {} cantos", f.len));
+                return Err(format!("face {i} with {} corners", f.len));
             }
             if f.start != next {
-                return Err(format!("face {i} fora de ordem nos cantos"));
+                return Err(format!("face {i} out of order in the corners"));
             }
             next = f.start + f.len;
         }
         if next as usize != nc {
-            return Err("cantos sobrando depois da última face".into());
+            return Err("leftover corners after the last face".into());
         }
         if self.gen.len() != self.pos.len() {
-            return Err(format!("{} coordenadas generated para {} vértices", self.gen.len(), self.pos.len()));
+            return Err(format!("{} generated coordinates for {} vertices", self.gen.len(), self.pos.len()));
         }
         if let Some(c) = self.corner_vert.iter().find(|&&v| v as usize >= self.pos.len()) {
-            return Err(format!("canto aponta para o vértice {c}, mas há {}", self.pos.len()));
+            return Err(format!("corner points to vertex {c}, but there are {}", self.pos.len()));
         }
         for g in &self.groups {
             if g.w.len() != self.pos.len() {
-                return Err(format!("grupo \"{}\" com {} pesos para {} vértices", g.name, g.w.len(), self.pos.len()));
+                return Err(format!("group \"{}\" with {} weights for {} vertices", g.name, g.w.len(), self.pos.len()));
             }
         }
         Ok(())
     }
 }
 
-/// Normal (não normalizada) de um polígono pelo método de Newell.
+/// Normal (unnormalized) of a polygon by Newell's method.
 pub fn newell(p: &[Vec3]) -> Vec3 {
     let mut n = Vec3::ZERO;
     for i in 0..p.len() {
@@ -434,7 +434,7 @@ fn is_convex(p: &[Vec3], n: Vec3) -> bool {
     (0..k).all(|i| (p[(i + 1) % k] - p[i]).cross(p[(i + 2) % k] - p[(i + 1) % k]).dot(n) >= -1e-12)
 }
 
-/// Recorte de orelhas no plano da face; devolve índices locais.
+/// Ear clipping in the face plane; returns local indices.
 fn ear_clip(p: &[Vec3], n: Vec3) -> Vec<[usize; 3]> {
     let n = n.normalize_or_zero();
     let u = n.any_orthonormal_vector();
@@ -451,7 +451,7 @@ fn ear_clip(p: &[Vec3], n: Vec3) -> Vec<[usize; 3]> {
         for i in 0..k {
             let (a, b, c) = (idx[(i + k - 1) % k], idx[i], idx[(i + 1) % k]);
             if cross(q[a], q[b], q[c]) <= 0.0 {
-                continue; // vértice reflexo
+                continue; // reflex vertex
             }
             let inside = idx.iter().any(|&j| {
                 j != a && j != b && j != c && cross(q[a], q[b], q[j]) >= 0.0 && cross(q[b], q[c], q[j]) >= 0.0 && cross(q[c], q[a], q[j]) >= 0.0
@@ -461,7 +461,7 @@ fn ear_clip(p: &[Vec3], n: Vec3) -> Vec<[usize; 3]> {
                 break;
             }
         }
-        let i = cut.unwrap_or(0); // polígono ruim: corta mesmo assim, sem travar
+        let i = cut.unwrap_or(0); // bad polygon: clip anyway, without hanging
         let k2 = idx.len();
         out.push([idx[(i + k2 - 1) % k2], idx[i], idx[(i + 1) % k2]]);
         idx.remove(i);
@@ -478,7 +478,7 @@ mod tests {
     use crate::geom;
 
     fn same(a: &MeshData, b: &MeshData) {
-        assert_eq!(a.i.len(), b.i.len(), "nº de índices");
+        assert_eq!(a.i.len(), b.i.len(), "index count");
         for (k, (x, y)) in a.i.iter().zip(&b.i).enumerate() {
             let (va, vb) = (a.v[*x as usize], b.v[*y as usize]);
             assert_eq!(bytemuck::bytes_of(&va), bytemuck::bytes_of(&vb), "canto {k}: {va:?} != {vb:?}");
@@ -515,13 +515,13 @@ mod tests {
             let tw = t.twin(c).unwrap();
             assert_eq!(t.twin(tw), Some(c));
         }
-        // a esfera NÃO fecha com a soldagem exata: cos(2π) ≠ 1 e sin(π) ≠ 0 em f32 deixam a costura e o polo de cima
-        // com posições que diferem no último bit (juntar por distância é um modificador à parte)
+        // the sphere does NOT close with exact welding: cos(2π) ≠ 1 and sin(π) ≠ 0 in f32 leave the seam and the top pole
+        // with positions that differ in the last bit (merging by distance is a separate modifier)
     }
 
     #[test]
     fn normais_recalculadas() {
-        // a caixa importada sabe que é chapada: recalcular (com ou sem ângulo) devolve as normais das faces
+        // the imported box knows it is flat: recomputing (with or without an angle) returns the face normals
         let mut m = Mesh::from_meshdata(&geom::make_box([1.0, 1.0, 1.0]));
         assert!(m.faces.iter().all(|f| !f.smooth));
         let orig = m.corner_nrm.clone();
@@ -531,7 +531,7 @@ mod tests {
                 assert!(x.distance(*y) < 1e-5, "{x} {y}");
             }
         }
-        // toda suave e sem quinas: normal na diagonal do canto; com limite de 30° volta a ser chapada
+        // all smooth and without sharp edges: diagonal normal at the corner; with a 30° limit it becomes flat again
         for f in &mut m.faces {
             f.smooth = true;
         }
@@ -541,26 +541,26 @@ mod tests {
         assert!((c.x.abs() - c.y.abs()).abs() < 1e-5 && (c.y.abs() - c.z.abs()).abs() < 1e-5, "{c}");
         m.recompute_normals(Some(30f32.to_radians()));
         assert!(orig.iter().zip(&m.corner_nrm).all(|(x, y)| x.distance(*y) < 1e-5));
-        // quinas marcadas separam do mesmo jeito
+        // marked sharp edges split the same way
         for e in m.topo().edges {
             m.edges.insert(e, EdgeData { sharp: true, ..Default::default() });
         }
         m.recompute_normals(None);
         assert!(orig.iter().zip(&m.corner_nrm).all(|(x, y)| x.distance(*y) < 1e-5));
-        // cilindro: lateral suave, tampas chapadas, aresta da tampa vira quina na importação
+        // cylinder: smooth side, flat caps, the cap edge becomes sharp on import
         let mut cy = Mesh::from_meshdata(&geom::make_cyl(1.0, 1.0, 2.0, 16));
         let before = cy.corner_nrm.clone();
         cy.recompute_normals(None);
         for (c, (x, y)) in before.iter().zip(&cy.corner_nrm).enumerate() {
             let p = cy.pos[cy.corner_vert[c] as usize];
             if p.x > 0.0 && p.y.abs() < 1e-5 {
-                continue; // costura em ângulo 0/2π: cos(2π) ≠ 1 em f32, a soldagem exata não fecha
+                continue; // seam at angle 0/2π: cos(2π) ≠ 1 in f32, exact welding does not close it
             }
             assert!(x.distance(*y) < 1e-4, "{x} {y}");
         }
-        // esfera suave: normal ≈ posição normalizada, incluindo o polo de baixo e as lascas dele (cantos de face
-        // degenerada recebem a média do vértice); o polo de cima fica de fora: sin(π) ≠ 0 em f32 deixa 33 vértices
-        // quase iguais e lascas sem área útil. (O de baixo também não solda num só: 0·cos θ dá +0 e −0.)
+        // smooth sphere: normal ≈ normalized position, including the bottom pole and its slivers (corners of a degenerate
+        // face get the vertex mean); the top pole is left out: sin(π) ≠ 0 in f32 leaves 33 nearly equal vertices
+        // and slivers with no useful area. (The bottom one does not weld into one either: 0·cos θ gives +0 and −0.)
         let mut s = Mesh::from_meshdata(&geom::make_sphere(1.0, 32));
         s.recompute_normals(None);
         for (c, n) in s.corner_nrm.iter().enumerate() {
@@ -574,7 +574,7 @@ mod tests {
 
     #[test]
     fn malha_bruta_fora_do_centro_volta_identica() {
-        // formato de load_raw: nv, ni, nv × (pos, nrm, uv), ni × índice; caixa deslocada e não cúbica
+        // load_raw format: nv, ni, nv × (pos, nrm, uv), ni × index; a shifted, non-cubic box
         let src = geom::make_box([0.3, 2.0, 0.7]).transformed(&glam::Mat4::from_translation(Vec3::new(5.3, -1.7, 0.21)));
         let mut b = Vec::new();
         b.extend((src.v.len() as u32).to_le_bytes());
@@ -599,7 +599,7 @@ mod tests {
 
     #[test]
     fn ngono_concavo_triangula_com_a_mesma_area() {
-        // L de 6 vértices
+        // L shape with 6 vertices
         let pts = [[0., 0.], [2., 0.], [2., 1.], [1., 1.], [1., 2.], [0., 2.]];
         let mut m = Mesh { pos: pts.iter().map(|p| Vec3::new(p[0], p[1], 0.0)).collect(), gen: vec![Vec3::ZERO; 6], ..Default::default() };
         m.add_face(&[0, 1, 2, 3, 4, 5], &[Vec2::ZERO; 6], &[Vec3::Z; 6], 0, false);

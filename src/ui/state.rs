@@ -1,5 +1,5 @@
-//! Documento editável de cena (`SceneDoc`): fonte única de verdade em JSON 1:1 com `scene.json` + `frames.jsonl`,
-//! com pilha de Undo/Redo por JSON Merge Patch (RFC 7396), validação contra `crate::scene::Scene` e hot-reload.
+//! Editable scene document (`SceneDoc`): single source of truth in JSON, 1:1 with `scene.json` + `frames.jsonl`,
+//! with an Undo/Redo stack via JSON Merge Patch (RFC 7396), validation against `crate::scene::Scene` and hot-reload.
 use anyhow::Context;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 const MAX_UNDO: usize = 64;
 
-/// Todos os 22 modificadores suportados pelo Lampião.
+/// All 22 modifiers Lampião supports.
 pub const ALL_MODIFIERS: &[&str] = &[
     "subdivision", "bevel", "mirror", "array", "solidify", "weld", "triangulate",
     "smooth_by_angle", "displace", "decimate", "boolean", "remesh", "screw",
@@ -15,7 +15,7 @@ pub const ALL_MODIFIERS: &[&str] = &[
     "cloth", "soft_body", "smoke", "liquid",
 ];
 
-/// Todas as 17 constraints suportadas pelo Lampião.
+/// All 17 constraints Lampião supports.
 pub const ALL_CONSTRAINTS: &[&str] = &[
     "copy_location", "copy_rotation", "copy_scale", "copy_transforms",
     "limit_location", "limit_rotation", "limit_scale", "limit_distance",
@@ -23,20 +23,20 @@ pub const ALL_CONSTRAINTS: &[&str] = &[
     "clamp_to", "stretch_to", "ik",
 ];
 
-/// Todos os nós de compositor suportados pelo Lampião.
+/// All compositor nodes Lampião supports.
 pub const ALL_COMPOSITOR_NODES: &[&str] = &[
     "exposure", "color_balance", "hue_sat", "blur", "glare", "vignette",
     "lens_distortion", "sharpen", "mix_color",
 ];
 
-/// Todos os 13 passes AOV suportados pelo Lampião (sincronizado com `crate::pt::AOV_NAMES`).
+/// All 13 AOV passes Lampião supports (kept in sync with `crate::pt::AOV_NAMES`).
 pub const ALL_AOVS: &[&str] = &[
     "object", "depth", "normal", "albedo", "material", "emission",
     "environment", "ao", "shadow", "mist", "vector",
     "cryptomatte_object", "cryptomatte_material",
 ];
 
-/// Aplica JSON Merge Patch (RFC 7396) recursivamente.
+/// Applies a JSON Merge Patch (RFC 7396) recursively.
 #[allow(dead_code)]
 pub fn merge_patch(target: &mut Value, patch: &Value) {
     if let Value::Object(p) = patch {
@@ -56,7 +56,7 @@ pub fn merge_patch(target: &mut Value, patch: &Value) {
     }
 }
 
-/// Documento editável da cena aberta na GUI.
+/// Editable document of the scene open in the GUI.
 pub struct SceneDoc {
     pub root: Value,
     pub frames: Vec<Value>,
@@ -66,16 +66,16 @@ pub struct SceneDoc {
     undo_stack: Vec<Value>,
     redo_stack: Vec<Value>,
     pub dirty: bool,
-    /// Versão estrutural (recarrega `World::load` na GPU).
+    /// Structural version (reloads `World::load` on the GPU).
     pub version: u64,
-    /// Versão rápida de transformações/visibilidade/energia (atualiza via `frame.set` em ~1 ms sem recarregar `World`).
+    /// Fast version for transforms/visibility/energy (updates through `frame.set` in ~1 ms without reloading `World`).
     pub transform_version: u64,
     pub last_error: Option<String>,
     pub logs: Vec<String>,
 }
 
 impl SceneDoc {
-    /// Cria uma cena inicial limpa de estúdio escuro, pronta para modelar.
+    /// Creates a clean dark-studio starting scene, ready for modeling.
     pub fn default_scene() -> Self {
         let root = json!({
             "version": 1,
@@ -188,17 +188,17 @@ impl SceneDoc {
             version: 1,
             transform_version: 1,
             last_error: None,
-            logs: vec!["Cena padrão criada.".into()],
+            logs: vec!["Default scene created.".into()],
         }
     }
 
     pub fn load_file(path: &Path) -> anyhow::Result<Self> {
         let txt = std::fs::read_to_string(path)
-            .with_context(|| format!("lendo {}", path.display()))?;
+            .with_context(|| format!("reading {}", path.display()))?;
         let root: Value = serde_json::from_str(&txt)
-            .with_context(|| format!("JSON inválido em {}", path.display()))?;
+            .with_context(|| format!("invalid JSON in {}", path.display()))?;
         let _: crate::scene::Scene = serde_json::from_value(root.clone())
-            .with_context(|| format!("esquema inválido em {}", path.display()))?;
+            .with_context(|| format!("invalid schema in {}", path.display()))?;
         let base_dir = path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
         let frames_path = base_dir.join("frames.jsonl");
         let frames = if frames_path.exists() {
@@ -224,7 +224,7 @@ impl SceneDoc {
             version: 1,
             transform_version: 1,
             last_error: None,
-            logs: vec![format!("Cena carregada: {}", path.display())],
+            logs: vec![format!("Scene loaded: {}", path.display())],
         })
     }
 
@@ -232,16 +232,16 @@ impl SceneDoc {
         let _: crate::scene::Scene = self.validate_scene()?;
         let pretty = serde_json::to_string_pretty(&self.root)?;
         std::fs::write(path, pretty)
-            .with_context(|| format!("gravando {}", path.display()))?;
+            .with_context(|| format!("writing {}", path.display()))?;
         self.path = Some(path.to_path_buf());
         self.base_dir = path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
         self.last_mtime = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
         self.dirty = false;
-        self.log(format!("Salvo em {}", path.display()));
+        self.log(format!("Saved to {}", path.display()));
         Ok(())
     }
 
-    /// Hot-reload: se um agente ou editor externo gravar o `scene.json` no disco, recarrega automaticamente.
+    /// Hot-reload: if an agent or external editor writes `scene.json` to disk, reloads automatically.
     pub fn check_hot_reload(&mut self) -> bool {
         let Some(p) = self.path.clone() else { return false; };
         let Ok(meta) = std::fs::metadata(&p) else { return false; };
@@ -265,7 +265,7 @@ impl SceneDoc {
     }
 
     pub fn validate_scene(&self) -> anyhow::Result<crate::scene::Scene> {
-        serde_json::from_value(self.root.clone()).context("validação de Scene")
+        serde_json::from_value(self.root.clone()).context("Scene validation")
     }
 
     pub fn log(&mut self, msg: impl Into<String>) {
@@ -326,13 +326,13 @@ impl SceneDoc {
         }
     }
 
-    /// Aplica um RFC 7396 JSON Merge Patch validado com suporte a Undo.
+    /// Applies a validated RFC 7396 JSON Merge Patch with Undo support.
     #[allow(dead_code)]
     pub fn apply_patch(&mut self, patch: &Value) -> anyhow::Result<()> {
         let mut candidate = self.root.clone();
         merge_patch(&mut candidate, patch);
         let _: crate::scene::Scene = serde_json::from_value(candidate.clone())
-            .context("patch produziu scene.json inválido")?;
+            .context("patch produced an invalid scene.json")?;
         self.push_undo();
         self.root = candidate;
         self.mark_changed();
@@ -378,7 +378,7 @@ impl SceneDoc {
         }
     }
 
-    /// Monta o mapa `frame.set` com transformações/visibilidade/energia de todos os objetos para atualização em ~1 ms.
+    /// Builds the `frame.set` map with transforms/visibility/energy of every object for ~1 ms updates.
     pub fn build_frame_set(&self) -> std::collections::HashMap<String, crate::scene::Delta> {
         let mut map = std::collections::HashMap::new();
         for (i, o) in self.objects().iter().enumerate() {
@@ -402,7 +402,7 @@ impl SceneDoc {
         map
     }
 
-    /// Cria um novo objeto por preset (cobre todas as primitivas, luzes, curva, cabelo, partículas, névoa, texto, etc.).
+    /// Creates a new object from a preset (covers all primitives, lights, curve, hair, particles, fog, text, etc.).
     pub fn add_object(&mut self, preset: &str) -> usize {
         self.push_undo();
         let n = self.objects().len();
@@ -432,11 +432,11 @@ impl SceneDoc {
         };
         self.objects_mut().push(obj);
         self.mark_changed();
-        self.log(format!("Adicionado objeto '{preset}' (#{n})"));
+        self.log(format!("Added object '{preset}' (#{n})"));
         n
     }
 
-    /// Adiciona objeto importado (GLB, OBJ, PLY, STL, USDA, FBX).
+    /// Adds an imported object (GLB, OBJ, PLY, STL, USDA, FBX).
     pub fn add_imported_file(&mut self, file_path: &Path) -> usize {
         self.push_undo();
         let n = self.objects().len();
@@ -486,7 +486,7 @@ impl SceneDoc {
         copy["loc"] = json!([loc.x, loc.y, loc.z]);
         self.objects_mut().push(copy);
         self.mark_changed();
-        self.log(format!("Duplicado objeto #{idx} -> #{n}"));
+        self.log(format!("Duplicated object #{idx} -> #{n}"));
         Some(n)
     }
 
@@ -497,11 +497,11 @@ impl SceneDoc {
         self.push_undo();
         self.objects_mut().remove(idx);
         self.mark_changed();
-        self.log(format!("Removido objeto #{idx}"));
+        self.log(format!("Removed object #{idx}"));
         true
     }
 
-    /// Constrói JSON padrão para qualquer um dos modificadores do Lampião.
+    /// Builds default JSON for any of Lampião's modifiers.
     pub fn default_modifier(kind: &str) -> Value {
         match kind {
             "subdivision" => json!({"type": "subdivision", "levels": 2}),
@@ -540,7 +540,7 @@ impl SceneDoc {
             }
             o["modifiers"].as_array_mut().unwrap().push(Self::default_modifier(kind));
             self.mark_changed();
-            self.log(format!("Modificador '{kind}' adicionado ao objeto #{obj_idx}"));
+            self.log(format!("Modifier '{kind}' added to object #{obj_idx}"));
         }
     }
 
@@ -577,7 +577,7 @@ impl SceneDoc {
                 "influence": 1.0
             }));
             self.mark_changed();
-            self.log(format!("Constraint '{ctype}' adicionada ao objeto #{obj_idx}"));
+            self.log(format!("Constraint '{ctype}' added to object #{obj_idx}"));
         }
     }
 
@@ -602,7 +602,7 @@ impl SceneDoc {
         self.mark_changed();
     }
 
-    /// Insere um keyframe na curva `anim` (ex.: `objects.1.loc` ou `objects.1.rot`).
+    /// Inserts a keyframe into the `anim` curve (e.g. `objects.1.loc` or `objects.1.rot`).
     pub fn insert_keyframe(&mut self, target: &str, frame: f32, val: Value) {
         self.push_undo();
         if !self.root.get("anim").map(|v| v.is_array()).unwrap_or(false) {
@@ -628,7 +628,7 @@ impl SceneDoc {
             }));
         }
         self.mark_changed();
-        self.log(format!("Keyframe inserido em {target} @ f={frame:.0}"));
+        self.log(format!("Keyframe inserted at {target} @ f={frame:.0}"));
     }
 }
 
@@ -652,7 +652,7 @@ mod tests {
     #[test]
     fn default_scene_valida_e_undo_redo_funciona() {
         let mut doc = SceneDoc::default_scene();
-        assert!(doc.validate_scene().is_ok(), "cena padrão deve validar");
+        assert!(doc.validate_scene().is_ok(), "the default scene must validate");
         let n0 = doc.objects().len();
         let idx = doc.add_object("sphere");
         assert_eq!(doc.objects().len(), n0 + 1);

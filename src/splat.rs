@@ -1,8 +1,8 @@
-//! Suporte a 3D Gaussian Splatting (`kind: "splat"`, inspirado em `sillage3D`):
-//! Carrega arquivos `.ply` 3DGS (ASCII ou binário little-endian), `.spz` (v1–4, formato da Niantic; a Blender 5.3
-//! importou SPZ nesta versão) ou lista inline de splats e gera geometria de discos/pinceladas orientadas
-//! (estilo `gaussian` ou `brush` pictórico) com cor por vértice/material para renderização direta nos motores
-//! raster/path e na GUI do Lampião.
+//! 3D Gaussian Splatting support (`kind: "splat"`, inspired by `sillage3D`):
+//! Loads 3DGS `.ply` files (ASCII or binary little-endian), `.spz` (v1–4, Niantic's format; Blender 5.3
+//! added SPZ import in that version) or an inline list of splats and builds geometry of oriented discs/strokes
+//! (`gaussian` style or painterly `brush`) with per-vertex/material color for direct rendering in the
+//! raster/path engines and in Lampião's GUI.
 
 use crate::geom::Vertex;
 use anyhow::{bail, Context, Result};
@@ -23,7 +23,7 @@ pub struct SplatItem {
     pub color: [f32; 3],
     #[serde(default = "d_one")]
     pub opacity: f32,
-    /// banda 1 das harmônicas esféricas, ordem natural do SPZ ([Mn1, M0, Mp1], cada uma [r,g,b]); None = só banda 0
+    /// SH band 1, SPZ natural order ([Mn1, M0, Mp1], each [r,g,b]); None = band 0 only
     #[serde(default)]
     pub sh1: Option<[[f32; 3]; 3]>,
 }
@@ -38,14 +38,14 @@ fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
 
-/// Carrega splats 3DGS de um `.ply` (ASCII ou `binary_little_endian` com propriedades float padrão:
-/// `x, y, z`, `f_dc_0..2` ou `red/green/blue`, `opacity`, `scale_0..2`, `rot_0..3`).
+/// Loads 3DGS splats from a `.ply` (ASCII or `binary_little_endian` with standard float properties:
+/// `x, y, z`, `f_dc_0..2` or `red/green/blue`, `opacity`, `scale_0..2`, `rot_0..3`).
 pub fn load_ply_splats(path: &Path, max_splats: usize) -> Result<Vec<SplatItem>> {
-    let bytes = std::fs::read(path).with_context(|| format!("splat: lendo {}", path.display()))?;
+    let bytes = std::fs::read(path).with_context(|| format!("splat: reading {}", path.display()))?;
     let header_end = bytes
         .windows(10)
         .position(|w| w == b"end_header")
-        .ok_or_else(|| anyhow::anyhow!("splat: cabeçalho PLY sem end_header"))?;
+        .ok_or_else(|| anyhow::anyhow!("splat: PLY header without end_header"))?;
     let mut body_start = header_end + 10;
     while body_start < bytes.len() && (bytes[body_start] == b'\r' || bytes[body_start] == b'\n') {
         body_start += 1;
@@ -79,7 +79,7 @@ pub fn load_ply_splats(path: &Path, max_splats: usize) -> Result<Vec<SplatItem>>
         }
     }
     if count == 0 {
-        bail!("splat: nenhum vértice em {}", path.display());
+        bail!("splat: no vertex in {}", path.display());
     }
     let limit = count.min(max_splats.max(1));
     let mut out = Vec::with_capacity(limit);
@@ -199,10 +199,10 @@ pub fn load_ply_splats(path: &Path, max_splats: usize) -> Result<Vec<SplatItem>>
     Ok(out)
 }
 
-// ---------------------------------------------------------------- SPZ (v1–4, formato da Niantic; importado pela Blender 5.3)
+// ---------------------------------------------------------------- SPZ (v1–4, Niantic's format; imported by Blender 5.3)
 
 const NGSP_MAGIC: u32 = 0x5053_474e; // "NGSP" little-endian
-const SH_C1: f32 = 0.488602512;     // √(3/4π), banda 1 (com a fase de Condon–Shortley da Blender: Mn1 e Mp1 negativos)
+const SH_C1: f32 = 0.488602512;     // √(3/4π), band 1 (with Blender's Condon–Shortley phase: Mn1 and Mp1 negative)
 
 fn dim_for_degree(degree: u8) -> usize {
     match degree {
@@ -210,8 +210,8 @@ fn dim_for_degree(degree: u8) -> usize {
     }
 }
 
-/// Converte coordenadas SPZ (RUB: Y para cima, Z para trás) para a convenção dos PLY 3DGS (RDF: Y para baixo,
-/// Z para a frente): posições (x,−y,−z) e quaternion (w,x,−y,−z).
+/// Converts SPZ coordinates (RUB: Y up, Z back) to the 3DGS PLY convention (RDF: Y down,
+/// Z forward): positions (x,−y,−z) and quaternion (w,x,−y,−z).
 fn rub_to_rdf(p: [f32; 3]) -> [f32; 3] {
     [p[0], -p[1], -p[2]]
 }
@@ -225,7 +225,7 @@ fn unpack_quat_first_three(raw: &[u8]) -> [f32; 4] {
     [w, xyz.x, xyz.y, xyz.z]
 }
 
-/// "smallest three" (v3+): 2 bits dizem o maior componente; os outros três são inteiros de 10 bits × 1/√2.
+/// "smallest three" (v3+): 2 bits give the largest component; the other three are 10-bit integers × 1/√2.
 fn unpack_quat_smallest_three(raw: &[u8]) -> [f32; 4] {
     let comp = raw[0] as u32 | (raw[1] as u32) << 8 | (raw[2] as u32) << 16 | (raw[3] as u32) << 24;
     let i_largest = (comp >> 30) as usize;
@@ -269,7 +269,7 @@ fn fixed24_triple(bytes: &[u8], frac_bits: u32) -> [f32; 3] {
     }).collect::<Vec<_>>().try_into().unwrap()
 }
 
-/// Um splat decodificado das streams cruas, no espaço SPZ (RUB) antes da conversão.
+/// A splat decoded from the raw streams, in SPZ space (RUB) before conversion.
 struct RawPoint<'a> {
     pos: &'a [u8],
     alpha: u8,
@@ -295,46 +295,46 @@ fn decode_point(p: &RawPoint, version: u32, frac_bits: u32, sh_dim: usize) -> Sp
         scale: p.scale.map(|s| (s as f32 / 16.0 - 10.0).exp().clamp(0.002, 2.0)),
         rot: rub_to_rdf_quat(rot_spz),
         color,
-        // o alpha do SPZ já é sigmoide decodificada (o logit está no formato)
+        // SPZ alpha is already the decoded sigmoid (the logit is in the format)
         opacity: (p.alpha as f32 / 255.0).clamp(0.0, 1.0),
         sh1,
     }
 }
 
-/// Carrega splats 3DGS de um `.spz` (v1–4 da Niantic; a Blender 5.3 importou SPZ nesta versão): v1–3 são um stream
-/// gzip único, v4 é um stream zstd por atributo com TOC. Posições são ponto fixo de 24 bits (`fractionalBits`),
-/// escala em log natural (`raw/16−10`), cor DC em `(raw/255−0.5)/0.15`, banda 1 das harmônicas em int8
-/// `(raw−128)/128` (ordem natural do SPZ, guardada em `SplatItem::sh1`; a geometria gerada ainda não a renderiza —
-/// a avaliação por pixel da Blender precisa de canal de cor por vértice, que o Lampião não tem no `Vertex`).
+/// Loads 3DGS splats from a `.spz` (Niantic v1–4; Blender 5.3 added SPZ import in that version): v1–3 are a single
+/// gzip stream, v4 is one zstd stream per attribute with a TOC. Positions are 24-bit fixed point (`fractionalBits`),
+/// scale in natural log (`raw/16−10`), DC color in `(raw/255−0.5)/0.15`, SH band 1 as int8
+/// `(raw−128)/128` (SPZ natural order, kept in `SplatItem::sh1`; the generated geometry does not render it yet —
+/// Blender's per-pixel evaluation needs a per-vertex color channel, which Lampião's `Vertex` does not have).
 pub fn load_spz_splats(path: &Path, max_splats: usize) -> Result<Vec<SplatItem>> {
-    let bytes = std::fs::read(path).with_context(|| format!("splat: lendo {}", path.display()))?;
+    let bytes = std::fs::read(path).with_context(|| format!("splat: reading {}", path.display()))?;
     if bytes.len() < 4 {
-        bail!("splat: .spz muito curto ({})", path.display());
+        bail!("splat: .spz too short ({})", path.display());
     }
     if bytes[0] == 0x1f && bytes[1] == 0x8b {
-        // legado v1–3: gzip de um stream só (cabeçalho 24 B: magic, versão, N, shDegree, fractionalBits, flags)
+        // legacy v1–3: gzip of a single stream (24 B header: magic, version, N, shDegree, fractionalBits, flags)
         let mut gz = flate2::read::GzDecoder::new(&bytes[..]);
         let mut raw = Vec::new();
-        gz.read_to_end(&mut raw).with_context(|| format!("splat: gzip de {}", path.display()))?;
+        gz.read_to_end(&mut raw).with_context(|| format!("splat: gzip of {}", path.display()))?;
         load_spz_legacy(&raw, max_splats)
     } else if bytes[0] == b'N' && bytes[1] == b'G' && bytes[2] == b'S' && bytes[3] == b'P' {
-        load_spz_v4(&bytes, max_splats).with_context(|| format!("splat: NGSP v4 de {}", path.display()))
+        load_spz_v4(&bytes, max_splats).with_context(|| format!("splat: NGSP v4 of {}", path.display()))
     } else {
-        bail!("splat: {} não parece .spz (magic nem gzip nem NGSP)", path.display())
+        bail!("splat: {} does not look like .spz (magic is neither gzip nor NGSP)", path.display())
     }
 }
 
 fn load_spz_legacy(raw: &[u8], max_splats: usize) -> Result<Vec<SplatItem>> {
-    // cabeçalho legado: 16 B (magic, versão, N como u32; shDegree, fractionalBits, flags, reservado como u8)
+    // legacy header: 16 B (magic, version, N as u32; shDegree, fractionalBits, flags, reserved as u8)
     if raw.len() < 16 || u32::from_le_bytes(raw[0..4].try_into().unwrap()) != NGSP_MAGIC {
-        bail!("splat: cabeçalho SPZ legado inválido");
+        bail!("splat: invalid legacy SPZ header");
     }
     let version = u32::from_le_bytes(raw[4..8].try_into().unwrap());
     let num = u32::from_le_bytes(raw[8..12].try_into().unwrap()) as usize;
     let sh_degree = raw[12];
     let frac_bits = raw[13] as u32;
     if !(1..=4).contains(&version) || sh_degree > 4 {
-        bail!("splat: SPZ legado versão {version} ou grau SH {sh_degree} sem suporte");
+        bail!("splat: unsupported legacy SPZ version {version} or SH degree {sh_degree}");
     }
     let rot_b = if version >= 3 { 4 } else { 3 };
     let pos_b = if version == 1 { 6 } else { 9 };
@@ -359,7 +359,7 @@ fn load_spz_v4(bytes: &[u8], max_splats: usize) -> Result<Vec<SplatItem>> {
     let sh_degree = bytes[12];
     let frac_bits = bytes[13] as u32;
     if sh_degree > 4 {
-        bail!("splat: grau SH {sh_degree} sem suporte (máx. 4)");
+        bail!("splat: unsupported SH degree {sh_degree} (max 4)");
     }
     let num_streams = bytes[15] as usize;
     let tbo = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
@@ -369,9 +369,9 @@ fn load_spz_v4(bytes: &[u8], max_splats: usize) -> Result<Vec<SplatItem>> {
         dests.push(num * sh_dim * 3);
     }
     if dests.len() != num_streams {
-        bail!("splat: numStreams {num_streams} não bate com os {} streams esperados", dests.len());
+        bail!("splat: numStreams {num_streams} does not match the {} expected streams", dests.len());
     }
-    // TOC: numStreams × (tamanho comprimido u64, descomprimido u64)
+    // TOC: numStreams × (compressed size u64, decompressed u64)
     let mut toc_off = tbo;
     let mut out: Vec<Vec<u8>> = Vec::with_capacity(num_streams);
     for (si, want) in dests.iter().enumerate() {
@@ -382,17 +382,17 @@ fn load_spz_v4(bytes: &[u8], max_splats: usize) -> Result<Vec<SplatItem>> {
         let usize_ = u64::from_le_bytes(bytes[toc_off + 8..toc_off + 16].try_into().unwrap()) as usize;
         toc_off += 16;
         if usize_ != *want {
-            bail!("splat: stream {si} tem {} B, esperava {want}", usize_);
+            bail!("splat: stream {si} has {} B, expected {want}", usize_);
         }
         if toc_off + csize > bytes.len() {
             bail!("splat: stream {si} cortado");
         }
         let mut dec = ruzstd::decoding::StreamingDecoder::new(std::io::Cursor::new(&bytes[toc_off..toc_off + csize]))
-            .map_err(|e| anyhow::anyhow!("zstd do stream {si}: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("zstd of stream {si}: {e}"))?;
         let mut buf = Vec::with_capacity(usize_);
-        dec.read_to_end(&mut buf).map_err(|e| anyhow::anyhow!("zstd do stream {si}: {e}"))?;
+        dec.read_to_end(&mut buf).map_err(|e| anyhow::anyhow!("zstd of stream {si}: {e}"))?;
         if buf.len() != *want {
-            bail!("splat: stream {si} descomprimiu {} B, esperava {want}", buf.len());
+            bail!("splat: stream {si} decompressed to {} B, expected {want}", buf.len());
         }
         toc_off += csize;
         out.push(buf);
@@ -426,7 +426,7 @@ fn decode_stream(num: usize, max_splats: usize, version: u32, frac_bits: u32, sh
     Ok(out)
 }
 
-/// Converte splats em malha de discos orientados (`gaussian`) ou pinceladas alongadas (`brush`, estilo Sillage3D).
+/// Converts splats into a mesh of oriented discs (`gaussian`) or elongated strokes (`brush`, Sillage3D style).
 pub fn build_splat_mesh(splats: &[SplatItem], style: &str, scale_mult: f32) -> (Vec<Vertex>, Vec<[u32; 3]>) {
     let brush = style.eq_ignore_ascii_case("brush");
     let segs: usize = if brush { 6 } else { 8 };
@@ -439,7 +439,7 @@ pub fn build_splat_mesh(splats: &[SplatItem], style: &str, scale_mult: f32) -> (
         }
         let q = Quat::from_xyzw(s.rot[1], s.rot[2], s.rot[3], s.rot[0]).normalize();
         let center = Vec3::from(s.pos);
-        // Plano principal dos dois maiores eixos do elipsoide do splat
+        // Main plane of the splat ellipsoid's two largest axes
         let sx = (s.scale[0] * scale_mult).max(0.003);
         let sy = (s.scale[1] * scale_mult).max(0.003);
         let (rx, ry) = if brush { (sx * 1.8, sy * 0.65) } else { (sx, sy) };
@@ -494,11 +494,11 @@ mod tests {
 
     // ---------------------------------------------------------------- SPZ
 
-    /// Monta um `.spz` legado v3 (gzip) de `n` pontos, grau 1, `fractionalBits` 4.
+    /// Builds a legacy v3 `.spz` (gzip) with `n` points, degree 1, `fractionalBits` 4.
     pub(super) fn spz_v3_bytes(n: usize) -> Vec<u8> {
         let mut raw = Vec::new();
         raw.extend_from_slice(&NGSP_MAGIC.to_le_bytes());
-        raw.extend_from_slice(&3u32.to_le_bytes()); // versão
+        raw.extend_from_slice(&3u32.to_le_bytes()); // version
         raw.extend_from_slice(&(n as u32).to_le_bytes());
         raw.push(1); // shDegree
         raw.push(4); // fractionalBits
@@ -506,7 +506,7 @@ mod tests {
         raw.push(0); // reservado
         let pts: [[f32; 3]; 2] = [[1.0, 2.0, 3.0], [-0.5, 0.25, 0.125]];
         let rots: [[f32; 4]; 2] = [[1.0, 0.0, 0.0, 0.0], [0.0, 0.7071, 0.0, 0.7071]]; // [w,x,y,z]
-        // streams separados, como o formato legado: posições, alphas, cores, escalas, rotações, SH
+        // separate streams, like the legacy format: positions, alphas, colors, scales, rotations, SH
         let mut st_pos = Vec::new();
         let mut st_alphas = Vec::new();
         let mut st_colors = Vec::new();
@@ -516,17 +516,17 @@ mod tests {
         for i in 0..n {
             let p = pts[i % 2];
             for c in p {
-                // RUB → ponto fixo 24 bits (fração 4)
+                // RUB → 24-bit fixed point (fraction 4)
                 let v = (c * 16.0).round() as i32;
                 st_pos.extend_from_slice(&(v as u32 & 0xFF_FFFF).to_le_bytes()[..3]);
             }
             st_alphas.push(200); // alpha: 200/255 ≈ 0.784
-            // cor: f_dc' → 8 bits; canal r com f_dc' = 0.0 (raw 128), g alto, b baixo
+            // color: f_dc' → 8 bits; channel r with f_dc' = 0.0 (raw 128), g high, b low
             st_colors.extend_from_slice(&[128, 200, 60]);
-            // escala: log natural = ln(0.5) ≈ −0.693 → raw = (−0.693+10)*16 ≈ 149
+            // scale: natural log = ln(0.5) ≈ −0.693 → raw = (−0.693+10)*16 ≈ 149
             let s = ((0.5f32.ln() + 10.0) * 16.0).round() as u8;
             st_scales.extend_from_slice(&[s, s, s]);
-            // rotação smallest-three: o maior é o primeiro ≠0; para identidade o maior é w (índice 0)
+            // smallest-three rotation: the largest is the first ≠0; for identity the largest is w (index 0)
             let q = rots[i % 2];
             let (il, _mag) = q.iter().enumerate().fold((0usize, 0.0f32), |acc, (k, &x)| if x.abs() > acc.1 { (k, x.abs()) } else { acc });
             let mut comp: u32 = (il as u32) << 30;
@@ -540,7 +540,7 @@ mod tests {
                 }
             }
             st_rots.extend_from_slice(&comp.to_le_bytes());
-            // banda 1: Mn1 (r,g,b), M0, Mp1 — int8 com base 128
+            // band 1: Mn1 (r,g,b), M0, Mp1 — int8 with base 128
             st_sh.extend_from_slice(&[128, 140, 116, 128, 128, 128, 128, 128, 128]);
         }
         raw.extend_from_slice(&st_pos);
@@ -563,12 +563,12 @@ mod tests {
         let items = load_spz_splats(&path, 64).unwrap();
         std::fs::remove_file(&path).ok();
         assert_eq!(items.len(), 2);
-        // posição: RUB (1,2,3) → RDF (1,−2,−3)
+        // position: RUB (1,2,3) → RDF (1,−2,−3)
         let p = &items[0];
         assert!((p.pos[0] - 1.0).abs() < 1e-4 && (p.pos[1] + 2.0).abs() < 1e-4 && (p.pos[2] + 3.0).abs() < 1e-4);
-        // escala: exp(ln(0.5)) = 0.5
+        // scale: exp(ln(0.5)) = 0.5
         assert!((p.scale[0] - 0.5).abs() < 0.01);
-        // cor: DC raw 128 → f_dc' = (128/255−0.5)/0.15 ≈ 0.0131 → 0.5+C0·f_dc' ≈ 0.50369
+        // color: DC raw 128 → f_dc' = (128/255−0.5)/0.15 ≈ 0.0131 → 0.5+C0·f_dc' ≈ 0.50369
         assert!((p.color[0] - 0.50369).abs() < 1e-3);
         // raw 200 → f_dc' ≈ 1.8954 → 1.0347, clampado a 1.0
         assert_eq!(p.color[1], 1.0);
@@ -576,7 +576,7 @@ mod tests {
         assert!((p.color[2] - 0.002186).abs() < 1e-4);
         // opacidade: 200/255
         assert!((p.opacity - 200.0 / 255.0).abs() < 1e-4);
-        // rotação identidade: (w,x,y,z) = (1,0,0,0)
+        // identity rotation: (w,x,y,z) = (1,0,0,0)
         assert!((p.rot[0] - 1.0).abs() < 1e-5 && p.rot[1].abs() < 1e-5 && p.rot[2].abs() < 1e-5 && p.rot[3].abs() < 1e-5);
         // banda 1: Mn1 = [0, 12/128, −12/128], M0/Mp1 = 0
         let sh1 = p.sh1.unwrap();
@@ -584,10 +584,10 @@ mod tests {
         assert!((sh1[0][1] - 12.0 / 128.0).abs() < 1e-6);
         assert!((sh1[0][2] + 12.0 / 128.0).abs() < 1e-6);
         assert_eq!(sh1[1][0], 0.0);
-        // segundo ponto: (w,x,y,z) = (0, 0.7071, 0, 0.7071) → após conversão (w, x, −y, −z) = (0, 0.7071, 0, −0.7071)
+        // second point: (w,x,y,z) = (0, 0.7071, 0, 0.7071) → after conversion (w, x, −y, −z) = (0, 0.7071, 0, −0.7071)
         let p2 = &items[1];
         assert!(p2.rot[0].abs() < 0.01 && (p2.rot[1] - 0.7071).abs() < 0.01 && (p2.rot[3] + 0.7071).abs() < 0.01);
-        // stride de amostragem: pedir 1 splat de 2 pontos devolve 1, o primeiro
+        // sampling stride: asking for 1 splat out of 2 points returns 1, the first
         let one = load_spz_splats(&path, 1);
         drop(one);
         let path2 = std::env::temp_dir().join(format!("lampiao-spz2-{}.spz", std::process::id()));
@@ -605,13 +605,13 @@ mod tests {
         b.extend_from_slice(&4u32.to_le_bytes());
         b.extend_from_slice(&10u32.to_le_bytes());
         b.extend_from_slice(&[1, 4, 0, 6]); // shDegree, fractionalBits, flags, numStreams
-        b.extend_from_slice(&1024u32.to_le_bytes()); // tocByteOffset além do fim
+        b.extend_from_slice(&1024u32.to_le_bytes()); // tocByteOffset past the end
         b.extend_from_slice(&[0u8; 12]);
         let path = std::env::temp_dir().join(format!("lampiao-spz4-{}.spz", std::process::id()));
         std::fs::write(&path, b).unwrap();
         let err = load_spz_splats(&path, 16).unwrap_err().to_string();
         std::fs::remove_file(&path).ok();
-        assert!(err.contains("TOC") || err.contains("NGSP"), "erro: {err}");
+        assert!(err.contains("TOC") || err.contains("NGSP"), "error: {err}");
     }
 
     #[test]
@@ -620,12 +620,12 @@ mod tests {
         std::fs::write(&path, [0u8; 8]).unwrap();
         let err = load_spz_splats(&path, 16).unwrap_err().to_string();
         std::fs::remove_file(&path).ok();
-        assert!(err.contains("não parece .spz"), "erro: {err}");
+        assert!(err.contains("does not look like .spz"), "error: {err}");
     }
 
     #[test]
     fn quaternion_smallest_three_vai_e_volta() {
-        // (w,x,y,z) = (0.9, 0.3, 0.2, 0.25) normalizado; o maior é w (índice 0)
+        // (w,x,y,z) = (0.9, 0.3, 0.2, 0.25) normalized; the largest is w (index 0)
         let q = [0.9f32, 0.3, 0.2, 0.25];
         let n = q.map(|x| x / q.iter().map(|v| v * v).sum::<f32>().sqrt());
         let mut comp: u32 = 0; // i_largest = 0

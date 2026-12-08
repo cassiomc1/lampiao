@@ -1,35 +1,38 @@
-"""Ponte universal Blender → lampião (roda DENTRO do Blender, sem renderizar nada no Blender).
+"""Universal Blender → Lampião bridge (runs INSIDE Blender, without rendering anything in Blender).
 
-Roda o script de cena original no Blender headless, mas troca `bpy.ops.render.render` por um exportador do estado AVALIADO do quadro:
-transformações (F-Curves, restrições, drivers), visibilidade, câmera, luzes, materiais, poses de ossos de
-qualquer rig (inclusive montado por código) e pesos de shape keys. No fim grava scene.json + frames.jsonl e
-chama `lampiao render`.
+Runs the original scene script in headless Blender, but replaces `bpy.ops.render.render` with an exporter of the frame's
+EVALUATED state: transforms (F-Curves, constraints, drivers), visibility, camera, lights, materials, bone poses of
+any rig (including rigs built in code) and shape key weights. At the end it writes scene.json + frames.jsonl and
+calls `lampiao render`.
 
-uso:
-  blender -b -P py/lampiao_blender.py -- <script.py> --out <pasta> [--frames-dir <pasta> | --no-lugar] [--so-exportar]
-          [--bin <lampiao>] -- <argumentos do script>
+usage:
+  blender -b -P py/lampiao_blender.py -- <script.py> --out <folder> [--frames-dir <folder> | --no-lugar] [--so-exportar]
+          [--bin <lampiao>] -- <script arguments>
 
-Várias cenas num processo: se o script zera o Blender entre cenas (wm.read_factory_settings / read_homefile /
-open_mainfile), cada trecho vira um segmento próprio (scene-NN.json + frames-NN.jsonl, índice em segmentos.json) e
-todos são renderizados no fim; com um só segmento os nomes continuam scene.json / frames.jsonl. Os hashes reais dos
-quadros saem em recibo.json ({caminho: sha256}), vindos do `lampiao render --hash`.
+  --no-lugar     write the real frames exactly where the script asked (contract flag name, kept as is)
+  --so-exportar  export only, do not render (contract flag name, kept as is)
 
-Partículas: um EMPTY com a propriedade `lampiao_particles` (JSON do objeto `particles` do lampião: count, start,
-end, lifetime, emit_size, vel, wind, turbulence, size, mat = nome do material no Blender…) vira um emissor
-instanciado na GPU; a posição do EMPTY é o centro da emissão.
+Several scenes in one process: if the script resets Blender between scenes (wm.read_factory_settings / read_homefile /
+open_mainfile), each stretch becomes its own segment (scene-NN.json + frames-NN.jsonl, index in segmentos.json) and
+all of them are rendered at the end; with a single segment the names stay scene.json / frames.jsonl. The real frame
+hashes go to recibo.json ({path: sha256}), from `lampiao render --hash`.
 
-Limites: modificadores animados que não sejam armature/shape keys (ondas, geometry nodes no tempo) saem
-congelados no 1º quadro em que o objeto aparece; nós de material arbitrários viram cor média; texto 3D vira
-malha (troca de texto por quadro não é seguida).
+Particles: an EMPTY with the `lampiao_particles` property (JSON of Lampião's `particles` object: count, start,
+end, lifetime, emit_size, vel, wind, turbulence, size, mat = material name in Blender…) becomes an emitter
+instanced on the GPU; the EMPTY's position is the emission center.
+
+Limits: animated modifiers other than armature/shape keys (waves, time-based geometry nodes) are
+frozen at the 1st frame where the object appears; arbitrary material nodes become an average color; 3D text becomes
+a mesh (per-frame text changes are not followed).
 """
 import bpy, sys, os, json, struct, math, runpy, subprocess, hashlib
 
-PONTE_VERSAO = 3   # contrato com o pipeline: 2 = correções de materiais/acessórios (#61); 3 = segmentos, recibo.json, partículas
+BRIDGE_VERSION = 3   # contract with the pipeline: 2 = material/accessory fixes (#61); 3 = segments, recibo.json, particles
 import mathutils
 
-AQUI = os.path.dirname(os.path.abspath(__file__))
-if AQUI not in sys.path:
-    sys.path.insert(0, AQUI)
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
 from lampiao_translate import translate_node_tree, translate_modifiers
 argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
 if not argv:
@@ -41,14 +44,14 @@ theirs = rest[rest.index('--') + 1:] if '--' in rest else []
 opt = lambda k, d=None: ours[ours.index(k) + 1] if k in ours else d
 OUT = os.path.abspath(opt('--out', 'lampiao_out'))
 FRAMES_DIR = os.path.abspath(opt('--frames-dir', os.path.join(OUT, 'frames')))
-MESH_DIR = os.path.join(OUT, 'malhas')
+MESH_DIR = os.path.join(OUT, 'meshes')
 os.makedirs(MESH_DIR, exist_ok=True)
 TEX_DIR = os.path.join(OUT, 'tex')
 os.makedirs(TEX_DIR, exist_ok=True)
 
 R = 5  # casas decimais no JSON
-SEG_PREFIX = ['']   # prefixo dos GLB/texturas do segmento atual (nomes se repetem entre cenas depois de um reset)
-SEGS = []           # segmentos já fechados: dict(scene=..., frames=[...])
+SEG_PREFIX = ['']   # prefix of the current segment's GLBs/textures (names repeat between scenes after a reset)
+SEGS = []           # segments already closed: dict(scene=..., frames=[...])
 rnd = lambda v: [round(float(x), R) for x in v]
 
 
@@ -56,21 +59,21 @@ def log(*a):
     print('[lampiao]', *a, flush=True)
 
 
-# ---------------------------------------------------------------- estado da exportação
+# ---------------------------------------------------------------- export state
 class St:
-    base = None            # (w, h, fps) do 1º render
-    objs = []              # objetos do lampião (dicts)
-    by_key = {}            # (nome do objeto Blender, parte) → índice
-    src = []               # por índice: (objeto Blender, tipo) para amostrar a cada quadro
-    mats = {}              # nome → material do lampião
-    mat_sig = {}           # nome → assinatura (para deltas por quadro)
-    mesh_cache = {}        # assinatura da malha → arquivo .bin
-    prev = {}              # índice → último estado emitido
+    base = None            # (w, h, fps) of the 1st render
+    objs = []              # Lampião objects (dicts)
+    by_key = {}            # (Blender object name, part) → index
+    src = []               # per index: (Blender object, kind) to sample every frame
+    mats = {}              # name → Lampião material
+    mat_sig = {}           # name → signature (for per-frame deltas)
+    mesh_cache = {}        # mesh signature → .bin file
+    prev = {}              # index → last emitted state
     frames = []
     n = 0
     world = None
     post = None
-    in_glb = set()         # objetos Blender exportados dentro de um GLB (não viram malha bruta)
+    in_glb = set()         # Blender objects exported inside a GLB (they do not become raw meshes)
 
 
 # ---------------------------------------------------------------- materiais
@@ -84,7 +87,7 @@ def _img_path(img):
     if p and os.path.isfile(p) and not img.packed_file and not img.is_dirty:
         return p
     safe = SEG_PREFIX[0] + ''.join(c if c.isalnum() else '_' for c in img.name)
-    if img.packed_file is not None:     # bytes originais (PNG/JPEG/WEBP…) com a extensão certa
+    if img.packed_file is not None:     # original bytes (PNG/JPEG/WEBP…) with the right extension
         data = bytes(img.packed_file.data)
         ext = '.png' if data[:4] == b'\x89PNG' else '.jpg' if data[:2] == b'\xff\xd8' else '.webp' if data[8:12] == b'WEBP' else '.bin'
         dst = os.path.join(TEX_DIR, safe + ext)
@@ -94,7 +97,7 @@ def _img_path(img):
             return dst
     dst = os.path.join(TEX_DIR, safe + '.png')
     if not os.path.isfile(dst):
-        try:   # imagem gerada/convertida: grava pelos pixels
+        try:   # generated/converted image: write it from the pixels
             S = bpy.context.scene
             fmt, cm = S.render.image_settings.file_format, S.render.image_settings.color_mode
             S.render.image_settings.file_format = 'PNG'
@@ -102,13 +105,13 @@ def _img_path(img):
             img.save_render(dst, scene=S)
             S.render.image_settings.file_format, S.render.image_settings.color_mode = fmt, cm
         except Exception as e:
-            log('aviso: textura', img.name, e)
+            log('warning: texture', img.name, e)
             return None
     return dst
 
 
 def _color_of(sock, depth=0):
-    """(cor rgb, caminho da textura ou None) de um soquete de cor, seguindo nós simples."""
+    """(rgb color, texture path or None) of a color socket, following simple nodes."""
     if depth > 8:
         return (0.6, 0.6, 0.6), None
     if not sock.is_linked:
@@ -128,12 +131,12 @@ def _color_of(sock, depth=0):
         els = n.color_ramp.elements
         c = [sum(e.color[k] for e in els) / len(els) for k in range(3)]
         if n.color_ramp.interpolation == 'CONSTANT' and len(els) >= 2:
-            c = list(els[-1].color[:3])   # cel: a faixa clara é a "cor" do objeto
+            c = list(els[-1].color[:3])   # cel: the light band is the object's "color"
         return tuple(c), None
     for nm in ('Color', 'A', 'Color1', 'Base Color', 'Image'):
         s = n.inputs.get(nm)
         if s is not None and s.type in ('RGBA', 'VECTOR', 'VALUE'):
-            # MIX: média de A e B quando os dois são cores fixas
+            # MIX: mean of A and B when both are fixed colors
             if t in ('MIX', 'MIX_RGB'):
                 a = n.inputs.get('A') or n.inputs.get('Color1')
                 b = n.inputs.get('B') or n.inputs.get('Color2')
@@ -158,7 +161,7 @@ def _val(node, name, d):
 
 
 def convert_mat(m):
-    """Material do Blender → material do lampião (o essencial: cor, textura, rugosidade, metal, emissão, alfa, cel)."""
+    """Blender material → Lampião material (the essentials: color, texture, roughness, metal, emission, alpha, cel)."""
     d = dict(base=[0.6, 0.6, 0.6], rough=0.5, metal=0.0)
     if m is None:
         return d
@@ -179,11 +182,11 @@ def convert_mat(m):
         d['toon'] = max(2, len(els))
         return d
     cut = False
-    if sh.type == 'MIX_SHADER':    # pega o lado "mais material"; Transparent + Fac ligado = recorte (cartões PNG)
+    if sh.type == 'MIX_SHADER':    # takes the "more material" side; Transparent + linked Fac = cutout (PNG cards)
         sides = [sh.inputs[k].links[0].from_node if sh.inputs[k].is_linked else None for k in (1, 2)]
         if any(x is not None and x.type == 'BSDF_TRANSPARENT' for x in sides) and sh.inputs[0].is_linked:
             src = sh.inputs[0].links[0].from_node
-            if src.type == 'NEW_GEOMETRY':      # casca invertida de contorno (add_ink): vira o contorno de pós
+            if src.type == 'NEW_GEOMETRY':      # inverted outline shell (add_ink): becomes the post outline
                 return dict(base=[0, 0, 0], _ink=True)
             cut = True
         pick = [x for x in sides if x is not None and x.type != 'BSDF_TRANSPARENT']
@@ -197,7 +200,7 @@ def convert_mat(m):
         if tex:
             d['emit_tex'] = tex
             if cut:
-                d['albedo_tex'] = tex      # o recorte lê o alfa do albedo
+                d['albedo_tex'] = tex      # the cutout reads the albedo alpha
         return d
     if sh.type in ('BSDF_PRINCIPLED', 'BSDF_DIFFUSE', 'BSDF_GLOSSY'):
         col, tex = _color_of(sh.inputs['Base Color'] if 'Base Color' in sh.inputs else sh.inputs['Color'])
@@ -216,7 +219,7 @@ def convert_mat(m):
             a = sh.inputs.get('Alpha')
             if a is not None:
                 if a.is_linked:
-                    d['alpha_test'] = True     # cartões 2D (PNG com transparência)
+                    d['alpha_test'] = True     # 2D cards (PNG with transparency)
                 else:
                     d['alpha'] = round(float(a.default_value), 4)
             tw = _val(sh, 'Transmission Weight', 0.0)
@@ -246,7 +249,7 @@ def convert_mat(m):
                 d['sss'] = round(sss, 4)
                 d['sss_radius'] = round(_val(sh, 'Subsurface Scale', 0.01), 5)
         translate_node_tree(sh, d, _img_path)
-        # com grafo, o lampião ignora as texturas fixas: a cor-base vinda de imagem precisa entrar no grafo
+        # with a graph, Lampião ignores the fixed textures: an image base color must go into the graph
         if d.get('out') and 'base' not in d['out'] and d.get('albedo_tex'):
             d.setdefault('nodes', {})['albedo_img'] = {'type': 'image', 'tex': 'albedo'}
             d['out']['base'] = 'albedo_img.color'
@@ -272,9 +275,9 @@ def _mat_sig(d):
     return (tuple(d.get('base', ())), d.get('emit_k', 0.0), d.get('alpha', 1.0))
 
 
-# ---------------------------------------------------------------- malhas
+# ---------------------------------------------------------------- meshes
 def write_raw(me, mat_index=None):
-    """Triângulos da malha avaliada (espaço do objeto) → .bin; devolve o caminho relativo ou None."""
+    """Triangles of the evaluated mesh (object space) → .bin; returns the relative path or None."""
     me.calc_loop_triangles()
     uvl = me.uv_layers.active.data if me.uv_layers.active else None
     try:
@@ -303,7 +306,7 @@ def write_raw(me, mat_index=None):
         return None
     blob = struct.pack('<II', len(verts), len(idx)) + b''.join(struct.pack('<8f', *v) for v in verts) + struct.pack(f'<{len(idx)}I', *idx)
     h = hashlib.sha1(blob).hexdigest()[:16]
-    rel = f'malhas/{h}.bin'
+    rel = f'meshes/{h}.bin'
     p = os.path.join(OUT, rel)
     if not os.path.isfile(p):
         open(p, 'wb').write(blob)
@@ -311,8 +314,8 @@ def write_raw(me, mat_index=None):
 
 
 def _nested_arm(arm):
-    """Armature presa (direta ou indiretamente) a outra armature: acessório importado (cabelo do Sketchfab) que
-    o exportador glTF não posiciona certo dentro do GLB do personagem. Sai como malha fixa que segue o osso."""
+    """Armature attached (directly or indirectly) to another armature: an imported accessory (Sketchfab hair) that
+    the glTF exporter does not place correctly inside the character's GLB. It goes out as a fixed mesh that follows the bone."""
     p = arm.parent if arm is not None else None
     while p is not None:
         if p.type == 'ARMATURE':
@@ -326,7 +329,7 @@ def _mesh_arm(ob):
 
 
 def _rigged(ob):
-    """Objeto que precisa ir como GLB: armature, ou malha com shape keys / modificador armature."""
+    """Object that must go out as GLB: an armature, or a mesh with shape keys / an armature modifier."""
     if ob.type == 'ARMATURE':
         return not _nested_arm(ob)
     if ob.type == 'MESH' and _nested_arm(_mesh_arm(ob)) and not (ob.data.shape_keys and len(ob.data.shape_keys.key_blocks) > 1):
@@ -340,9 +343,9 @@ def _rigged(ob):
 
 
 def export_glb(root, members):
-    """Exporta `root` (+ filhos) em repouso, na origem, como GLB; devolve o caminho relativo."""
+    """Exports `root` (+ children) at rest, at the origin, as GLB; returns the relative path."""
     safe = SEG_PREFIX[0] + ''.join(c if c.isalnum() else '_' for c in root.name)
-    rel = f'malhas/{safe}.glb'
+    rel = f'meshes/{safe}.glb'
     path = os.path.join(OUT, rel)
     mw = root.matrix_world.copy()
     par = root.parent
@@ -357,7 +360,7 @@ def export_glb(root, members):
         if root.type == 'ARMATURE':
             pose_pos = root.data.pose_position
             root.data.pose_position = 'REST'
-        # shape keys em 0 na exportação (o peso vem por quadro)
+        # shape keys at 0 for export (the weight comes per frame)
         saved_sk = {}
         for o in members:
             if o.type == 'MESH' and o.data.shape_keys:
@@ -398,7 +401,7 @@ def export_glb(root, members):
     return rel
 
 
-# ---------------------------------------------------------------- visibilidade
+# ---------------------------------------------------------------- visibility
 def _coll_hidden(ob):
     for c in ob.users_collection:
         if c.hide_render:
@@ -422,7 +425,7 @@ def visible(ob):
     return True
 
 
-# ---------------------------------------------------------------- registro de objetos
+# ---------------------------------------------------------------- object registry
 def add_obj(d, key, ob, kind):
     St.by_key[key] = len(St.objs)
     St.objs.append(d)
@@ -473,8 +476,8 @@ def register(ob, dg):
         St.src[-1] = (root, ('glb', [m for m in members if m.type == 'MESH']))
         return
     if ob.type == 'EMPTY' and ob.get('lampiao_particles'):
-        # emissor de partículas do lampião (neve, chuva, poeira): instâncias na GPU em vez de centenas de malhas
-        # paradas. A propriedade traz o ParticleSpec em JSON; "mat" é o nome de um material do Blender.
+        # Lampião particle emitter (snow, rain, dust): GPU instances instead of hundreds of static
+        # meshes. The property carries the ParticleSpec as JSON; "mat" is the name of a Blender material.
         spec = json.loads(ob['lampiao_particles'])
         if spec.get('mat'):
             spec['mat'] = ensure_mat(bpy.data.materials.get(spec['mat']))
@@ -513,7 +516,7 @@ def register(ob, dg):
         ev.to_mesh_clear()
 
 
-# ---------------------------------------------------------------- amostragem de um quadro
+# ---------------------------------------------------------------- sampling one frame
 def trs(ob):
     loc, rot, sc = ob.matrix_world.decompose()
     e = rot.to_euler('XYZ')
@@ -573,7 +576,7 @@ def camera_state(S):
 
 
 def world_state(S):
-    """(cor, força, hdri, cor só-câmera) do mundo."""
+    """(color, strength, hdri, camera-only color) of the world."""
     w = S.world
     col, strength, hdr, camc = [0.05, 0.05, 0.05], 1.0, None, None
     if w is not None:
@@ -633,10 +636,10 @@ def sample(S, out_path, dg):
         if vt == 'Standard':
             lk = 'standard'
         elif vt == 'Khronos PBR Neutral':
-            lk = 'khronos_neutral'     # mantém o matiz de cores saturadas e emissões (AgX lava amarelo para bege)
+            lk = 'khronos_neutral'     # keeps the hue of saturated colors and emissions (AgX washes yellow out to beige)
         elif vt != 'AgX':
-            log(f'aviso: view transform {vt} sem LUT; usando AgX')
-        lk = os.environ.get('LAMPIAO_LOOK', lk)   # ex.: LAMPIAO_LOOK=khronos_neutral sem mexer na cena do Blender
+            log(f'warning: view transform {vt} has no LUT; using AgX')
+        lk = os.environ.get('LAMPIAO_LOOK', lk)   # e.g. LAMPIAO_LOOK=khronos_neutral without touching the Blender scene
         St.post = dict(bloom=0.0, look=lk,
                        motion_blur=float(os.environ.get('LAMPIAO_MB', mb)), mb_samples=int(os.environ.get('LAMPIAO_MB_N', 5)))
         St.world_strength = strength if hdr else 1.0
@@ -663,10 +666,10 @@ def sample(S, out_path, dg):
     for i, (ob, kind) in enumerate(St.src):
         try:
             ob.name
-        except ReferenceError:      # objeto apagado pelo script
+        except ReferenceError:      # object deleted by the script
             st = dict(hide=True)
         else:
-            if isinstance(kind, tuple) and kind[0] == 'glb':   # armature não renderiza; valem as malhas dela
+            if isinstance(kind, tuple) and kind[0] == 'glb':   # an armature does not render; its meshes do
                 vis = any(_alive_visible(m) for m in kind[1]) if kind[1] else visible(ob)
             else:
                 vis = visible(ob)
@@ -690,7 +693,7 @@ def sample(S, out_path, dg):
             St.prev[i] = pv
     if sets:
         fr['set'] = sets
-    # materiais que mudam (emissão animada, cor, alfa)
+    # materials that change (animated emission, color, alpha)
     md = {}
     for nm in list(St.mats):
         m = bpy.data.materials.get(nm)
@@ -719,13 +722,13 @@ def fake_render(*a, **k):
     return {'FINISHED'}
 
 
-# JPEG 1×1 válido: o script pode conferir/hashear o arquivo logo depois do "render"
+# valid 1×1 JPEG: the script may check/hash the file right after the "render"
 _JPEG1 = bytes.fromhex('ffd8ffe000104a46494600010100000100010000ffdb004300080606070605080707070909080a0c140d0c0b0b0c1912130f141d1a1f1e1d1a1c1c20242e2720222c231c1c2837292c30313434341f27393d38323c2e333432ffc0000b080001000101011100ffc4001f0000010501010101010100000000000000000102030405060708090a0bffc400b5100002010303020403050504040000017d01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffda0008010100003f00fbd3ffd9')
 PROVISORIOS = []
 
 
 def _out_name(p):
-    """Guarda o caminho pedido pelo script (e deixa ali um JPEG provisório se não houver arquivo);
+    """Stores the path the script asked for (and leaves a placeholder JPEG there if there is no file);
     o destino final sai em _final_out()."""
     p = p or os.path.join(OUT, f'f{St.n:04d}')
     if not os.path.splitext(p)[1]:
@@ -741,9 +744,9 @@ def _out_name(p):
 
 
 def _final_out(frames):
-    """Mesmo nome de arquivo que o script pediu, sempre .jpg, dentro de FRAMES_DIR; se o script grava em várias
-    pastas (uma por cena), mantém o nome da pasta como subpasta."""
-    if '--no-lugar' in ours:       # quadros reais exatamente onde o script pediu (só .jpg)
+    """Same file name the script asked for, always .jpg, inside FRAMES_DIR; if the script writes to several
+    folders (one per scene), keeps the folder name as a subfolder."""
+    if '--no-lugar' in ours:       # real frames exactly where the script asked (.jpg only)
         for fr in frames:
             fr['out'] = os.path.splitext(fr['out'])[0] + '.jpg'
         return
@@ -762,11 +765,11 @@ def _segmento_atual():
 
 
 def _flush():
-    """Fecha o segmento atual (se tem quadros) e zera o estado para a próxima cena; o cache de malhas (por
-    conteúdo) continua valendo."""
+    """Closes the current segment (if it has frames) and resets the state for the next scene; the mesh cache (by
+    content) stays valid."""
     if St.frames:
         SEGS.append(_segmento_atual())
-        log(f'segmento {len(SEGS)}: {len(St.frames)} quadros, {len(St.objs)} objetos')
+        log(f'segment {len(SEGS)}: {len(St.frames)} frames, {len(St.objs)} objects')
     St.base, St.world, St.post = None, None, None
     St.objs, St.by_key, St.src, St.mats, St.mat_sig, St.prev, St.frames = [], {}, [], {}, {}, {}, []
     St.n = 0
@@ -776,14 +779,14 @@ def _flush():
     SEG_PREFIX[0] = f's{len(SEGS):02d}_' if SEGS else ''
 
 
-def _antes_de_zerar(orig):
+def _before_reset(orig):
     def f(*a, **k):
         _flush()
         return orig(*a, **k)
     return f
 
 
-# ---------------------------------------------------------------- troca o render e roda o script
+# ---------------------------------------------------------------- swap the render operator and run the script
 _ops = bpy.ops
 _orig_ga = _ops.__getattr__
 
@@ -794,7 +797,7 @@ def _ga(name):
         m.render = fake_render
     elif name == 'wm':
         for op in ('read_factory_settings', 'read_homefile', 'open_mainfile'):
-            setattr(m, op, _antes_de_zerar(getattr(m, op)))
+            setattr(m, op, _before_reset(getattr(m, op)))
     return m
 
 
@@ -803,8 +806,8 @@ _ops.__getattr__ = _ga
 sys.argv = [bpy.app.binary_path, '-b', '-P', SCRIPT, '--', *theirs]
 sys.path.insert(0, os.path.dirname(SCRIPT))
 code = 0
-SO_EXPORTAR = '--so-exportar' in ours
-falhou = False
+EXPORT_ONLY = '--so-exportar' in ours
+failed = False
 try:
     runpy.run_path(SCRIPT, run_name='__main__')
 except SystemExit as e:
@@ -813,21 +816,21 @@ except Exception:
     import traceback
     traceback.print_exc()
     code = 1
-    falhou = True
+    failed = True
 _ops.__getattr__ = _orig_ga
 
-# falha numa cena: sem segmento completo antes dela, como antes só exporta o que coletou; com segmentos já
-# fechados (cenas anteriores completas), renderiza esses e descarta o interrompido
-renderizar = not SO_EXPORTAR and (not falhou or bool(SEGS))
-if falhou:
-    log('o script falhou; ' + ('renderizando só as cenas completas' if renderizar else 'gravando os quadros já coletados (sem renderizar)'))
+# failure in a scene: with no complete segment before it, only export what was collected (as before); with segments
+# already closed (complete earlier scenes), render those and discard the interrupted one
+render_now = not EXPORT_ONLY and (not failed or bool(SEGS))
+if failed:
+    log('the script failed; ' + ('rendering only the complete scenes' if render_now else 'writing the frames already collected (without rendering)'))
 if St.frames:
-    if falhou and SEGS:
-        log(f'segmento interrompido pela falha ({len(St.frames)} quadros) não é renderizado')
+    if failed and SEGS:
+        log(f'segment interrupted by the failure ({len(St.frames)} frames) is not rendered')
     else:
         SEGS.append(_segmento_atual())
 if not SEGS:
-    log('nenhum quadro pedido pelo script')
+    log('no frame requested by the script')
     raise SystemExit(code or 1)
 
 nomes = []
@@ -840,13 +843,13 @@ for k, sg in enumerate(SEGS):
         for fr in sg['frames']:
             fh.write(json.dumps(fr, separators=(',', ':')) + '\n')
     nomes.append((sp, fp))
-    log(f"{len(sg['frames'])} quadros, {len(sg['scene']['objects'])} objetos, {len(sg['scene']['materials'])} materiais → {sp}")
+    log(f"{len(sg['frames'])} frames, {len(sg['scene']['objects'])} objects, {len(sg['scene']['materials'])} materials → {sp}")
 if len(SEGS) > 1:
     json.dump([dict(scene=os.path.basename(a), frames=os.path.basename(b)) for a, b in nomes],
               open(os.path.join(OUT, 'segmentos.json'), 'w'), indent=1)
 
-if renderizar:
-    binp = opt('--bin') or os.environ.get('LAMPIAO_BIN') or os.path.join(AQUI, '..', 'target', 'release', 'lampiao')
+if render_now:
+    binp = opt('--bin') or os.environ.get('LAMPIAO_BIN') or os.path.join(HERE, '..', 'target', 'release', 'lampiao')
     os.makedirs(FRAMES_DIR, exist_ok=True)
     recibo = {}
     for sp, fp in nomes:

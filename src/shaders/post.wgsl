@@ -1,10 +1,10 @@
-// ---------------------------------------------------------------- pós: bloom (cadeia de mips) + exposição + AgX
-struct P { texel: vec4f, prm: vec4f };   // texel da fonte (xy), prm: x modo(0 pré-filtro,1 reduz,2 amplia), y limiar, z intensidade, w exposição
+// ---------------------------------------------------------------- post: bloom (mip chain) + exposure + AgX
+struct P { texel: vec4f, prm: vec4f };   // source texel (xy), prm: x mode (0 prefilter, 1 down, 2 up), y threshold, z intensity, w exposure
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;
 @group(0) @binding(2) var<uniform> pp: P;
 @group(0) @binding(3) var bloom: texture_2d<f32>;
-@group(0) @binding(4) var lut: texture_3d<f32>;   // AgX do OCIO do Blender: N×N×(K·N), uma fatia por look
+@group(0) @binding(4) var lut: texture_3d<f32>;   // AgX from Blender's OCIO: N×N×(K·N), one slice per look
 
 struct FsOut { @builtin(position) p: vec4f, @location(0) uv: vec2f };
 @vertex
@@ -37,7 +37,7 @@ fn down13(uv: vec2f) -> vec3f {
 @fragment
 fn fs_bloom(i: FsOut) -> @location(0) vec4f {
     let mode = u32(pp.prm.x);
-    if (mode == 2u) {    // ampliação (tenda 3×3), somada por blending
+    if (mode == 2u) {    // upsample (3×3 tent), added by blending
         let t = pp.texel.xy;
         var s = textureSampleLevel(src, smp, i.uv, 0.).rgb * 4.0;
         s += (textureSampleLevel(src, smp, i.uv + vec2f(-t.x, 0.), 0.).rgb + textureSampleLevel(src, smp, i.uv + vec2f(t.x, 0.), 0.).rgb
@@ -47,7 +47,7 @@ fn fs_bloom(i: FsOut) -> @location(0) vec4f {
         return vec4f(s / 16.0, 1.0);
     }
     var c = down13(i.uv);
-    if (mode == 0u) {    // pré-filtro: só o que passa do limiar (joelho suave), já com a exposição
+    if (mode == 0u) {    // prefilter: only what exceeds the threshold (soft knee), exposure already applied
         c = c * pp.prm.w;
         let br = max(c.r, max(c.g, c.b));
         let th = pp.prm.y; let kn = th * 0.5;
@@ -59,7 +59,7 @@ fn fs_bloom(i: FsOut) -> @location(0) vec4f {
     return vec4f(c, 1.0);
 }
 
-// ---- AgX (base + look "Punchy"), como no Blender 4+
+// ---- AgX (base + "Punchy" look), as in Blender 4+
 fn agx_contrast(x: vec3f) -> vec3f {
     let x2 = x * x; let x4 = x2 * x2;
     return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
@@ -82,11 +82,11 @@ fn agx(c: vec3f, punchy: bool) -> vec3f {
         v = l + 1.4 * (v - l);
     }
     v = mi * v;
-    return clamp(v, vec3f(0.0), vec3f(1.0));   // já em espaço de exibição (≈ sRGB)
+    return clamp(v, vec3f(0.0), vec3f(1.0));   // already in display space (≈ sRGB)
 }
 
-// Saída linear de cena (EXR): exposição e bloom, sem a transformação de exibição (como o EXR do Blender);
-// cor pré-multiplicada pelo alfa, a convenção do EXR (fundo transparente = 0 0 0 0).
+// Scene-linear output (EXR): exposure and bloom, without the display transform (like Blender's EXR);
+// color premultiplied by alpha, the EXR convention (transparent background = 0 0 0 0).
 @fragment
 fn fs_lin(i: FsOut) -> @location(0) vec4f {
     let s = textureSampleLevel(src, smp, i.uv, 0.);
@@ -129,7 +129,7 @@ fn fs_tone(i: FsOut) -> @location(0) vec4f {
     if (pp.prm.y < -0.5) {
         return vec4f(khronos_pbr_neutral(c), s.a);
     }
-    // LUT 3D exata do Blender (shaper log2 em [-12.47393, 6.5]); a fórmula agx() fica como referência
+    // Blender's exact 3D LUT (log2 shaper in [-12.47393, 6.5]); the agx() formula stays as a reference
     let n = f32(textureDimensions(lut).x);
     let u = clamp((log2(max(c, vec3f(1e-10))) + 12.47393) / (6.5 + 12.47393), vec3f(0.0), vec3f(1.0));
     let tc = (u * (n - 1.0) + 0.5) / n;

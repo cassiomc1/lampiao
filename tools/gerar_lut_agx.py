@@ -1,7 +1,7 @@
-"""Gera assets/agx_lut.bin a partir do OCIO do próprio Blender (AgX base e AgX - Punchy, sRGB).
+"""Builds assets/agx_lut.bin from Blender's own OCIO (AgX base and AgX - Punchy, sRGB).
 Uso: blender -b -P tools/gerar_lut_agx.py -- <config.ocio> <saida.bin>
-Formato: f16 RGBA, N×N×(K·N): uma fatia de N camadas por look, na ordem de LOOKS (mesma de src/world.rs),
-entrada com shaper log2 em [LO, HI]."""
+Format: f16 RGBA, N×N×(K·N): one slice of N layers per look, in LOOKS order (same as src/world.rs),
+input with a log2 shaper in [LO, HI]."""
 import PyOpenColorIO as OCIO, sys, struct
 a = sys.argv[sys.argv.index('--') + 1:]
 cfg = OCIO.Config.CreateFromFile(a[0])

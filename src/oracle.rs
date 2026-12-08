@@ -1,6 +1,6 @@
-//! Oráculo matemático de render (`--strict`, inspirado em `jolteon`): verifica invariantes de qualidade de imagem
-//! sem precisar "olhar pixels" (frame vazio/preto, clipping de exposição, contraste dinâmico, energia de bordas,
-//! cobertura de assunto e ausência de NaN/Inf).
+//! Mathematical render oracle (`--strict`, inspired by `jolteon`): checks image-quality invariants
+//! without "looking at pixels" (empty/black frame, exposure clipping, dynamic contrast, edge energy,
+//! subject coverage and absence of NaN/Inf).
 
 use serde_json::{json, Value};
 
@@ -154,7 +154,7 @@ pub fn eval_spatial(
     }
 }
 
-/// Avalia um buffer RGBA8 (ou RGB8 se `channels == 3`) contra os invariantes matemáticos do oráculo.
+/// Checks an RGBA8 buffer (or RGB8 if `channels == 3`) against the oracle's mathematical invariants.
 pub fn eval_u8(width: u32, height: u32, data: &[u8], channels: usize) -> OracleReport {
     let n = (width as usize).saturating_mul(height as usize);
     if n == 0 || data.len() < n * channels || channels < 3 {
@@ -176,7 +176,7 @@ pub fn eval_u8(width: u32, height: u32, data: &[u8], channels: usize) -> OracleR
             hero_occluded_by: None,
             framing_ok: None,
             pt_noise_est: None,
-            violations: vec!["imagem vazia ou buffer inválido".into()],
+            violations: vec!["empty image or invalid buffer".into()],
         };
     }
 
@@ -186,7 +186,7 @@ pub fn eval_u8(width: u32, height: u32, data: &[u8], channels: usize) -> OracleR
     let mut clipped_black = 0usize;
     let mut luma_buf = vec![0.0f32; n];
 
-    // Estima cor de fundo pela mediana/média dos 4 cantos
+    // Estimate the background color from the median/mean of the 4 corners
     let corner_idx = [
         0usize,
         (width - 1) as usize,
@@ -243,7 +243,7 @@ pub fn eval_u8(width: u32, height: u32, data: &[u8], channels: usize) -> OracleR
     let clipped_black_pct = (clipped_black as f64 / n as f64 * 100.0) as f32;
     let subject_coverage_pct = (non_bg as f64 / n as f64 * 100.0) as f32;
 
-    // Energia de bordas (gradiente médio de luminância)
+    // Edge energy (mean luminance gradient)
     let mut grad_sum = 0.0f64;
     let mut grad_cnt = 0usize;
     let (w, h) = (width as usize, height as usize);
@@ -264,13 +264,13 @@ pub fn eval_u8(width: u32, height: u32, data: &[u8], channels: usize) -> OracleR
         violations.push(format!("frame quase preto (mean_luma={mean_luma:.4} < 0.005)"));
     }
     if contrast < 0.02 {
-        violations.push(format!("frame uniforme/sem contraste (contrast={contrast:.4} < 0.02)"));
+        violations.push(format!("uniform frame/no contrast (contrast={contrast:.4} < 0.02)"));
     }
     if clipped_white_pct > 50.0 {
-        violations.push(format!("superexposição severa (clipped_white={clipped_white_pct:.1}% > 50%)"));
+        violations.push(format!("severe overexposure (clipped_white={clipped_white_pct:.1}% > 50%)"));
     }
     if edge_energy < 1e-4 {
-        violations.push(format!("sem detalhes/bordas visíveis (edge_energy={edge_energy:.5})"));
+        violations.push(format!("no visible detail/edges (edge_energy={edge_energy:.5})"));
     }
 
     OracleReport {
@@ -295,7 +295,7 @@ pub fn eval_u8(width: u32, height: u32, data: &[u8], channels: usize) -> OracleR
     }
 }
 
-/// Avalia um buffer linear F32 RGBA (verificando também NaN/Inf).
+/// Checks a linear F32 RGBA buffer (also checking for NaN/Inf).
 pub fn eval_f32(width: u32, height: u32, rgba: &[f32]) -> OracleReport {
     let n = (width as usize).saturating_mul(height as usize);
     let mut nan_pixels = 0usize;
@@ -322,7 +322,7 @@ pub fn eval_f32(width: u32, height: u32, rgba: &[f32]) -> OracleReport {
     let mut rep = eval_u8(width, height, &u8_buf, 4);
     rep.nan_pixels = nan_pixels;
     if nan_pixels > 0 {
-        rep.violations.push(format!("{nan_pixels} pixels com NaN/Inf no buffer linear"));
+        rep.violations.push(format!("{nan_pixels} pixels with NaN/Inf in the linear buffer"));
     }
     rep
 }

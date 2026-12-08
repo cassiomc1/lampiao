@@ -1,6 +1,6 @@
-//! Áudio do passo `montar`: decodificação (symphonia), reamostragem, stems de voz/SFX, cadeia da voz
-//! (passa-altas + compressor), room-tone com semente fixa, música com fades e sidechain,
-//! loudness EBU R128 (ebur128) com limitador de true peak, e AAC via AudioToolbox.
+//! Audio of the `montar` step: decoding (symphonia), resampling, voice/SFX stems, voice chain
+//! (high-pass + compressor), fixed-seed room tone, music with fades and sidechain,
+//! EBU R128 loudness (ebur128) with a true-peak limiter, and AAC via AudioToolbox.
 
 use crate::apple::*;
 use anyhow::{bail, Context, Result};
@@ -22,9 +22,9 @@ pub fn carregar(path: &str) -> Result<(u32, Planar)> {
     let mss = MediaSourceStream::new(Box::new(f), Default::default());
     let mut hint = Hint::new();
     if let Some(e) = std::path::Path::new(path).extension().and_then(|e| e.to_str()) { hint.with_extension(e); }
-    let pr = symphonia::default::get_probe().format(&hint, mss, &FormatOptions { enable_gapless: true, ..Default::default() }, &MetadataOptions::default()).with_context(|| format!("formato de {path}"))?;
+    let pr = symphonia::default::get_probe().format(&hint, mss, &FormatOptions { enable_gapless: true, ..Default::default() }, &MetadataOptions::default()).with_context(|| format!("format of {path}"))?;
     let mut fmt = pr.format;
-    let trilha = fmt.default_track().context("sem trilha de áudio")?;
+    let trilha = fmt.default_track().context("no audio track")?;
     let id = trilha.id;
     let mut dec = symphonia::default::get_codecs().make(&trilha.codec_params, &DecoderOptions::default())?;
     let mut taxa = trilha.codec_params.sample_rate.unwrap_or(0);
@@ -51,7 +51,7 @@ pub fn carregar(path: &str) -> Result<(u32, Planar)> {
         let n = s.len() / nc;
         for c in 0..nc { canais[c].extend_from_slice(&s[c * n..(c + 1) * n]); }
     }
-    if canais.is_empty() { bail!("{path}: sem amostras"); }
+    if canais.is_empty() { bail!("{path}: no samples"); }
     Ok((taxa, canais))
 }
 
@@ -67,19 +67,19 @@ fn bessel_i0(x: f64) -> f64 {
 
 fn mdc(a: u32, b: u32) -> u32 { if b == 0 { a } else { mdc(b, a % b) } }
 
-/// Reamostragem polifásica por sinc com janela Kaiser (β=9, 32 lóbulos por lado, corte 0,97),
-/// parâmetros próximos do `aresample` padrão do ffmpeg.
+/// Polyphase sinc resampling with a Kaiser window (β=9, 32 lobes per side, cutoff 0.97),
+/// parameters close to ffmpeg's default `aresample`.
 pub fn reamostrar(x: &[f32], de: u32, para: u32) -> Vec<f32> {
     if de == para { return x.to_vec(); }
     let g = mdc(de, para);
-    let (l, m) = ((para / g) as usize, (de / g) as usize); // saída = entrada * l / m
+    let (l, m) = ((para / g) as usize, (de / g) as usize); // output = input * l / m
     let corte = 0.97 * (para.min(de) as f64 / de as f64);
-    let meia = 16usize; // taps de cada lado (em amostras de entrada), escalado em redução
+    let meia = 16usize; // taps on each side (in input samples), scaled when downsampling
     let meia = ((meia as f64) / (corte / 0.97)).ceil() as usize;
     let taps = 2 * meia;
     let beta = 9.0;
     let i0b = bessel_i0(beta);
-    // fase p: posição fracionária p/l
+    // phase p: fractional position p/l
     let mut tabela = vec![0f32; l * taps];
     for p in 0..l {
         let frac = p as f64 / l as f64;
@@ -97,7 +97,7 @@ pub fn reamostrar(x: &[f32], de: u32, para: u32) -> Vec<f32> {
     let n_out = (x.len() as u64 * l as u64 / m as u64) as usize;
     let mut y = Vec::with_capacity(n_out);
     for o in 0..n_out {
-        let pos = o * m; // em unidades de 1/l
+        let pos = o * m; // in units of 1/l
         let i = pos / l;
         let p = pos % l;
         let k = &tabela[p * taps..(p + 1) * taps];
@@ -112,13 +112,13 @@ pub fn reamostrar(x: &[f32], de: u32, para: u32) -> Vec<f32> {
     y
 }
 
-/// Carrega já em 48 kHz.
+/// Loads already at 48 kHz.
 pub fn carregar_48k(path: &str) -> Result<Planar> {
     let (taxa, c) = carregar(path)?;
     Ok(c.into_iter().map(|ch| reamostrar(&ch, taxa, TAXA)).collect())
 }
 
-/// Mono → estéreo como o swresample (centro em -3 dB nos dois lados).
+/// Mono → stereo like swresample (center at -3 dB on both sides).
 pub fn estereo(c: Planar) -> Planar {
     if c.len() == 1 {
         let m: Vec<f32> = c[0].iter().map(|s| s * std::f32::consts::FRAC_1_SQRT_2).collect();
@@ -128,13 +128,13 @@ pub fn estereo(c: Planar) -> Planar {
     }
 }
 
-/// Soma `src` em `dst` a partir de `ini` amostras, com ganho.
+/// Adds `src` into `dst` starting at `ini` samples, with gain.
 pub fn somar(dst: &mut [f32], src: &[f32], ini: usize, ganho: f32) {
     if ini >= dst.len() { return; }
     for (d, s) in dst[ini..].iter_mut().zip(src) { *d += s * ganho; }
 }
 
-/// Biquad RBJ (como `highpass`/`lowpass` do ffmpeg com 2 polos e Q=0,707).
+/// RBJ biquad (like ffmpeg's `highpass`/`lowpass` with 2 poles and Q=0.707).
 pub fn biquad(x: &mut [f32], f: f64, passa_altas: bool) {
     let w0 = 2.0 * std::f64::consts::PI * f / TAXA as f64;
     let alpha = w0.sin() / (2.0 * 0.707);
@@ -163,8 +163,8 @@ pub struct Comp {
     pub makeup: f64,
 }
 
-/// Porte de `compressor()` de af_sidechaincompress.c (detecção RMS, link média, joelho 2.82843,
-/// modo downward, mix 1). `chave` = sinal de detecção (o próprio sinal no acompressor).
+/// Port of `compressor()` from af_sidechaincompress.c (RMS detection, mean link, knee 2.82843,
+/// downward mode, mix 1). `chave` = detection signal (the signal itself in acompressor).
 pub fn comprimir(sinal: &mut [Vec<f32>], chave: &[Vec<f32>], p: Comp) {
     let knee: f64 = 2.82843;
     let thres = p.threshold.ln();
@@ -205,7 +205,7 @@ pub fn comprimir(sinal: &mut [Vec<f32>], chave: &[Vec<f32>], p: Comp) {
     }
 }
 
-/// Ruído marrom como o `anoisesrc=color=brown` (gerador próprio com semente fixa → determinístico).
+/// Brown noise like `anoisesrc=color=brown` (own fixed-seed generator → deterministic).
 pub fn ruido_marrom(n: usize, amp: f64, semente: u64) -> Vec<f32> {
     let mut s = semente.wrapping_mul(0x9E3779B97F4A7C15) | 1;
     let mut buf = 0f64;
@@ -232,11 +232,11 @@ pub fn medir(l: &[f32], r: &[f32]) -> Result<(f64, f64)> {
     Ok((i, 20.0 * tp.log10()))
 }
 
-/// Limitador de pico com lookahead (5 ms), detecção por sobreamostragem 4× e soltura de 80 ms.
+/// Peak limiter with lookahead (5 ms), 4× oversampled detection and an 80 ms release.
 pub fn limitar(c: &mut [Vec<f32>], teto_db: f64) {
     let teto = 10f64.powf(teto_db / 20.0) as f32;
     let n = c[0].len();
-    // pico interpolado: máximo entre amostras e 3 pontos intermediários (Catmull-Rom)
+    // interpolated peak: max of the samples and 3 intermediate points (Catmull-Rom)
     let mut pico = vec![0f32; n];
     for ch in c.iter() {
         for i in 0..n {
@@ -255,7 +255,7 @@ pub fn limitar(c: &mut [Vec<f32>], teto_db: f64) {
     }
     let alvo: Vec<f32> = pico.iter().map(|&p| if p > teto { teto / p } else { 1.0 }).collect();
     let la = (TAXA as usize * 5) / 1000;
-    // mínimo deslizante para frente (janela la) → o ganho já está baixo quando o pico chega
+    // forward sliding minimum (window la) → the gain is already low when the peak arrives
     let mut g = vec![1f32; n];
     let mut fila: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
     for j in 0..n + la {
@@ -269,8 +269,8 @@ pub fn limitar(c: &mut [Vec<f32>], teto_db: f64) {
             g[i] = fila.front().map(|&f| alvo[f]).unwrap_or(1.0);
         }
     }
-    // média móvel (rampa de ataque dentro do lookahead; nunca acima do necessário, pois toda
-    // janela de g que cobre i contém alvo[i]) + soltura exponencial
+    // moving average (attack ramp inside the lookahead; never above what is needed, since every
+    // window of g covering i contains alvo[i]) + exponential release
     let rel = (-1.0 / (0.080 * TAXA as f64)).exp() as f32;
     let mut suave = vec![1f32; n];
     let mut soma = 0f64;
@@ -291,8 +291,8 @@ pub struct Aac {
 }
 
 struct Fonte {
-    dados: Vec<f32>, // intercalado estéreo
-    pos: usize,      // em quadros
+    dados: Vec<f32>, // interleaved stereo
+    pos: usize,      // in frames
     lote: Vec<f32>,
 }
 
@@ -313,7 +313,7 @@ extern "C" fn entrada_aac(_c: AudioConverterRef, n: *mut u32, io: *mut AudioBuff
     0
 }
 
-/// AAC-LC estéreo via AudioToolbox.
+/// Stereo AAC-LC via AudioToolbox.
 pub fn aac(l: &[f32], r: &[f32], bitrate: u32) -> Result<Aac> {
     let ent = AudioStreamBasicDescription {
         mSampleRate: TAXA as f64,
@@ -358,7 +358,7 @@ pub fn aac(l: &[f32], r: &[f32], bitrate: u32) -> Result<Aac> {
     }
 }
 
-/// WAV PCM 16 bits mono 48 kHz (satura em ±1, como o `-c:a pcm_s16le` do ffmpeg).
+/// 16-bit PCM mono 48 kHz WAV (saturates at ±1, like ffmpeg's `-c:a pcm_s16le`).
 pub fn gravar_wav16_mono(path: &str, x: &[f32]) -> Result<()> {
     let n = x.len() as u32;
     let mut b = Vec::with_capacity(44 + x.len() * 2);
@@ -375,5 +375,5 @@ pub fn gravar_wav16_mono(path: &str, x: &[f32]) -> Result<()> {
     b.extend_from_slice(b"data");
     b.extend_from_slice(&(n * 2).to_le_bytes());
     for s in x { b.extend_from_slice(&((s * 32768.0).round().clamp(-32768.0, 32767.0) as i16).to_le_bytes()); }
-    std::fs::write(path, b).with_context(|| format!("gravando {path}"))
+    std::fs::write(path, b).with_context(|| format!("writing {path}"))
 }

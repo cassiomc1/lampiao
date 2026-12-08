@@ -1,5 +1,5 @@
-//! Interface gráfica minimalista tema escuro do Lampião (`lampiao ui [scene.json]`).
-//! Construída em Rust puro com `winit 0.30` + `egui 0.30` + `egui-wgpu 0.30` sobre `wgpu 23`.
+//! Lampião's minimalist dark-theme GUI (`lampiao ui [scene.json]`).
+//! Built in pure Rust with `winit 0.30` + `egui 0.30` + `egui-wgpu 0.30` on `wgpu 23`.
 mod dock;
 mod edit_mesh;
 mod node_editor;
@@ -30,7 +30,7 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowId};
 
-/// Ponto de entrada do subcomando `lampiao ui [scene.json]`.
+/// Entry point of the `lampiao ui [scene.json]` subcommand.
 pub fn run(scene_path: Option<PathBuf>) -> anyhow::Result<()> {
     let doc = match scene_path {
         Some(ref p) => SceneDoc::load_file(p)?,
@@ -132,7 +132,7 @@ impl App {
 
     fn init_gfx(&mut self, event_loop: &ActiveEventLoop) -> anyhow::Result<()> {
         let attrs = Window::default_attributes()
-            .with_title("Lampião — Estúdio 3D")
+            .with_title("Lampião — 3D Studio")
             .with_inner_size(LogicalSize::new(1440.0, 900.0))
             .with_maximized(true);
         let window = Arc::new(event_loop.create_window(attrs)?);
@@ -144,7 +144,7 @@ impl App {
             compatible_surface: Some(&surface),
             force_fallback_adapter: false,
         }))
-        .ok_or_else(|| anyhow::anyhow!("nenhum adaptador GPU compatível encontrado"))?;
+        .ok_or_else(|| anyhow::anyhow!("no compatible GPU adapter found"))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default(), None))?;
         let sz = window.inner_size();
         let caps = surface.get_capabilities(&adapter);
@@ -184,10 +184,10 @@ impl App {
         Ok(())
     }
 
-    /// Recarrega o `World` só em mudanças estruturais; transformações atualizam via `frame.set` em ~1 ms (60 FPS).
-    /// Suporta resolução física nativa HiDPI / Retina (até 3840×2400 em Raster).
+    /// Reloads the `World` only on structural changes; transforms update through `frame.set` in ~1 ms (60 FPS).
+    /// Supports native HiDPI / Retina physical resolution (up to 3840×2400 in Raster).
     fn update_viewport_render(&mut self, ctx: &egui::Context, logical_w: f32, logical_h: f32) {
-        // Durante arraste interativo ou modo `Leve`, usa resolução 1×; em `Balanceado`/`Final`, usa Retina nativo ao parar.
+        // During interactive dragging or in `Light` mode, uses 1× resolution; in `Balanced`/`Final`, native Retina once it stops.
         let ppp = if self.is_interacting || self.prefs.preview_quality == PreviewQuality::Fast {
             1.0
         } else {
@@ -232,7 +232,7 @@ impl App {
             } else {
                 sc_val["post"]["engine"] = serde_json::json!("raster");
             }
-            // Aplica perfil de qualidade só no viewport (sem alterar `self.doc.root` salvo em disco)
+            // Applies the quality profile only to the viewport (without changing `self.doc.root` saved on disk)
             match self.prefs.preview_quality {
                 PreviewQuality::Fast => {
                     cap_u64(&mut sc_val["post"], "shadow_res", 512);
@@ -253,12 +253,12 @@ impl App {
                 }
                 sc_val["post"]["aov"] = serde_json::json!(aovs);
             } else {
-                // Passe `object` sempre ativo para seleção exata por pixel e contorno âmbar
+                // `object` pass always on for exact per-pixel selection and the amber outline
                 sc_val["post"]["aov"] = serde_json::json!(["object"]);
             }
             match serde_json::from_value::<crate::scene::Scene>(sc_val) {
                 Ok(sc) => {
-                    // Marca todos os objetos como dinâmicos via `f0.set` para transformações em ~1 ms sem `World::load`
+                    // Marks every object as dynamic through `f0.set` for ~1 ms transforms without `World::load`
                     let f0 = Frame {
                         f: self.dock.current_frame as i64,
                         t: None,
@@ -280,13 +280,13 @@ impl App {
                             self.vp_dirty = true;
                         }
                         Err(e) => {
-                            self.doc.last_error = Some(format!("Erro ao carregar cena na GPU: {e:#}"));
+                            self.doc.last_error = Some(format!("Error loading the scene on the GPU: {e:#}"));
                             self.loaded_version = self.doc.version;
                         }
                     }
                 }
                 Err(e) => {
-                    self.doc.last_error = Some(format!("Esquema inválido: {e}"));
+                    self.doc.last_error = Some(format!("Invalid schema: {e}"));
                     self.loaded_version = self.doc.version;
                 }
             }
@@ -411,14 +411,14 @@ impl App {
             ui.horizontal_centered(|ui| {
                 ui.colored_label(theme::ACCENT, "◈ LAMPIÃO");
                 ui.separator();
-                ui.menu_button("Arquivo", |ui| {
-                    if ui.button("Nova Cena").clicked() {
+                ui.menu_button("File", |ui| {
+                    if ui.button("New Scene").clicked() {
                         self.doc = SceneDoc::default_scene();
                         self.selected = vec![1];
                         self.vp_dirty = true;
                         ui.close_menu();
                     }
-                    if ui.button("Abrir scene.json...").clicked() {
+                    if ui.button("Open scene.json...").clicked() {
                         if let Some(p) = rfd::FileDialog::new().add_filter("Scene JSON", &["json"]).pick_file() {
                             match SceneDoc::load_file(&p) {
                                 Ok(d) => { self.doc = d; self.selected.clear(); self.vp_dirty = true; }
@@ -427,16 +427,16 @@ impl App {
                         }
                         ui.close_menu();
                     }
-                    if ui.button("Salvar (Ctrl+S)").clicked() {
+                    if ui.button("Save (Ctrl+S)").clicked() {
                         self.save_scene(false);
                         ui.close_menu();
                     }
-                    if ui.button("Salvar Como...").clicked() {
+                    if ui.button("Save As...").clicked() {
                         self.save_scene(true);
                         ui.close_menu();
                     }
                     ui.separator();
-                    if ui.button("Importar 3D (GLB/OBJ/PLY/STL/USDA/FBX)...").clicked() {
+                    if ui.button("Import 3D (GLB/OBJ/PLY/STL/USDA/FBX)...").clicked() {
                         if let Some(p) = rfd::FileDialog::new()
                             .add_filter("3D Models", &["glb", "gltf", "obj", "ply", "stl", "usda", "usd", "fbx"])
                             .pick_file()
@@ -447,18 +447,18 @@ impl App {
                         }
                         ui.close_menu();
                     }
-                    if ui.button("Exportar 3D...").clicked() {
+                    if ui.button("Export 3D...").clicked() {
                         self.dock.show_export_dialog = true;
                         ui.close_menu();
                     }
                 });
 
                 ui.separator();
-                if ui.selectable_label(self.edit_mode == EditMode::Object, "Objeto").clicked() {
+                if ui.selectable_label(self.edit_mode == EditMode::Object, "Object").clicked() {
                     self.exit_edit_mesh();
                     self.edit_mode = EditMode::Object;
                 }
-                if ui.selectable_label(self.edit_mode == EditMode::EditMesh, "Edição (Tab)").clicked() {
+                if ui.selectable_label(self.edit_mode == EditMode::EditMesh, "Edit (Tab)").clicked() {
                     self.toggle_edit_mesh();
                 }
                 if ui.selectable_label(self.edit_mode == EditMode::Pose, "Pose").clicked() {
@@ -470,17 +470,17 @@ impl App {
                 for (m, lbl) in [(ShadingMode::Wireframe, "Wire"), (ShadingMode::Raster, "Raster"), (ShadingMode::Path, "Path"), (ShadingMode::Aov, "AOV")] {
                     if ui.selectable_label(self.shading == m, lbl).clicked() {
                         self.shading = m;
-                        self.loaded_version = 0; // força recarga do motor
+                        self.loaded_version = 0; // forces an engine reload
                         self.vp_dirty = true;
                     }
                 }
 
                 ui.separator();
-                if ui.button("Render / Vídeo").clicked() { self.dock.show_render_dialog = true; }
+                if ui.button("Render / Video").clicked() { self.dock.show_render_dialog = true; }
                 if ui.button("Bake UV").clicked() { self.dock.show_bake_dialog = true; }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // Controle de escala da UI salvo em preferências
+                    // UI scale control saved in preferences
                     let mut scale_changed = false;
                     egui::ComboBox::from_id_salt("ui_scale_pick")
                         .width(56.0)
@@ -496,7 +496,7 @@ impl App {
                         ctx.set_zoom_factor(self.prefs.ui_scale);
                         self.save_prefs();
                     }
-                    // Seletor explícito de qualidade do Preview no viewport (não altera o scene.json)
+                    // Explicit viewport Preview quality selector (does not change scene.json)
                     let mut pq_changed = false;
                     egui::ComboBox::from_id_salt("preview_quality_pick")
                         .width(108.0)
@@ -511,11 +511,11 @@ impl App {
                         .response
                         .on_hover_text(self.prefs.preview_quality.tooltip());
                     if pq_changed {
-                        self.loaded_version = 0; // recarrega o World com o novo perfil de preview
+                        self.loaded_version = 0; // reloads the World with the new preview profile
                         self.vp_dirty = true;
                         self.save_prefs();
                     }
-                    if ui.selectable_label(self.prefs.show_grid, "Grid").on_hover_text("Mostrar/ocultar grid 3D").clicked() {
+                    if ui.selectable_label(self.prefs.show_grid, "Grid").on_hover_text("Show/hide the 3D grid").clicked() {
                         self.prefs.show_grid = !self.prefs.show_grid;
                         self.save_prefs();
                     }
@@ -534,7 +534,7 @@ impl App {
             });
         });
 
-        // 2. Barra de status discreta no rodapé (22 px)
+        // 2. Discreet status bar at the bottom (22 px)
         egui::TopBottomPanel::bottom("status_bar")
             .exact_height(22.0)
             .frame(egui::Frame::none().fill(theme::BG_PANEL).inner_margin(egui::Margin::symmetric(10.0, 2.0)))
@@ -549,10 +549,10 @@ impl App {
                             let k = o.get("kind").and_then(|v| v.as_str()).unwrap_or("mesh");
                             format!("{n} ({k})")
                         })
-                        .unwrap_or_else(|| "Nenhum objeto selecionado".into());
+                        .unwrap_or_else(|| "No object selected".into());
                     ui.colored_label(theme::ACCENT, sel_info);
                     ui.separator();
-                    ui.colored_label(theme::TEXT_MUTED, "MMB orbit · Shift+MMB pan · G/R/S · Tab editar · Shift+A criar · Cmd+K buscar");
+                    ui.colored_label(theme::TEXT_MUTED, "MMB orbit · Shift+MMB pan · G/R/S · Tab edit · Shift+A add · Cmd+K search");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let ppp = ctx.pixels_per_point();
                         ui.colored_label(
@@ -571,7 +571,7 @@ impl App {
                 });
             });
 
-        // 3. Painel esquerdo retrátil (`T`): Outliner
+        // 3. Collapsible left panel (`T`): Outliner
         let prev_sel = self.selected.clone();
         if !self.fullscreen_vp && self.panels.show_outliner {
             egui::SidePanel::left("outliner_panel")
@@ -585,7 +585,7 @@ impl App {
             self.outline_dirty = true;
         }
 
-        // 3. Painel direito retrátil (`N`): Inspector completo
+        // 3. Collapsible right panel (`N`): full Inspector
         let mut open_nodes = false;
         if !self.fullscreen_vp && self.panels.show_inspector {
             egui::SidePanel::right("inspector_panel")
@@ -600,7 +600,7 @@ impl App {
             self.dock.tab = dock::DockTab::Nodes;
         }
 
-        // 4. Dock inferior retrátil: Timeline / Nós / Sequencer / Console
+        // 4. Collapsible bottom dock: Timeline / Nodes / Sequencer / Console
         if !self.fullscreen_vp && self.panels.show_dock {
             egui::TopBottomPanel::bottom("dock_panel")
                 .default_height(195.0)
@@ -636,7 +636,7 @@ impl App {
                     write_selection_scope(scene_dir, self.doc.objects(), &self.selected);
                 }
 
-                // Overlay do Modo Edição de Malha ou Gizmo de Objeto
+                // Mesh Edit Mode overlay or Object Gizmo
                 if let Some(sess) = &self.mesh_edit {
                     sess.draw_overlay(&painter, &self.cam, rect);
                 } else if let Some(&sel_idx) = self.selected.first() {
@@ -652,13 +652,13 @@ impl App {
                     }
                 }
 
-                // Cubo de navegação 3D interativo (canto superior direito)
+                // Interactive 3D navigation cube (top-right corner)
                 let nav_clicked = draw_nav_gizmo(ui, &painter, &mut self.cam, rect);
                 if nav_clicked {
                     self.vp_dirty = true;
                 }
 
-                // Toolbar lateral flutuante no viewport (esquerda)
+                // Floating side toolbar in the viewport (left)
                 egui::Area::new(egui::Id::new("vp_floating_tools"))
                     .fixed_pos(rect.left_top() + egui::vec2(12.0, 14.0))
                     .show(ctx, |ui| {
@@ -669,29 +669,29 @@ impl App {
                             .inner_margin(egui::Margin::same(5.0))
                             .show(ui, |ui| {
                                 ui.vertical(|ui| {
-                                    if ui.selectable_label(self.gizmo_op == TransformOp::Move && self.edit_mode == EditMode::Object, "✥").on_hover_text("Mover (G)").clicked() {
+                                    if ui.selectable_label(self.gizmo_op == TransformOp::Move && self.edit_mode == EditMode::Object, "✥").on_hover_text("Move (G)").clicked() {
                                         self.gizmo_op = TransformOp::Move;
                                     }
-                                    if ui.selectable_label(self.gizmo_op == TransformOp::Rotate && self.edit_mode == EditMode::Object, "⟳").on_hover_text("Rotacionar (R)").clicked() {
+                                    if ui.selectable_label(self.gizmo_op == TransformOp::Rotate && self.edit_mode == EditMode::Object, "⟳").on_hover_text("Rotate (R)").clicked() {
                                         self.gizmo_op = TransformOp::Rotate;
                                     }
-                                    if ui.selectable_label(self.gizmo_op == TransformOp::Scale && self.edit_mode == EditMode::Object, "⤢").on_hover_text("Escalar (S)").clicked() {
+                                    if ui.selectable_label(self.gizmo_op == TransformOp::Scale && self.edit_mode == EditMode::Object, "⤢").on_hover_text("Scale (S)").clicked() {
                                         self.gizmo_op = TransformOp::Scale;
                                     }
                                     ui.separator();
-                                    if ui.button("＋").on_hover_text("Adicionar Objeto (Shift+A)").clicked() {
+                                    if ui.button("＋").on_hover_text("Add Object (Shift+A)").clicked() {
                                         self.panels.show_add_menu = true;
                                     }
-                                    if ui.selectable_label(self.edit_mode == EditMode::EditMesh, "✎").on_hover_text("Modo Edição de Malha (Tab)").clicked() {
+                                    if ui.selectable_label(self.edit_mode == EditMode::EditMesh, "✎").on_hover_text("Mesh Edit Mode (Tab)").clicked() {
                                         self.toggle_edit_mesh();
                                     }
-                                    if ui.button("⌖").on_hover_text("Enquadrar Seleção (F)").clicked() {
+                                    if ui.button("⌖").on_hover_text("Frame Selection (F)").clicked() {
                                         if let Some(&idx) = self.selected.first() {
                                             self.cam.frame_point(self.doc.object_loc(idx));
                                             self.vp_dirty = true;
                                         }
                                     }
-                                    if ui.selectable_label(self.cam.ortho, "◫").on_hover_text("Perspectiva / Ortográfica (5)").clicked() {
+                                    if ui.selectable_label(self.cam.ortho, "◫").on_hover_text("Perspective / Orthographic (5)").clicked() {
                                         self.cam.ortho = !self.cam.ortho;
                                         self.vp_dirty = true;
                                     }
@@ -703,11 +703,11 @@ impl App {
                     self.handle_viewport_input(ui, &resp, rect);
                 }
 
-                // HUD flutuante discreto apenas quando transformação modal ou Modo Edição está ativo
+                // Discreet floating HUD only while a modal transform or Edit Mode is active
                 let pill_text = if let Some(mt) = &self.modal {
                     Some(format!("{:?} · {} · {} (Enter confirma · Esc cancela)", mt.op, mt.axis.label(), if mt.num_input.is_empty() { "mouse" } else { &mt.num_input }))
                 } else if let Some(sess) = &self.mesh_edit {
-                    Some(format!("EDIÇÃO ({:?}) · V:{} F:{} · E extrude · I inset · Cmd+B bevel · M weld · U unwrap · Tab sair", sess.mode, sess.mesh.pos.len(), sess.mesh.faces.len()))
+                    Some(format!("EDIT ({:?}) · V:{} F:{} · E extrude · I inset · Cmd+B bevel · M weld · U unwrap · Tab exit", sess.mode, sess.mesh.pos.len(), sess.mesh.faces.len()))
                 } else {
                     None
                 };
@@ -720,7 +720,7 @@ impl App {
                 }
             });
 
-        // Menus rápidos e diálogos
+        // Quick menus and dialogs
         panels::show_quick_menus(ctx, &mut self.panels, &mut self.doc, &mut self.selected);
         self.dock.show_dialogs(ctx, &mut self.doc, self.selected.first().copied());
     }
@@ -785,7 +785,7 @@ impl App {
             if i.key_pressed(egui::Key::Num7) && self.edit_mode != EditMode::EditMesh { self.cam.set_view_top(); self.vp_dirty = true; }
             if i.key_pressed(egui::Key::Num5) && self.edit_mode != EditMode::EditMesh { self.cam.ortho = !self.cam.ortho; self.vp_dirty = true; }
 
-            // Atalhos do Modo Edição de Malha
+            // Mesh Edit Mode shortcuts
             if let Some(sess) = &mut self.mesh_edit {
                 if i.key_pressed(egui::Key::Num1) { sess.mode = SubSelMode::Vertex; }
                 if i.key_pressed(egui::Key::Num2) { sess.mode = SubSelMode::Edge; }
@@ -822,7 +822,7 @@ impl App {
         let mouse = ui.input(|i| i.pointer.hover_pos()).unwrap_or(rect.center());
         self.is_interacting = false;
 
-        // Navegação orbital (MMB ou Alt+LMB), pan (Shift+MMB) e zoom (Scroll)
+        // Orbit navigation (MMB or Alt+LMB), pan (Shift+MMB) and zoom (Scroll)
         if resp.dragged_by(egui::PointerButton::Middle)
             || (ui.input(|i| i.modifiers.alt) && resp.dragged_by(egui::PointerButton::Primary))
         {
@@ -844,7 +844,7 @@ impl App {
             }
         }
 
-        // Inicia transformação modal G/R/S no Modo Objeto
+        // Starts a modal G/R/S transform in Object Mode
         if self.edit_mode == EditMode::Object && self.modal.is_none() && !ui.ctx().wants_keyboard_input() {
             ui.input(|i| {
                 if i.key_pressed(egui::Key::G) { self.gizmo_op = TransformOp::Move; self.start_modal(TransformOp::Move, AxisConstraint::Free, mouse, false); }
@@ -853,7 +853,7 @@ impl App {
             });
         }
 
-        // Atualiza / confirma / cancela transformação modal ativa
+        // Updates / confirms / cancels the active modal transform
         if let Some(mut mt) = self.modal.take() {
             let mut confirm = false;
             let mut cancel = false;
@@ -899,7 +899,7 @@ impl App {
             return;
         }
 
-        // Seleção por clique no viewport (exata por pixel via passe `object` + fallback para luzes/curvas)
+        // Click selection in the viewport (exact per pixel through the `object` pass + fallback for lights/curves)
         if resp.clicked_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.alt) {
             let add = ui.input(|i| i.modifiers.shift);
             if let Some(sess) = &mut self.mesh_edit {
@@ -948,9 +948,9 @@ impl App {
                     Ok(sess) => {
                         self.mesh_edit = Some(sess);
                         self.edit_mode = EditMode::EditMesh;
-                        self.doc.log(format!("Entrou no Modo Edição (objeto #{idx})"));
+                        self.doc.log(format!("Entered Edit Mode (object #{idx})"));
                     }
-                    Err(e) => self.doc.last_error = Some(format!("Não é possível editar malha: {e}")),
+                    Err(e) => self.doc.last_error = Some(format!("Cannot edit the mesh: {e}")),
                 }
             }
         }
@@ -961,7 +961,7 @@ impl App {
             let rel = format!("meshes/edit_obj_{}.bin", sess.obj_idx);
             let full = self.doc.base_dir.join(&rel);
             if let Err(e) = sess.save_raw(&full) {
-                self.doc.last_error = Some(format!("Erro ao salvar malha editada: {e}"));
+                self.doc.last_error = Some(format!("Error saving the edited mesh: {e}"));
                 return;
             }
             self.doc.push_undo();
@@ -1038,7 +1038,7 @@ impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.gfx.is_none() {
             if let Err(e) = self.init_gfx(event_loop) {
-                eprintln!("erro iniciando janela GUI: {e:#}");
+                eprintln!("error starting the GUI window: {e:#}");
                 event_loop.exit();
             }
         }

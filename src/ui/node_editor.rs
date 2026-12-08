@@ -1,6 +1,6 @@
-//! Editor visual de nós (Fase G5): canvas pan/zoom em `egui` para Shader Nodes (`materials.<m>.nodes` + `out`)
-//! e Geometry Nodes (`Modifier::Nodes`), com cards arrastáveis, fios Bezier, criação/conexão/remoção de nós
-//! e validação ao vivo contra o compilador de nós do Lampião.
+//! Visual node editor: pan/zoom `egui` canvas for Shader Nodes (`materials.<m>.nodes` + `out`)
+//! and Geometry Nodes (`Modifier::Nodes`), with draggable cards, Bézier wires, node creation/connection/removal
+//! and live validation against Lampião's node compiler.
 use crate::ui::state::SceneDoc;
 use crate::ui::theme;
 use egui::{Color32, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
@@ -59,7 +59,7 @@ impl Default for NodeEditorState {
 
 impl NodeEditorState {
     pub fn show(&mut self, ui: &mut egui::Ui, doc: &mut SceneDoc, selected_obj: Option<usize>) {
-        // Barra superior do editor de nós
+        // Node editor top bar
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.mode, NodeGraphMode::Shader, "Shader Nodes");
             ui.selectable_value(&mut self.mode, NodeGraphMode::Geometry, "Geometry Nodes");
@@ -96,15 +96,15 @@ impl NodeEditorState {
                         ui.selectable_value(&mut self.new_node_type, i, *t);
                     }
                 });
-            if ui.button("+ Nó").clicked() {
+            if ui.button("+ Node").clicked() {
                 let ntype = catalog[self.new_node_type];
                 self.add_node(doc, selected_obj, ntype);
             }
             if let Some(sel) = self.selected_node.clone() {
-                if ui.button("Conectar como saída").clicked() {
+                if ui.button("Connect as output").clicked() {
                     self.set_as_output(doc, selected_obj, &sel);
                 }
-                if ui.button("Remover nó").clicked() {
+                if ui.button("Remove node").clicked() {
                     self.remove_node(doc, selected_obj, &sel);
                     self.selected_node = None;
                 }
@@ -148,20 +148,20 @@ impl NodeEditorState {
             }
         }
 
-        // Coleta nós e conexões do grafo ativo
+        // Collect the active graph's nodes and connections
         let nodes_map = self.active_nodes_snapshot(doc, selected_obj);
         if nodes_map.is_empty() {
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "Nenhum nó neste grafo. Clique em '+ Nó' para começar.",
+                "No node in this graph. Click '+ Node' to start.",
                 egui::FontId::proportional(13.0),
                 theme::TEXT_MUTED,
             );
             return;
         }
 
-        // Inicializa posições determinísticas para nós novos
+        // Deterministic positions for new nodes
         let mut names: Vec<String> = nodes_map.keys().cloned().collect();
         names.sort();
         for (idx, name) in names.iter().enumerate() {
@@ -172,7 +172,7 @@ impl NodeEditorState {
             });
         }
 
-        // Desenha fios Bezier entre nós referenciados por string
+        // Draw Bézier wires between nodes referenced by string
         for (dst_name, node_val) in &nodes_map {
             let Some(&dst_p) = self.positions.get(dst_name) else { continue; };
             let dst_screen = rect.min + self.pan + dst_p.to_vec2() * self.zoom + Vec2::new(0.0, 28.0 * self.zoom);
@@ -192,7 +192,7 @@ impl NodeEditorState {
             }
         }
 
-        // Desenha cards dos nós e permite arrastar/selecionar/conectar
+        // Draw node cards and allow dragging/selecting/connecting
         let card_w = 155.0 * self.zoom;
         let card_h = 62.0 * self.zoom;
         let mut connect_pair: Option<(String, String)> = None;
@@ -218,7 +218,7 @@ impl NodeEditorState {
                         }
                     } else {
                         self.connect_from = Some(name.clone());
-                        self.status = Some(format!("Shift+Clique no nó destino para conectar '{name}'"));
+                        self.status = Some(format!("Shift+Click the target node to connect '{name}'"));
                     }
                 } else {
                     self.selected_node = Some(name.clone());
@@ -243,7 +243,7 @@ impl NodeEditorState {
                 egui::FontId::proportional((11.0 * self.zoom).clamp(8.5, 14.0)),
                 theme::TEXT_PRIMARY,
             );
-            // pinos de entrada (esquerda) e saída (direita)
+            // input (left) and output (right) pins
             painter.circle_filled(Pos2::new(card_rect.left(), card_rect.center().y), 4.0 * self.zoom, theme::AXIS_Z);
             painter.circle_filled(Pos2::new(card_rect.right(), card_rect.center().y), 4.0 * self.zoom, theme::ACCENT);
         }
@@ -285,7 +285,7 @@ impl NodeEditorState {
                     let id = format!("{ntype}_{}", obj.len());
                     obj.insert(id.clone(), json!({"type": ntype}));
                     self.selected_node = Some(id.clone());
-                    self.status = Some(format!("Nó shader '{id}' adicionado"));
+                    self.status = Some(format!("Shader node '{id}' added"));
                     doc.mark_changed();
                 }
             }
@@ -304,7 +304,7 @@ impl NodeEditorState {
                             let id = format!("{ntype}_{}", obj.len());
                             obj.insert(id.clone(), json!({"op": ntype}));
                             self.selected_node = Some(id.clone());
-                            self.status = Some(format!("Nó geo '{id}' adicionado"));
+                            self.status = Some(format!("Geo node '{id}' added"));
                             doc.mark_changed();
                         }
                     }
@@ -325,7 +325,7 @@ impl NodeEditorState {
                     .and_then(|ns| ns.get_mut(dst))
                 {
                     n["a"] = json!(src);
-                    self.status = Some(format!("Conectado {src} → {dst}.a"));
+                    self.status = Some(format!("Connected {src} → {dst}.a"));
                     doc.mark_changed();
                 }
             }
@@ -341,7 +341,7 @@ impl NodeEditorState {
                         .and_then(|ns| ns.get_mut(dst))
                     {
                         n["mesh"] = json!(src);
-                        self.status = Some(format!("Conectado {src} → {dst}.mesh"));
+                        self.status = Some(format!("Connected {src} → {dst}.mesh"));
                         doc.mark_changed();
                     }
                 }
@@ -355,7 +355,7 @@ impl NodeEditorState {
             NodeGraphMode::Shader => {
                 if let Some(mat) = doc.root.get_mut("materials").and_then(|m| m.get_mut(&self.mat_name)) {
                     mat["out"] = json!({"base": name});
-                    self.status = Some(format!("Saída base ligada a '{name}'"));
+                    self.status = Some(format!("Base output linked to '{name}'"));
                     doc.mark_changed();
                 }
             }
@@ -369,7 +369,7 @@ impl NodeEditorState {
                         .and_then(|arr| arr.iter_mut().find(|x| x.get("type").and_then(|t| t.as_str()) == Some("nodes")))
                     {
                         gn["out"] = json!(name);
-                        self.status = Some(format!("Saída Geometry Nodes = '{name}'"));
+                        self.status = Some(format!("Geometry Nodes output = '{name}'"));
                         doc.mark_changed();
                     }
                 }

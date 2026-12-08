@@ -1,8 +1,8 @@
-//! `lampiao montar`: montagem nativa do vídeo final (sem ffmpeg). Só macOS.
+//! `lampiao montar`: native assembly of the final video (no ffmpeg). macOS only.
 //!
-//! Entrada: um plano JSON (ver `Plano`) com os segmentos de vídeo por cena, a camada de legendas
-//! (PNGs RGBA com duração, como o concat demuxer), os stems de áudio e os alvos de loudness.
-//! Saída: MP4 H.264 (VideoToolbox) + AAC-LC 48 kHz estéreo (AudioToolbox).
+//! Input: a JSON plan (see `Plano`) with the per-scene video segments, the caption layer
+//! (RGBA PNGs with durations, like the concat demuxer), the audio stems and the loudness targets.
+//! Output: H.264 MP4 (VideoToolbox) + 48 kHz stereo AAC-LC (AudioToolbox).
 
 #[cfg(target_os = "macos")]
 pub mod apple;
@@ -23,7 +23,7 @@ pub struct Plano {
     pub w: usize,
     pub h: usize,
     pub fps: u32,
-    /// duração final em segundos (corta vídeo e áudio)
+    /// final duration in seconds (trims video and audio)
     pub dur: f64,
     pub video: PlanoVideo,
     pub audio: PlanoAudio,
@@ -36,16 +36,16 @@ pub struct PlanoVideo {
     pub nitidez: f32,
     #[serde(default)]
     pub camada: Vec<ItemCamada>,
-    /// converter a camada RGBA em YUV de faixa limitada (padrão: faixa cheia, como o vídeo base;
-    /// medido contra a referência do ffmpeg, a faixa cheia é a que bate)
+    /// convert the RGBA layer to limited-range YUV (default: full range, like the base video;
+    /// measured against the ffmpeg reference, full range is the one that matches)
     #[serde(default)]
     pub camada_faixa_limitada: bool,
-    /// grade de tempo dos inícios da camada (25 = como o concat+image2 do ffmpeg; 0 = exata)
+    /// time grid of the layer starts (25 = like ffmpeg's concat+image2; 0 = exact)
     #[serde(default = "grade_padrao")]
     pub camada_grade: f64,
     #[serde(default = "bitrate_padrao")]
     pub bitrate: i32,
-    /// 0..1: modo qualidade do VideoToolbox em vez de bitrate médio
+    /// 0..1: VideoToolbox quality mode instead of average bitrate
     pub qualidade: Option<f64>,
 }
 fn verdadeiro() -> bool { true }
@@ -69,7 +69,7 @@ pub struct PlanoAudio {
     pub voz: Vec<Fala>,
     #[serde(default)]
     pub sfx: Vec<Efeito>,
-    /// outras faixas somadas no mix final sem processamento (ex.: vinheta.mp3)
+    /// other tracks added to the final mix without processing (e.g. vinheta.mp3)
     #[serde(default)]
     pub extras: Vec<Efeito>,
     pub voz_proc: Option<VozProc>,
@@ -81,11 +81,11 @@ pub struct PlanoAudio {
     pub tp: f64,
     #[serde(default = "aac_padrao")]
     pub bitrate: u32,
-    /// reproduz o `amix` do ffmpeg da skill: com a voz mono na 1ª entrada a mixagem sai em mono
-    /// (SFX e música somados 0,5·(L+R)). `false` = estéreo de verdade.
+    /// reproduces the skill's ffmpeg `amix`: with mono voice on the 1st input the mix comes out mono
+    /// (SFX and music summed as 0.5·(L+R)). `false` = true stereo.
     #[serde(default = "verdadeiro")]
     pub mix_mono: bool,
-    /// grava o stem de voz (antes da cadeia da voz) em WAV 16 bits mono 48 kHz, como o voz-stem.wav da skill
+    /// writes the voice stem (before the voice chain) as a 16-bit mono 48 kHz WAV, like the skill's voz-stem.wav
     pub voz_stem: Option<String>,
 }
 fn lufs_padrao() -> f64 { -14.0 }
@@ -144,7 +144,7 @@ pub struct Musica {
     pub fade_out: f64,
     #[serde(default = "verdadeiro")]
     pub r#loop: bool,
-    /// início da música em s (`adelay`); duração e fades contam a partir daqui
+    /// music start in s (`adelay`); duration and fades count from here
     #[serde(default)]
     pub ini: f64,
     pub sidechain: Option<CompJson>,

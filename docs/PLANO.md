@@ -11,6 +11,16 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-08 — Constraints: `locked_track` and `child_of` inverse** (2.2):
+  - 🟡 2.2 Added `locked_track` (`track_axis` default `+y`, `lock_axis` default `+z`): turns only around the locked
+    local axis by the signed angle between the projected track axis and the projected target direction, so a
+    target straight behind still turns (no flip) and a target on the locked axis leaves the object unchanged.
+  - 🟡 2.2 `child_of` takes an optional `inverse` (16 floats, column-major — Blender's "Set Inverse" matrix):
+    world = target · inverse · local; without it the result is byte-identical to before. The bridge
+    (`py/lampiao_translate.py`) now exports `LOCKED_TRACK` and a non-identity `inverse_matrix`.
+  - Unit tests `locked_track_gira_so_no_eixo_travado` and `child_of_com_inversa_cancela_o_alvo_no_set_inverse`;
+    205 unit tests (212 with `gui`) pass. Still not done in 2.2: NURBS curves, camera-as-object constraints.
+
 - **2026-12-08 — MifBlender borrowings: MCP call journal, `lampiao compare`, target budgets, MCP write roots** (extends 7.6; see [`AUDIT.md`](AUDIT.md) §8):
   - ✅ Added `src/journal.rs`: every MCP `tools/call` writes a `start` record *before* it runs and an `end` record after,
     so a crash still names the call that was running (start without end is the finding). Args are summarized, never
@@ -205,7 +215,7 @@ Newest first. Each entry names the plan items it moves; tables below carry a ✅
     and animatable `path_offset` in `frames.jsonl` and `anim` F-Curves. Checked on 4 unit tests and new golden
     `constraints` (`follow_path` + `track_to` + `copy_location` + `floor` across 2 frames); 108 unit tests and all
     27 goldens pass (also with `LAMPIAO_MESH_ROUNDTRIP=1`).
-  - Not yet: `locked_track`, `child_of` inverse matrix offset, NURBS curves, camera-as-object constraints.
+  - Not yet: NURBS curves, camera-as-object constraints (`locked_track` and the `child_of` inverse landed later, see above).
 
 - **2026-12-06 — 7.1 Bridge translates material node trees & modifiers** (branch `bridge-7-1`):
   - 🟡 7.1 Added `py/lampiao_translate.py` (integrated into `py/lampiao_blender.py`): translates Blender material

@@ -9,6 +9,8 @@ fn d_axes() -> [bool; 3] { [true, true, true] }
 fn d_track() -> String { "-z".into() }
 fn d_up() -> String { "y".into() }
 fn d_fwd() -> String { "+x".into() }
+fn d_lt_track() -> String { "+y".into() }
+fn d_lt_lock() -> String { "+z".into() }
 fn d_floor_axis() -> String { "+z".into() }
 fn d_dist_mode() -> String { "inside".into() }
 
@@ -89,6 +91,16 @@ pub enum Constraint {
         #[serde(default = "d_one")]
         influence: f32,
     },
+    /// gira só em torno de `lock_axis` (local) para que `track_axis` aponte o mais perto possível do alvo
+    LockedTrack {
+        target: usize,
+        #[serde(default = "d_lt_track")]
+        track_axis: String,
+        #[serde(default = "d_lt_lock")]
+        lock_axis: String,
+        #[serde(default = "d_one")]
+        influence: f32,
+    },
     FollowPath {
         target: usize,
         /// posição ao longo da curva (0..1); sobrescrita por `path_offset` quando animado
@@ -105,6 +117,10 @@ pub enum Constraint {
     },
     ChildOf {
         target: usize,
+        /// matriz inversa ("Set Inverse" do Blender), 16 floats em ordem de coluna: o mundo vira
+        /// `alvo · inversa · local`. Sem ela, a inversa é a identidade.
+        #[serde(default)]
+        inverse: Option<[f32; 16]>,
         #[serde(default = "d_one")]
         influence: f32,
     },
@@ -141,6 +157,7 @@ impl Constraint {
             | Constraint::LimitDistance { target, .. }
             | Constraint::TrackTo { target, .. }
             | Constraint::DampedTrack { target, .. }
+            | Constraint::LockedTrack { target, .. }
             | Constraint::FollowPath { target, .. }
             | Constraint::ChildOf { target, .. }
             | Constraint::Floor { target, .. }
@@ -324,6 +341,21 @@ pub fn apply_constraints(
                     cur = Mat4::from_scale_rotation_translation(sc, rot.slerp(dq * rot, inf), tr);
                 }
             }
+            Constraint::LockedTrack { target, track_axis, lock_axis, influence } => {
+                let inf = influence.clamp(0.0, 1.0);
+                let (_, _, tt) = world[*target].to_scale_rotation_translation();
+                let lock = (rot * axis_vec(lock_axis)).normalize_or_zero();
+                // alvo e eixo de mira projetados no plano perpendicular ao eixo travado
+                let flat = |v: Vec3| (v - lock * v.dot(lock)).normalize_or_zero();
+                let want = flat(tt - tr);
+                let have = flat(rot * axis_vec(track_axis));
+                if lock.length_squared() > 1e-8 && want.length_squared() > 1e-8 && have.length_squared() > 1e-8 {
+                    // ângulo assinado em torno do eixo travado (estável também a 180°)
+                    let ang = lock.dot(have.cross(want)).atan2(have.dot(want));
+                    let nr = (Quat::from_axis_angle(lock, ang) * rot).normalize();
+                    cur = Mat4::from_scale_rotation_translation(sc, rot.slerp(nr, inf), tr);
+                }
+            }
             Constraint::FollowPath { target, offset, follow_curve, forward_axis, up_axis, influence } => {
                 let inf = influence.clamp(0.0, 1.0);
                 if let Some(Some(curve)) = curves.get(*target) {
@@ -340,9 +372,10 @@ pub fn apply_constraints(
                     cur = Mat4::from_scale_rotation_translation(sc, rot.slerp(nr, inf), tr.lerp(wp, inf));
                 }
             }
-            Constraint::ChildOf { target, influence } => {
+            Constraint::ChildOf { target, inverse, influence } => {
                 let inf = influence.clamp(0.0, 1.0);
-                let combined = world[*target] * cur;
+                let inv = inverse.map(|a| Mat4::from_cols_array(&a)).unwrap_or(Mat4::IDENTITY);
+                let combined = world[*target] * inv * cur;
                 let (cs_, cr, ct) = combined.to_scale_rotation_translation();
                 cur = Mat4::from_scale_rotation_translation(sc.lerp(cs_, inf), rot.slerp(cr, inf), tr.lerp(ct, inf));
             }
@@ -415,5 +448,42 @@ mod tests {
         let fl = vec![Constraint::Floor { target: 0, offset: 0.5, axis: "+z".into(), influence: 1.0 }];
         let m2 = apply_constraints(Mat4::from_translation(Vec3::new(0.0, 0.0, -3.0)), &fl, &world, &curves, None);
         assert!((m2.w_axis.z - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn locked_track_gira_so_no_eixo_travado() {
+        // alvo acima e à frente: com Z travado, +Y passa a apontar para (1, 0) no plano XY e Z não se move
+        let world = vec![Mat4::from_translation(Vec3::new(3.0, 0.0, 5.0))];
+        let lt = vec![Constraint::LockedTrack { target: 0, track_axis: "+y".into(), lock_axis: "+z".into(), influence: 1.0 }];
+        let m = apply_constraints(Mat4::IDENTITY, &lt, &world, &[], None);
+        let (_, r, _) = m.to_scale_rotation_translation();
+        assert!((r * Vec3::Y - Vec3::X).length() < 1e-5, "y={}", r * Vec3::Y);
+        assert!((r * Vec3::Z - Vec3::Z).length() < 1e-5);
+        // alvo exatamente atrás (180°): ainda gira em torno de Z, nunca tomba
+        let world = vec![Mat4::from_translation(Vec3::new(0.0, -2.0, 1.0))];
+        let m = apply_constraints(Mat4::IDENTITY, &lt, &world, &[], None);
+        let (_, r, _) = m.to_scale_rotation_translation();
+        assert!((r * Vec3::Y + Vec3::Y).length() < 1e-5 && (r * Vec3::Z - Vec3::Z).length() < 1e-5);
+        // alvo sobre o eixo travado: nada a fazer
+        let world = vec![Mat4::from_translation(Vec3::new(0.0, 0.0, 4.0))];
+        assert_eq!(apply_constraints(Mat4::IDENTITY, &lt, &world, &[], None), Mat4::IDENTITY);
+    }
+
+    #[test]
+    fn child_of_com_inversa_cancela_o_alvo_no_set_inverse() {
+        // "Set Inverse" no quadro em que o alvo está em T: o filho fica onde estava; depois segue o deslocamento do alvo
+        let t0 = Mat4::from_scale_rotation_translation(Vec3::ONE, Quat::from_rotation_z(0.7), Vec3::new(2.0, 1.0, 0.0));
+        let inv = t0.inverse().to_cols_array();
+        let local = Mat4::from_translation(Vec3::new(0.0, 0.0, 3.0));
+        let co = vec![Constraint::ChildOf { target: 0, inverse: Some(inv), influence: 1.0 }];
+        let m = apply_constraints(local, &co, &[t0], &[], None);
+        assert!((m.w_axis.truncate() - Vec3::new(0.0, 0.0, 3.0)).length() < 1e-5);
+        let t1 = Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0)) * t0;
+        let m = apply_constraints(local, &co, &[t1], &[], None);
+        assert!((m.w_axis.truncate() - Vec3::new(1.0, 0.0, 3.0)).length() < 1e-5);
+        // sem inversa: comportamento anterior (alvo · local)
+        let co = vec![Constraint::ChildOf { target: 0, inverse: None, influence: 1.0 }];
+        let m = apply_constraints(local, &co, &[t0], &[], None);
+        assert!((m.w_axis.truncate() - Vec3::new(2.0, 1.0, 3.0)).length() < 1e-5);
     }
 }

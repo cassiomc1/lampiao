@@ -15,6 +15,7 @@ mod pathcurve;
 mod physics;
 mod place;
 mod presets;
+mod profiling;
 mod splat;
 mod nodes;
 mod parity;
@@ -73,7 +74,7 @@ type JpegWorker = std::thread::JoinHandle<anyhow::Result<usize>>;
 const USO: &str = "lampiao — render 3D headless (wgpu: Metal/Vulkan) para agentes
 
 uso:
-  lampiao render <scene.json> <frames.jsonl> --out <pasta> [--only A-B] [--every N] [--skip-existing] [--threads N] [--video out.avi|out.y4m] [--strict] [--hash] [--out-force]
+  lampiao render <scene.json> <frames.jsonl> --out <pasta> [--only A-B] [--every N] [--skip-existing] [--threads N] [--video out.avi|out.y4m] [--strict] [--hash] [--out-force] [--timings report.json]
                       grava fNNNN.jpg, ou .png/.exr conforme \"format\" no scene.json (jpg, png, png16, exr, exr32)
   lampiao edit <edit.json> --out <pasta>
                       monta clipes, transições, legendas SRT, áudio WAV e vídeo sem ffmpeg
@@ -656,18 +657,26 @@ fn write_image(path: &str, w: u32, h: u32, rgba: &[u8], quality: u8) -> anyhow::
     }
 }
 
+#[cfg(test)]
 fn jpeg_workers(threads: usize, quality: u8, hash: bool) -> (mpsc::SyncSender<JpegJob>, Vec<JpegWorker>) {
+    jpeg_workers_profile(threads, quality, hash, None)
+}
+
+fn jpeg_workers_profile(threads: usize, quality: u8, hash: bool, report: Option<Arc<Mutex<profiling::Report>>>) -> (mpsc::SyncSender<JpegJob>, Vec<JpegWorker>) {
     let (tx, rx) = mpsc::sync_channel::<JpegJob>(threads * 2);
     let rx = Arc::new(Mutex::new(rx));
     let mut workers = Vec::with_capacity(threads);
     for _ in 0..threads {
         let rx = rx.clone();
+        let report = report.clone();
         workers.push(std::thread::spawn(move || {
             let mut completed = 0;
             loop {
                 let job = rx.lock().unwrap().recv();
                 let Ok((path, w, h, img)) = job else { break };
+                let started = profiling::start(report.is_some());
                 write_out(&path, w, h, &img, quality)?;
+                if let Some(report) = &report { report.lock().unwrap().record("encode_write", profiling::elapsed(started)); }
                 if hash {
                     // recibo do arquivo real (o chamador não precisa reler os quadros para refazer hashes)
                     let sha = sha256::file_hex(&path)?;
@@ -788,6 +797,14 @@ fn export(a: &[String]) -> anyhow::Result<()> {
 }
 
 fn render(a: &[String]) -> anyhow::Result<()> {
+    let timing_out = arg(a, "--timings");
+    anyhow::ensure!(!a.iter().any(|x| x == "--timings") || timing_out.as_ref().is_some_and(|p| !p.starts_with("--")), "--timings requires a JSON output path");
+    let timing = timing_out.is_some();
+    profiling::enable(timing);
+    let cpu_report = timing.then(|| Arc::new(Mutex::new(profiling::Report::default())));
+    let mut gpu_report = profiling::Report::default();
+    let mut shadow_layers = (0u64, 0u64);
+    let load_started = profiling::start(timing);
     let sp_raw = a.get(2).ok_or_else(|| anyhow::anyhow!("missing scene.json (or .blend)"))?;
     let (sp_resolved, blend_fp) = agent_ux::resolve_blend_if_needed(sp_raw)?;
     let sp = sp_resolved.as_str();
@@ -838,7 +855,9 @@ fn render(a: &[String]) -> anyhow::Result<()> {
     }
     let aov_ids = sc.post.aov.iter().any(|a| a == "object" || a == "material");
     let obj_names: Vec<String> = sc.objects.iter().map(|o| o.name.clone()).collect();
+    let engine = sc.post.engine.clone();
     let mut w = world::World::load(sc, &frames, &base)?;
+    if let Some(report) = &cpu_report { report.lock().unwrap().record("load", profiling::elapsed(load_started)); }
     if aov_ids {
         // tabela dos ids dos passes object/material (valor no PNG = índice + 1; 0 = fundo)
         let ids = serde_json::json!({"objects": obj_names, "materials": w.mat_names});
@@ -846,7 +865,7 @@ fn render(a: &[String]) -> anyhow::Result<()> {
     }
 
     // codificação JPEG em paralelo (a GPU segue renderizando), com fila limitada
-    let (tx, workers) = jpeg_workers(threads, quality, hash);
+    let (tx, workers) = jpeg_workers_profile(threads, quality, hash, cpu_report.clone());
     let mut vw: Option<video::VideoWriter> = None;
     let t0 = std::time::Instant::now();
     let strict = a.iter().any(|x| x == "--strict");
@@ -864,7 +883,14 @@ fn render(a: &[String]) -> anyhow::Result<()> {
                 (None, _) => format!("{out}/f{:04}.{ext}", f.f),
             };
             let want = !f.skip && only.map_or(true, |(lo, hi)| f.f >= lo && f.f <= hi) && k % every == 0 && !(skip && std::path::Path::new(&path).exists());
-            if let Some((fw, fh, img)) = w.frame(f, want) {
+            let frame_started = profiling::start(timing);
+            let image = w.frame(f, want);
+            if let Some(report) = &cpu_report { report.lock().unwrap().record(if want { "frame_evaluate_render_readback" } else { "frame_evaluate_only" }, profiling::elapsed(frame_started)); }
+            if let Some(timer) = &w.gpu.timer {
+                for (label, ms) in timer.take_frame() { gpu_report.record(&label, Some(ms)); }
+            }
+            if timing { shadow_layers = (shadow_layers.0 + w.gpu.last_shadow_reused as u64, shadow_layers.1 + w.gpu.last_shadow_rendered as u64); }
+            if let Some((fw, fh, img)) = image {
                 if w.visible_count() == 0 && !avisou_vazio {
                     avisou_vazio = true;
                     eprintln!("{}", serde_json::json!({"ev": "aviso", "f": f.f, "msg": "quadro sem nenhum objeto visível: os quadros do frames.jsonl são cumulativos (cada linha só traz o que mudou); para isolar um quadro use o arquivo inteiro com --only N-N"}));
@@ -905,7 +931,9 @@ fn render(a: &[String]) -> anyhow::Result<()> {
                         write_aov(&aov_path(&path, a.name), &a)?;
                     }
                 }
+                let queue_started = profiling::start(timing);
                 tx.send((path, fw, fh, OutImg { pix: img, aov, full_float })).map_err(|_| anyhow::anyhow!("workers JPEG encerraram antes de concluir o envio"))?;
+                if let Some(report) = &cpu_report { report.lock().unwrap().record("output_queue_wait", profiling::elapsed(queue_started)); }
                 queued += 1;
                 if queued % 25 == 0 {
                     let el = t0.elapsed().as_secs_f64();
@@ -925,6 +953,21 @@ fn render(a: &[String]) -> anyhow::Result<()> {
     drop(tx);
     let done = join_jpeg_workers(workers)?;
     rendering?;
+    if let (Some(path), Some(report)) = (&timing_out, &cpu_report) {
+        let data = serde_json::json!({
+            "version": 1, "device": w.gpu.info, "engine": engine, "frames": done,
+            "wall_ms": t0.elapsed().as_secs_f64() * 1000.0,
+            "cpu": report.lock().unwrap().json(),
+            "gpu": {"available": w.gpu.timer.is_some(), "reason": if w.gpu.timer.is_some() { None } else { Some("adapter does not support TIMESTAMP_QUERY") },
+                "semantics": "pass spans, summed per label per output frame; overlapping spans must not be summed across labels", "passes": gpu_report.json(),
+                "dropped_passes": w.gpu.timer.as_ref().map(|t| t.dropped.get()).unwrap_or(0),
+                "dropped_by_label": w.gpu.timer.as_ref().map(|t| t.dropped_labels()).unwrap_or_else(|| serde_json::json!({}))},
+            "shadow_layers": {"reused": shadow_layers.0, "rendered": shadow_layers.1},
+            "notes": "Includes cold frames; CPU frame includes evaluation, GPU waits and readback. Encoding overlaps rendering. Profiling synchronizes timestamp readback and can affect throughput. A stage is dropped (never averaged as zero) when the query pool is full or the driver reports a non-monotonic pair."
+        });
+        atomic_write(path, "timings", |out| Ok(serde_json::to_writer_pretty(out, &data)?))?;
+        eprintln!("{}", serde_json::json!({"ev":"timings", "path":path}));
+    }
     let el = t0.elapsed().as_secs_f64();
     eprintln!("{{\"ev\":\"done\",\"frames\":{done},\"s\":{el:.2},\"ms_per_frame\":{:.1}}}", if done > 0 { el * 1000.0 / done as f64 } else { 0.0 });
     Ok(())

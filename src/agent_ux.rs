@@ -111,6 +111,8 @@ const SPEC_RENDER: &str = r#"# Lampião Topic: render
 - Diagnostic lenses (`look --lens`): `"pbr"` (default), `"clay"`, `"zebra"` (Nyquist reflection stripes), `"curvature"`.
 - 9-invariant `--strict` oracle: exposure, contrast, edge energy, NaNs + spatial framing, camera clearance, wall clipping, hero occlusion (names exact occluder via `object`/`depth` AOVs), PT convergence.
 - Video: `--video out.mp4` (H.264 via ffmpeg) | `out.avi` (MJPEG pure Rust) | `out.y4m`.
+- Profiling: `--timings report.json` writes per-stage CPU + GPU `TIMESTAMP_QUERY` medians/p95 (`shadow`, `main`, `gi`, `scatter`, `fog`, `bloom_*`, `tone`, `pt_trace`, `pt_denoise`) and shadow layers reused/rendered; no cost when absent.
+- Shadow layers with an unchanged light matrix and draw list are reused across frames (identical pixels; `LAMPIAO_SHADOW_CACHE=0` forces a full re-render).
 "#;
 
 const SPEC_EXPORT: &str = r#"# Lampião Topic: export

@@ -15,6 +15,7 @@ cargo build --release
 ./target/release/lampiao doctor
 ./target/release/lampiao skills install
 ./target/release/lampiao render scene.json frames.jsonl --out frames --profile final --video out.mp4 --strict
+./target/release/lampiao render scene.json frames.jsonl --out frames --timings timings.json
 ./target/release/lampiao look scene.json --out sheet.jpg --lens zebra --strict
 ./target/release/lampiao watch scene.json --out preview.jpg --profile previs
 ./target/release/lampiao edit edit.json --out edit_out
@@ -156,6 +157,15 @@ python3 py/lampiao_coverage.py <folder_or_script>
 | exterior 1280×720, fog + headlights + rain (raster) | **0.15 s/frame** |
 | exterior 720×1280, same scene (raster) | **0.21 s/frame** |
 | path tracer 640×480, 32 spp + denoiser | **~2 s/frame** |
+| raster 640×360, 39 shadow layers (sun + 5 point lights), 140 boxes, 8 frames, unchanged layers cached | **38.6 → 26.9 ms/frame** (animated), **38.4 → 22.7 ms/frame** (static camera) |
+
+Shadow layers are cached per layer only when the shadow inputs are byte-identical (instance/material buffers, light matrix, draw list), so cached and uncached runs produce the same pixels; `LAMPIAO_SHADOW_CACHE=0` disables the cache for A/B runs. Where the frame time goes, per stage:
+
+```bash
+./target/release/lampiao render scene.json frames.jsonl --out frames --timings timings.json
+```
+
+`timings.json` reports CPU stages (load, frame evaluate + readback, encode/write, output queue wait) as `count`/`median_ms`/`p95_ms`/`mean_ms` plus GPU pass spans from `TIMESTAMP_QUERY` (`shadow`, `main`, `gi`, `scatter`, `fog`, `motion_blur`, `fx`, `bloom_down`, `bloom_up`, `tone`; `pt_trace`, `pt_aov`, `pt_denoise`/`pt_resolve` in the path engine), the shadow layers `reused`/`rendered`, and `dropped_passes`/`dropped_by_label` (a stage is reported as dropped, never averaged as zero, when the query pool is full or the driver returned a non-monotonic pair). Without `--timings` nothing is timed and the render path is unchanged; adapters without timestamp support report `"available": false`.
 
 ## Current Limits
 
@@ -177,3 +187,5 @@ cargo test --release --features gui
 cargo test --release --test golden -- --ignored
 LAMPIAO_MESH_ROUNDTRIP=1 cargo test --release --test golden -- --ignored
 ```
+
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the unit suites on Linux and macOS (headless and `gui`), then a `visual` job that builds the base and head revisions side by side and compares them **on the same software driver** (lavapipe/Vulkan, forced by `VK_ICD_FILENAMES`, which the job resolves from the installed Mesa instead of hardcoding the filename, and on the same dependency graph: the head `Cargo.lock` is reused for the base build whenever no manifest differs between the revisions): [`tools/ci_visual.py`](tools/ci_visual.py) renders every fixture whose tracked inputs (`scene.json`, `frames.jsonl`, meshes, textures) are byte-identical between the two revisions and fails on any output difference, then re-renders a static multi-frame raster fixture with the shadow cache off and on and requires identical pixels. Fixtures added, removed, or edited between base and head are excluded and reported, the driver string of both binaries must match, and a fixture that fails in **both** binaries is reported as unsupported by that driver instead of passing or being called a regression (lavapipe currently loses the device wherever the path engine is built, so the CPU job covers the 23 raster fixtures and the 10 `path`/`post.aov` scenes remain Metal-only until that is fixed). `visual-artifacts/` (report, logs, outputs) is uploaded even when the job fails — a baseline is never regenerated from the code under test.

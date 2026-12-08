@@ -156,6 +156,10 @@ Recommended per-shot budgets for QA gates (`lampiao check --max-tris N`, `QA_MAX
 ceiling** (memory on 8 GB machines, not speed, becomes the limit). Vertical 1080×1920 costs the same as 1920×1080.
 `--profile game` keeps its own 100k default. `path` (path tracing) cost grows with samples, not triangles (BVH).
 
+Per-destination budgets (`lampiao check --target game|unity|mobile|print`) layer on top of the profile: triangles per
+object, texture max side and a suggested LOD level count (`src/budgets.rs`). Every target states its `source` in the
+output — engine limits are only ever cited from a page; without one, a number is a planning default of this project.
+
 ### shadow reuse (raster)
 
 Each shadow-casting light renders its layers only when its inputs actually changed: the layer is reused when the

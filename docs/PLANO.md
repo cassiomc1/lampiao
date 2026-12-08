@@ -11,6 +11,26 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-08 — MifBlender borrowings: MCP call journal, `lampiao compare`, target budgets, MCP write roots** (extends 7.6; see [`AUDIT.md`](AUDIT.md) §8):
+  - ✅ Added `src/journal.rs`: every MCP `tools/call` writes a `start` record *before* it runs and an `end` record after,
+    so a crash still names the call that was running (start without end is the finding). Args are summarized, never
+    copied: every key, values cut short, secret-looking keys `<redacted>`. File: `LAMPIAO_JOURNAL` or `0` (off), else
+    `~/Library/Logs/lampiao/journal.jsonl` (macOS) / `$XDG_STATE_HOME/lampiao/journal.jsonl`; rotates past 16 MB.
+    Tokens are `pid-millis-seq`, unique per process even within one millisecond.
+  - ✅ Added `src/compare.rs` and `lampiao compare a.png|jpg b.png|jpg [--diff out.png]`: PSNR dB over RGB, max channel
+    diff (alpha counts for identity, not for PSNR), differing-pixel count; `--diff` writes red-marked differences over
+    a dimmed copy of `a`. Exposed as an MCP tool (`compare`); refuses mismatched sizes with a clear error.
+  - ✅ Added `src/budgets.rs` and `lampiao check --target game|unity|mobile|print`: per-target triangle/texture-side/LOD
+    budgets layered on top of `--profile` (unchanged), each row stating whether its numbers are engine limits or this
+    project's planning defaults. Texture sides are read from the materials' images (headers only, via
+    `image::image_dimensions`).
+  - ✅ MCP writes are confined: `out`/`diff`/`video`/`frames_out`/`look_out`/`export_out` must resolve inside the
+    server's current directory (canonicalized — `/var` vs `/private/var` on macOS is handled); `LAMPIAO_ALLOW_WRITES`
+    takes a `PATH`-style list of extra roots or `any`. Refusals are journaled like any other call.
+  - 197 unit tests pass (compare 4, budgets 4, journal 3, MCP journal/roots 5 new), verified end-to-end on the binary:
+    `check --target mobile`, `compare` with a real diff, and a live MCP session writing start/end pairs with redacted
+    secrets and refused out-of-root writes.
+
 - **2026-12-08 — JasperEngine borrowings: per-stage profiling, shadow-layer cache, same-driver visual CI, compact schema budget** (extends 7.6; see [`AUDIT.md`](AUDIT.md) §7):
   - ✅ 7.6a Added `src/profiling.rs` and `lampiao render --timings report.json`: CPU stages and GPU `TIMESTAMP_QUERY`
     pass spans (`shadow`, `main`, `gi`, `scatter`, `fog`, `fx`, `bloom_*`, `tone`, `pt_trace`, `pt_aov`, `pt_denoise`)

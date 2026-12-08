@@ -21,15 +21,23 @@ minimalist dark-theme 3D GUI is available via `--features gui` with `lampiao ui 
    `lampiao draw` for 4-view dimensioned SVG blueprints, `lampiao trace` for PNG→Bezier 2D curves, `lampiao check --anim` for animation lint, and `lampiao check-level`
    for voxel leak/navmesh/A*/LOS checks.
 5. Check results by images (`lampiao look --views iso,front,right,top [--lens pbr|clay|zebra|curvature]` or temporal `--frames 1,8,16 --strict`), not just by exit code. `look` also writes `.lampiao_presence.json` so `lampiao ui` displays Agent Presence Frusta (alongside `review.json` 3D pins and `.lampiao_selection.json`).
+6. Compare two images numerically (`lampiao compare a.png b.png [--diff out.png]`: PSNR dB, max channel diff, differing pixels; `--diff` marks the differing pixels in red over a dimmed copy of `a`) instead of eyeballing, e.g. render vs reference. `check` also takes `--target game|unity|mobile|print` (budgets: triangles per object, texture max side, suggested LOD levels — planning defaults, each row states its source).
 
 As an MCP server: `lampiao mcp [--read-only] [--compact]` (stdio) exposes `spec` (with `topic`), `probe`, `doctor`, `presets`, `inspect`, `check`
 (with `--anim`, pairwise contact graph, Euler genus, exact Blow & Binstock inertia, and stability), `measure`, `look` (returns a
 labeled multi-angle or temporal JPEG contact sheet inline + diagnostic `lens` + render oracle), `stage`, `render` (`--profile`, `--video`, `--strict`),
 `snapshot`, `export` (`.glb`/`.3mf`/`.usdz`/`.obj`/`.ply`/`.stl`/`.xml`/`.urdf`/`.tscn` + `--quantize` + `--validate`), `bake` (`albedo|normal|ao|rough|emit|orm`),
-`bake_sim`, `condition`, `draw`, `trace`, `check_level`, `edit`, fused `edit_scene` (with `auto_tx`, `expected_sync` staleness guard, inline `check`/`look_out`/`export_out` + `sync` hash), `tx` (O(1) in-memory transactional snapshots:
+`bake_sim`, `condition`, `draw`, `trace`, `check_level`, `compare` (two images → PSNR/max diff/differing pixels, optional diff image),
+`edit`, fused `edit_scene` (with `auto_tx`, `expected_sync` staleness guard, inline `check`/`look_out`/`export_out` + `sync` hash), `tx` (O(1) in-memory transactional snapshots:
 `save|rollback|diff|list`), `job` (async queue: `submit|status|wait|collect|cancel|list`; `wait` accepts one `job_id` or 1–128 unique `job_ids`, optional `any`, and `timeout_ms` 0–60000, default 30000; at most 16 outstanding waits; timeout does not cancel jobs; cancellation is logical, not subprocess termination), and modular voxel/Blockbench tools; `--compact` exposes a 6-tool schema (< 900 tokens). Use
 `lampiao worker` for warm-GPU persistent JSON-lines execution. Plus MCP prompts (`product_render`, `game_asset`, `print_ready`,
 `review_scene`, `voxel_character`) and resources (`lampiao://spec`, `lampiao://probe`); use absolute paths.
+MCP safety and trails: every `tools/call` is journaled (`src/journal.rs`) — a `start` line written to disk *before* the call runs
+and an `end` line after, so a crash still names the call that was running; args are summarized, never copied (secret-looking
+keys become `<redacted>`). The file is `LAMPIAO_JOURNAL` (or `0` to disable), else `~/Library/Logs/lampiao/journal.jsonl`
+(macOS) / `$XDG_STATE_HOME/lampiao/journal.jsonl`; it rotates past 16 MB to `journal.1.jsonl`. Writes are confined to the
+current directory by default: an `out`/`diff`/`video`/… outside it is refused; `LAMPIAO_ALLOW_WRITES` takes a `PATH`-style
+list of extra roots, or `any` to disable the confinement.
 
 Animation: besides per-frame values in frames.jsonl, `scene.json` can carry `"anim"` keyframe curves (bezier, easings,
 extrapolation) on objects, bones, shape keys, materials (including node-graph inputs:

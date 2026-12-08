@@ -359,10 +359,13 @@ pub fn run_check(
     profile: &str,
     max_tris: Option<usize>,
     objects: &[String],
+    target: Option<&str>,
 ) -> Result<Value> {
     if !matches!(profile, "general" | "game" | "print") {
         bail!("perfil inválido \"{profile}\". Use: general, game ou print");
     }
+    // `--target` soma orçamentos de alvo (triângulos, textura) por cima da checagem de perfil
+    let target = target.map(crate::budgets::find).transpose().map_err(anyhow::Error::msg)?;
     let ctx = eval_scene(scene_path, frames_path, frame)?;
     let selected = select_exp_objects(&ctx.exp, objects, false)?;
     if selected.is_empty() {
@@ -428,6 +431,12 @@ pub fn run_check(
         if let Some(lim) = budget {
             if s.tris > lim {
                 warns.push(format!("{} triângulos excede o orçamento de {lim}", s.tris));
+            }
+        }
+        if let Some(t) = target {
+            let sides = target_texture_sides(&ctx.exp, obj);
+            for v in crate::budgets::violations(t, s.tris, &sides) {
+                warns.push(format!("alvo {}: {v}", t.name));
             }
         }
         if print {
@@ -546,10 +555,36 @@ pub fn run_check(
         "warns": ctx.warns,
         "contacts": contacts,
         "objects": items,
+        "target": target.map(crate::budgets::json_of),
     }))
 }
 
 // ------------------------------------------------------------------ medição espacial (measure)
+
+/// Texturas usadas pelos materiais de um objeto, como (caminho, largura, altura). Arquivos são lidos só no cabeçalho
+/// (`image::image_dimensions`); texturas já em memória usam o tamanho que trazem.
+fn target_texture_sides(exp: &ExpScene, obj: &crate::export::ExpObj) -> Vec<(String, u32, u32)> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for (_, mat) in &obj.parts {
+        let Some(m) = exp.mats.get(*mat) else { continue };
+        for img in m.img.iter().flatten() {
+            if !seen.insert(*img) {
+                continue;
+            }
+            match exp.imgs.get(*img) {
+                Some(crate::export::ImgSrc::File(p)) => {
+                    if let Ok((w, h)) = image::image_dimensions(p) {
+                        out.push((p.clone(), w, h));
+                    }
+                }
+                Some(crate::export::ImgSrc::Rgba { w, h, .. }) => out.push((format!("textura em memória #{img}"), *w, *h)),
+                None => {}
+            }
+        }
+    }
+    out
+}
 
 fn point_tri_dist_sq(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (f32, Vec3) {
     // Ericson, Real-Time Collision Detection (ClosestPtPointTriangle)

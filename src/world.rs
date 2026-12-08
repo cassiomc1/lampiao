@@ -451,7 +451,7 @@ impl World {
         let default_mat = add_mat(mat_u(&serde_json::from_str::<Material>("{}")?, false, false, false, None), &white, &flat, &white, false, false, &mut mats, &mut gmats);
         pt_imgs.push([None, None, None]);
         exp.img.push([None, None, None, None]);
-        mat_names.push("(padrão)".into()); // output name kept: it is written to aov_ids.json and the golden refs
+        mat_names.push("(padrão)".into()); // pt-ok: output name kept, it is written to aov_ids.json and the golden refs
         let mid = |m: &Option<String>| m.as_ref().and_then(|x| mat_ix.get(x).copied()).unwrap_or(default_mat);
 
         // ---- geometry: static merged by (material, visibility); dynamic one mesh per object

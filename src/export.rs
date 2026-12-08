@@ -997,7 +997,7 @@ mod tests {
         let bbox = Rc::new(crate::geom::make_box([1.0, 2.0, 3.0]));
         let mats = vec![
             ExpMat { name: "bright green".into(), base: [0.2, 0.7, 0.3, 1.0], rough: 0.25, metal: 0.0, emit: [0.0; 3], transm: 0.0, blend: false, mask: false, nearest: false, img: [None; 4] },
-            ExpMat { name: "lâmpada".into(), base: [1.0, 1.0, 1.0, 0.5], rough: 0.6, metal: 0.4, emit: [4.0, 2.0, 0.0], transm: 0.0, blend: true, mask: false, nearest: false, img: [Some(0), None, None, None] },
+            ExpMat { name: "lâmpada".into(), base: [1.0, 1.0, 1.0, 0.5], rough: 0.6, metal: 0.4, emit: [4.0, 2.0, 0.0], transm: 0.0, blend: true, mask: false, nearest: false, img: [Some(0), None, None, None] }, // pt-ok: non-ASCII name
         ];
         let img = ImgSrc::Rgba { w: 2, h: 2, rgba: Rc::new(vec![255; 16]) };
         ExpScene {
@@ -1091,7 +1091,7 @@ mod tests {
             }
             if fmt == Fmt::Obj {
                 // MTL: the importer reads the same values back
-                assert_eq!(im.mat_names, vec!["bright_green.0", "lâmpada.1"]);
+                assert_eq!(im.mat_names, vec!["bright_green.0", "lâmpada.1"]); // pt-ok: non-ASCII name
                 let (a, b) = (&im.mats[0], &im.mats[1]);
                 assert_eq!(a.base, [0.2, 0.7, 0.3, 1.0]);
                 assert!((a.rough - 0.25).abs() < 1e-5 && a.metal == 0.0);

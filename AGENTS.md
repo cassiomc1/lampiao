@@ -43,6 +43,10 @@ Animation: besides per-frame values in frames.jsonl, `scene.json` can carry `"an
 extrapolation) on objects, bones, shape keys, materials (including node-graph inputs:
 `materials.<m>.nodes.<node>.<input>`), camera and world — fewer frame lines to write.
 
+Everything is written in English (code, comments, messages, docs, names, PR titles). CI's `english` job fails a PR
+that adds Portuguese lines: run `python3 tools/check_english.py` (added lines vs `origin/main`) before pushing; a
+line that must keep Portuguese (a compatibility alias, test data) carries `pt-ok`.
+
 Before merging anything that changes rendering: `cargo test --release --test golden -- --ignored` (golden images). CI additionally builds the base and head revisions and compares every unchanged fixture byte-for-byte on the same software driver (lavapipe): `python3 tools/ci_visual.py --base-root <worktree> --head-root . --base-bin <old> --head-bin <new> --artifacts <dir>` (it refuses to compare fixtures whose tracked inputs differ, never regenerates a baseline from the code under test, and reports a fixture that fails in both binaries as driver-unsupported rather than as a pass, and one that fails only in the base as `fixed`; raster and path fixtures both render on lavapipe). When the head changes a `Cargo.toml`, the base builds with the head lock reduced to its own graph, and the job fails if that reduction adds or changes any package.
 
 Tips:

@@ -1750,7 +1750,7 @@ mod tests {
     fn targets_and_errors() {
         assert_eq!(curve(r#"{"path": "objects.a.b.loc", "keys": [[0, [1, 2, 3]]]}"#).target, Target::Obj(0, ObjField::Loc));
         assert_eq!(curve(r#"{"path": "objects.1.rot", "keys": [[0, [1, 2, 3]]]}"#).target, Target::Obj(1, ObjField::Rot));
-        assert_eq!(curve(r#"{"path": "objects.c.bones.mão.L.rot", "keys": [[0, [0, 0, 1]]]}"#).target, Target::Obj(1, ObjField::BoneRot("mão.L".into())));
+        assert_eq!(curve(r#"{"path": "objects.c.bones.mão.L.rot", "keys": [[0, [0, 0, 1]]]}"#).target, Target::Obj(1, ObjField::BoneRot("mão.L".into()))); // pt-ok: non-ASCII bone name
         assert!(err(r#"{"path": "objects.zz.loc", "keys": [[0, [1, 2, 3]]]}"#).contains("not found"));
         assert!(err(r#"{"path": "objects.c.cor", "keys": [[0, 1]]}"#).contains("invalid"));
         assert!(err(r#"{"path": "materials.x.rough", "keys": [[0, 1]]}"#).contains("\"x\""));

@@ -477,7 +477,7 @@ mod tests {
         assert!(hex_linear("#fff").iter().all(|v| approx(*v, 1.0)));
         assert!(approx(hex_linear("#808080")[0], 0.2158605));
         assert_eq!(hex_linear("lixo"), [0.8; 3]);
-        assert_eq!(hex_linear("#ééé"), [0.8; 3]);
+        assert_eq!(hex_linear("#ééé"), [0.8; 3]); // pt-ok: non-ASCII
     }
 
     #[test]

@@ -2080,7 +2080,7 @@ mod tests {
         let tools = compact_tools();
         check_compact_budget(&tools).unwrap();
         let mut oversized = tools.clone();
-        oversized[0]["description"] = json!("á".repeat(1700));
+        oversized[0]["description"] = json!("á".repeat(1700)); // pt-ok: non-ASCII
         assert!(check_compact_budget(&oversized).unwrap_err().contains("3200"));
         let mut oversized_tool = json!([tools[0].clone()]);
         oversized_tool[0]["description"] = json!("x".repeat(701));

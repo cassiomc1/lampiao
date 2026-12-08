@@ -890,6 +890,7 @@ impl Pt {
         let out_view = gpu.pt_target(w, h);
         let (bind, passes) = self.prepare(gpu, f, Some(&out_view));
         let (dev, q) = (&gpu.dev, &gpu.q);
+        let timer = gpu.timer.as_ref();
         let b = self.bufs.as_ref().unwrap();
         let (ab, ba) = (&b.ab, &b.ba);
         let (gx, gy) = (w.div_ceil(8), h.div_ceil(8));
@@ -898,29 +899,36 @@ impl Pt {
         for p in 0..passes {
             let mut enc = dev.create_command_encoder(&Default::default());
             {
-                let mut cp = enc.begin_compute_pass(&Default::default());
+                let mut cp = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("pt_trace"), timestamp_writes: timer.and_then(|t| t.compute("pt_trace")) });
                 cp.set_pipeline(&self.pipe_trace);
                 cp.set_bind_group(0, &bind, &[]);
                 cp.set_bind_group(1, &self.pass_bind, &[p * 256]);
                 cp.set_bind_group(2, ab, &[]);
                 cp.dispatch_workgroups(gx, gy, 1);
             }
+            // resolve na mesma submissão: o Metal zera o contador por command buffer,
+            // então um resolve posterior não enxergaria os writes deste passe
+            if let Some(tm) = timer { tm.resolve(&mut enc); }
             q.submit(Some(enc.finish()));
+            if let Some(tm) = timer { tm.collect(dev); }
             if f.time_limit > 0.0 && p + 1 < passes && t0.elapsed().as_secs_f32() >= f.time_limit {
                 break;
             }
         }
         let mut enc = dev.create_command_encoder(&Default::default());
-        {
-            let mut cp = enc.begin_compute_pass(&Default::default());
+        if f.ink[3] > 0.0 {
+            // contorno: profundidade do centro de cada pixel (passe AOV), lida pela saída
+            let mut cp = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("pt_aov"), timestamp_writes: timer.and_then(|t| t.compute("pt_aov")) });
+            cp.set_pipeline(&self.pipe_aov);
             cp.set_bind_group(0, &bind, &[]);
-            if f.ink[3] > 0.0 {
-                // contorno: profundidade do centro de cada pixel (passe AOV), lida pela saída
-                cp.set_pipeline(&self.pipe_aov);
-                cp.set_bind_group(1, &self.pass_bind, &[0]);
-                cp.set_bind_group(2, ab, &[]);
-                cp.dispatch_workgroups(gx, gy, 1);
-            }
+            cp.set_bind_group(1, &self.pass_bind, &[0]);
+            cp.set_bind_group(2, ab, &[]);
+            cp.dispatch_workgroups(gx, gy, 1);
+        }
+        {
+            let label = if f.denoise { "pt_denoise" } else { "pt_resolve" };
+            let mut cp = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(label), timestamp_writes: timer.and_then(|t| t.compute(label)) });
+            cp.set_bind_group(0, &bind, &[]);
             if f.denoise {
                 // init → ping; cada passo alterna; a saída lê o último escrito
                 cp.set_pipeline(&self.pipe_dn[0]);
@@ -955,10 +963,11 @@ impl Pt {
         let (w, h) = (f.w, f.h);
         let (bind, _) = self.prepare(gpu, f, None);
         let (dev, q) = (&gpu.dev, &gpu.q);
+        let timer = gpu.timer.as_ref();
         let b = self.bufs.as_ref().unwrap();
         let mut enc = dev.create_command_encoder(&Default::default());
         {
-            let mut cp = enc.begin_compute_pass(&Default::default());
+            let mut cp = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("pt_aov"), timestamp_writes: timer.and_then(|t| t.compute("pt_aov")) });
             cp.set_pipeline(&self.pipe_aov);
             cp.set_bind_group(0, &bind, &[]);
             cp.set_bind_group(1, &self.pass_bind, &[0]);
@@ -967,10 +976,12 @@ impl Pt {
         }
         let size = (w * h) as u64 * 96;
         enc.copy_buffer_to_buffer(&b.aovb, 0, &b.rb, 0, size);
+        if let Some(tm) = timer { tm.resolve(&mut enc); }
         q.submit(Some(enc.finish()));
         let slice = b.rb.slice(..size);
         slice.map_async(wgpu::MapMode::Read, |_| {});
         dev.poll(wgpu::Maintain::Wait);
+        if let Some(tm) = timer { tm.collect(dev); }
         let out: Vec<[f32; 4]> = bytemuck::cast_slice(&slice.get_mapped_range()).to_vec();
         b.rb.unmap();
         out

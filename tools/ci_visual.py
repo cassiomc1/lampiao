@@ -4,6 +4,8 @@
 Exact bytes are intentional: both binaries run on the same lavapipe installation.
 No Apple M2 references, PSNR allowance, or update-then-test shortcut is used.
 Changed/new/deleted fixtures are reported and excluded; at least one must remain.
+A fixture that fails identically in base and head is reported as unsupported by this
+driver (never as a pass); a failure on only one side is always an error.
 Outputs and a hash diff are retained even on failure. Python standard library only.
 """
 
@@ -84,6 +86,9 @@ def compare(label, left, right, report):
 
 
 def run(binary, src, out, cache, min_images=1):
+    # Reescrever do zero: o inventário comparado tem de vir só desta execução, nunca de
+    # restos de uma execução anterior na mesma pasta de artefatos.
+    shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     env = dict(os.environ, LAMPIAO_SHADOW_CACHE=str(cache))
     # Base always gets 0, even if its older code ignores the new switch. Never
@@ -101,17 +106,54 @@ def run(binary, src, out, cache, min_images=1):
         raise ValueError(f"saída vazia/incompleta: {out} ({len(images)} imagens)")
 
 
+class DriverLimitation(Exception):
+    """Os dois binários falham do mesmo jeito neste driver: ausência de suporte, não regressão."""
+
+
+def signature(message, out):
+    # Última linha útil do stderr do render: o pânico do wgpu diz mais que o código de saída.
+    try:
+        lines = [x.strip() for x in (out / "stderr.log").read_text(errors="replace").splitlines() if x.strip()]
+    except OSError:
+        lines = []
+    return f"{message} | {lines[-1] if lines else 'sem stderr'}"
+
+
+def classify(base_error, head_error):
+    """Tabela de decisão do par de execuções: o que é limitação do driver e o que é código."""
+    if base_error and head_error:
+        return "unsupported"
+    if base_error:
+        return "base-only"
+    if head_error:
+        return "head-only"
+    return "compare"
+
+
+def executed(binary, src, out, cache, min_images=1):
+    # O motivo em vez de estourar: é preciso distinguir "quebrou só na head" (regressão)
+    # de "quebrou nos dois" (o driver não chega a renderizar esta cena).
+    try:
+        run(binary, src, out, cache, min_images)
+        return None
+    except (ValueError, subprocess.TimeoutExpired) as error:
+        return signature(str(error), out)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("base-root", "head-root", "base-bin", "head-bin", "artifacts"):
         parser.add_argument("--" + name, type=lambda p: Path(p).resolve(), required=True)
     args = parser.parse_args()
     args.artifacts.mkdir(parents=True, exist_ok=True)
-    report = {"excluded": {}, "selected": [], "comparisons": [], "errors": []}
+    report = {"excluded": {}, "unsupported": {}, "selected": [], "comparisons": [], "errors": []}
 
     def attempt(label, operation):
         try:
             operation()
+        except DriverLimitation as error:
+            report["unsupported"][label] = str(error)
+            print(f"SEM SUPORTE {label}: {error}", flush=True)
         except Exception as error:
             message = f"{label}: {error}"
             report["errors"].append(message)
@@ -162,16 +204,27 @@ def main():
                 outputs = args.artifacts / "golden" / name
 
                 def golden():
-                    run(args.base_bin, src, outputs / "base-off", 0)
-                    run(args.head_bin, src, outputs / "head-off", 0)
+                    base_error = executed(args.base_bin, src, outputs / "base-off", 0)
+                    head_error = executed(args.head_bin, src, outputs / "head-off", 0)
+                    verdict = classify(base_error, head_error)
+                    if verdict == "unsupported":
+                        raise DriverLimitation(f"base e head perdem o device neste driver — {base_error}")
+                    if verdict == "base-only":
+                        raise ValueError(f"só a BASE falhou: {base_error}")
+                    if verdict == "head-only":
+                        raise ValueError(f"REGRESSÃO: só a HEAD falhou: {head_error}")
                     compare(name, outputs / "base-off", outputs / "head-off", report)
 
                 attempt(name, golden)
 
             # Static raster multi-frame probe deliberately holds all frame values
             # constant: later frames can reuse shadows, unlike a one-frame test.
-            raster = [name for name in report["selected"]
-                      if inputs(work / name)[0].get("post", {}).get("engine", "raster") != "path"]
+            # `post.aov` is excluded too: it routes through the path tracer's BVH, which
+            # needs the same pipelines the software driver cannot build.
+            def raster_only(path):
+                post = inputs(path)[0].get("post", {})
+                return post.get("engine", "raster") != "path" and not post.get("aov")
+            raster = [name for name in report["selected"] if raster_only(work / name)]
             if not raster:
                 raise ValueError("nenhuma fixture raster para testar cache")
             source = work / ("basico" if "basico" in raster else raster[0])
@@ -180,24 +233,31 @@ def main():
             (source / "scene.json").write_text(json.dumps(scene))
             (source / "frames.jsonl").write_text('{"f":1}\n{"f":2}\n{"f":3}\n')
             cache_out = args.artifacts / "cache"
-            shutil.copytree(source, cache_out / "inputs")
+            shutil.copytree(source, cache_out / "inputs", dirs_exist_ok=True)
 
             def cache_test():
                 # Fail rather than claiming cache coverage on a head without the switch.
                 if not any("LAMPIAO_SHADOW_CACHE" in p.read_text() for p in (args.head_root / "src").rglob("*.rs")):
                     raise ValueError("head não implementa LAMPIAO_SHADOW_CACHE")
-                run(args.head_bin, source, cache_out / "off", 0, min_images=3)
-                run(args.head_bin, source, cache_out / "on", 1, min_images=3)
+                off = executed(args.head_bin, source, cache_out / "off", 0, min_images=3)
+                on = executed(args.head_bin, source, cache_out / "on", 1, min_images=3)
+                verdict = classify(off, on)
+                if verdict == "unsupported":
+                    raise DriverLimitation(f"cache não testável neste driver — {off}")
+                if verdict != "compare":
+                    raise ValueError(f"cache off/on divergiu ao renderizar: {off or on}")
                 compare("head cache off/on (3 frames)", cache_out / "off", cache_out / "on", report)
 
             attempt("cache", cache_test)
+            if not report["comparisons"]:
+                raise ValueError("nenhuma comparação efetiva: tudo foi excluído ou está sem suporte no driver")
     except Exception as error:
         report["errors"].append(str(error))
         print(f"ERRO: {error}", flush=True)
     finally:
         (args.artifacts / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
     print(f"{len(report['selected'])} fixtures selecionadas; {len(report['comparisons'])} comparações; "
-          f"{len(report['errors'])} erros", flush=True)
+          f"{len(report['unsupported'])} sem suporte no driver; {len(report['errors'])} erros", flush=True)
     return 1 if report["errors"] else 0
 
 

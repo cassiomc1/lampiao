@@ -1,14 +1,14 @@
-//! Subdivisão Catmull-Clark (item 1.2 do PLANO), o modificador `subdivision`: as regras do OpenSubdiv que o Blender
-//! usa (vincos semi-agudos com nitidez = 10·vinco², decremento uniforme, borda dura, UV linear nas bordas das ilhas)
-//! e, por padrão, os vértices levados à superfície limite, como `use_limit_surface` do Blender.
+//! Catmull-Clark subdivision, the `subdivision` modifier: the OpenSubdiv rules Blender
+//! uses (semi-sharp creases with sharpness = 10·crease², uniform decrement, hard boundary, linear UV at island borders)
+//! and, by default, vertices moved to the limit surface, like Blender's `use_limit_surface`.
 
 use crate::mesh::{ekey, EdgeData, Mesh};
 use glam::{Vec2, Vec3};
 use std::ops::{Add, Mul};
 
-/// Nitidez a partir da qual a aresta é infinitamente dura (não decai), como no OpenSubdiv.
+/// Sharpness at which an edge is infinitely sharp (does not decay), as in OpenSubdiv.
 const INF: f32 = 10.0;
-/// Limite de faces do resultado.
+/// Face limit of the result.
 const MAX_FACES: usize = 16_000_000;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -24,11 +24,11 @@ pub struct Opts {
     pub simple: bool,
     pub limit: bool,
     pub creases: bool,
-    /// borda: vértice com uma face só vira canto (`boundary_smooth: "preserve_corners"`)
+    /// boundary: a vertex with a single face becomes a corner (`boundary_smooth: "preserve_corners"`)
     pub keep_corners: bool,
-    /// UV: suave dentro das ilhas e linear nas bordas (padrão do Blender) ou toda linear
+    /// UV: smooth inside islands and linear at borders (Blender's default) or all linear
     pub uv_smooth: bool,
-    /// nível de isolamento da avaliação no limite (`quality` do Blender)
+    /// isolation level of the limit evaluation (Blender's `quality`)
     pub quality: u32,
 }
 
@@ -36,7 +36,7 @@ fn dec(s: f32) -> f32 {
     if s >= INF { s } else { (s - 1.0).max(0.0) }
 }
 
-/// Blender: peso do vinco (0..1) → nitidez do OpenSubdiv.
+/// Blender: crease weight (0..1) → OpenSubdiv sharpness.
 pub fn crease_to_sharpness(c: f32) -> f32 {
     let c = c.clamp(0.0, 1.0);
     c * c * 10.0
@@ -45,13 +45,13 @@ fn sharpness_to_crease(s: f32) -> f32 {
     (s / 10.0).max(0.0).sqrt().min(1.0)
 }
 
-/// Vizinhança de um nível, montada uma vez por nível.
+/// Adjacency of a level, built once per level.
 struct Ring {
-    /// arestas de cada vértice (índices de `topo.edges`)
+    /// edges of each vertex (indices into `topo.edges`)
     v_edges: Vec<Vec<u32>>,
-    /// cantos de cada vértice
+    /// corners of each vertex
     v_corners: Vec<Vec<u32>>,
-    /// regra forçada (canto) por topologia: não-variedade, borda irregular, `keep_corners`
+    /// forced rule (corner) by topology: non-manifold, irregular boundary, `keep_corners`
     forced: Vec<bool>,
 }
 
@@ -65,20 +65,20 @@ fn rule_of(count: usize, forced: bool) -> Rule {
     }
 }
 
-/// Peso de transição do OpenSubdiv (`ComputeFractionalWeightAtVertex`): média da nitidez das arestas que deixam de
-/// ser agudas neste nível, em 0..1.
+/// OpenSubdiv transition weight (`ComputeFractionalWeightAtVertex`): mean sharpness of the edges that stop
+/// being sharp at this level, in 0..1.
 fn fractional(s: &[f32]) -> f32 {
     let t: Vec<f32> = s.iter().copied().filter(|&x| x > 0.0 && dec(x) <= 0.0).collect();
     if t.is_empty() { 0.0 } else { (t.iter().sum::<f32>() / t.len() as f32).clamp(0.0, 1.0) }
 }
 
-/// Regra de vértice do Catmull-Clark para qualquer valor (posição, UV): `f` média dos pontos de face, `r` média dos
-/// meios das arestas, `n` valência, `cr` os dois vizinhos pelas arestas agudas.
+/// Catmull-Clark vertex rule for any value (position, UV): `f` mean of the face points, `r` mean of the
+/// edge midpoints, `n` valence, `cr` the two neighbours along sharp edges.
 fn vertex_point<T: Copy + Add<Output = T> + Mul<f32, Output = T>>(v: T, f: T, r: T, n: usize, cr: Option<(T, T)>, rule: Rule) -> T {
     match rule {
         Rule::Corner => v,
         Rule::Crease => {
-            let (a, b) = cr.expect("vinco com dois vizinhos");
+            let (a, b) = cr.expect("crease with two neighbours");
             v * 0.75 + (a + b) * 0.125
         }
         Rule::Smooth => {
@@ -92,24 +92,24 @@ fn lerp<T: Copy + Add<Output = T> + Mul<f32, Output = T>>(a: T, b: T, w: f32) ->
     a * (1.0 - w) + b * w
 }
 
-/// Aplica `levels` níveis. A malha tem de estar sem faces degeneradas (a pré-soldagem da pilha cuida disso).
+/// Applies `levels` levels. The mesh must have no degenerate faces (the stack's pre-weld takes care of that).
 pub fn subdivide(m: &mut Mesh, o: Opts) -> anyhow::Result<()> {
     if o.levels == 0 {
         return Ok(());
     }
     if !(1..=10).contains(&o.quality) {
-        anyhow::bail!("subdivisão: quality vai de 1 a 10");
+        anyhow::bail!("subdivision: quality goes from 1 to 10");
     }
     if o.levels > 8 {
-        anyhow::bail!("subdivisão: levels vai até 8");
+        anyhow::bail!("subdivision: levels goes up to 8");
     }
-    // vinco do Blender → nitidez (guardada em `crease` durante a subdivisão)
+    // Blender crease → sharpness (stored in `crease` during subdivision)
     for d in m.edges.values_mut() {
         d.crease = if o.creases && !o.simple { crease_to_sharpness(d.crease) } else { 0.0 };
     }
-    // Com superfície limite o Blender avalia patches isolados até o nível `quality` (absoluto): até lá vale a
-    // nitidez; depois, o que sobrou de vinco semi-agudo some (o infinito fica), e o vértice de borda com uma face só
-    // ("canto suave") fica na posição do nível `quality`, sem ir ao limite.
+    // With the limit surface, Blender evaluates isolated patches up to level `quality` (absolute): up to there the
+    // sharpness applies; after that, any leftover semi-sharp crease disappears (infinite ones stay), and a boundary vertex with
+    // a single face ("smooth corner") stays at its level-`quality` position, without going to the limit.
     let lim = o.limit && !o.simple;
     let smooth_corner: Vec<u32> = if lim {
         let t = m.topo();
@@ -128,13 +128,13 @@ pub fn subdivide(m: &mut Mesh, o: Opts) -> anyhow::Result<()> {
     } else {
         Vec::new()
     };
-    // níveis além de `levels` só quando mudam o resultado: vinco semi-agudo que sobra depois de `levels` ou canto suave
+    // levels beyond `levels` only when they change the result: a semi-sharp crease left after `levels` or a smooth corner
     let leftover = m.edges.values().any(|d| d.crease > o.levels as f32 && d.crease < INF);
     let top = if lim && o.quality > o.levels && (leftover || !smooth_corner.is_empty()) { o.quality } else { o.levels };
     let corners: usize = m.faces.iter().map(|f| f.len as usize).sum();
     let total = corners.saturating_mul(4usize.saturating_pow(top - 1));
     if total > MAX_FACES {
-        anyhow::bail!("subdivisão grande demais: {total} faces no nível {top} (limite {MAX_FACES})");
+        anyhow::bail!("subdivision too large: {total} faces at level {top} (limit {MAX_FACES})");
     }
     let mut raw: Vec<Vec3> = Vec::new();
     let mut d: Option<Mesh> = None;
@@ -181,7 +181,7 @@ pub fn subdivide(m: &mut Mesh, o: Opts) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Monta a vizinhança e a nitidez efetiva de cada aresta (borda e não-variedade = infinita).
+/// Builds the adjacency and the effective sharpness of each edge (boundary and non-manifold = infinite).
 fn ring(m: &Mesh, t: &crate::mesh::Topo, o: &Opts) -> (Ring, Vec<f32>) {
     let nv = m.pos.len();
     let mut v_edges = vec![Vec::new(); nv];
@@ -207,7 +207,7 @@ fn ring(m: &Mesh, t: &crate::mesh::Topo, o: &Opts) -> (Ring, Vec<f32>) {
     (Ring { v_edges, v_corners, forced }, s)
 }
 
-/// Outra ponta da aresta `e` a partir de `v`.
+/// The other end of edge `e` from `v`.
 fn other(t: &crate::mesh::Topo, e: u32, v: u32) -> u32 {
     let (a, b) = t.edges[e as usize];
     if a == v { b } else { a }
@@ -216,7 +216,7 @@ fn other(t: &crate::mesh::Topo, e: u32, v: u32) -> u32 {
 fn level(m: &Mesh, o: &Opts) -> anyhow::Result<Mesh> {
     let t = m.topo();
     if t.corner_edge.contains(&u32::MAX) {
-        anyhow::bail!("subdivisão: face degenerada (vértice repetido)");
+        anyhow::bail!("subdivision: degenerate face (repeated vertex)");
     }
     let (nv, ne, nf) = (m.pos.len(), t.edges.len(), m.faces.len());
     let (rg, s) = ring(m, &t, o);
@@ -238,7 +238,7 @@ fn level(m: &Mesh, o: &Opts) -> anyhow::Result<Mesh> {
         }
         a / k
     };
-    // pontos de face
+    // face points
     let fp: Vec<Vec3> = (0..nf).map(|f| avg3(&mut m.face_corners(f).map(|c| m.pos[m.corner_vert[c] as usize]))).collect();
     let fuv: Vec<Vec2> = (0..nf)
         .map(|f| {
@@ -247,7 +247,7 @@ fn level(m: &Mesh, o: &Opts) -> anyhow::Result<Mesh> {
             r.map(|c| m.corner_uv[c]).fold(Vec2::ZERO, |a, b| a + b) / k
         })
         .collect();
-    // pontos de aresta
+    // edge points
     let ep: Vec<Vec3> = (0..ne)
         .map(|e| {
             let (a, b) = t.edges[e];
@@ -260,7 +260,7 @@ fn level(m: &Mesh, o: &Opts) -> anyhow::Result<Mesh> {
             lerp(sm, mid, s[e])
         })
         .collect();
-    // UV contínua pela aresta: as duas faces concordam nas duas pontas
+    // UV continuous across the edge: both faces agree at both ends
     let uv_cont: Vec<bool> = (0..ne)
         .map(|e| {
             let cs = &t.edge_corners[e];
@@ -271,7 +271,7 @@ fn level(m: &Mesh, o: &Opts) -> anyhow::Result<Mesh> {
             m.corner_uv[c0] == m.corner_uv[next(c1)] && m.corner_uv[next(c0)] == m.corner_uv[c1]
         })
         .collect();
-    // UV do ponto de aresta, por canto (o canto c dá a aresta c → próximo, no lado da sua face)
+    // UV of the edge point, per corner (corner c gives the edge c → next, on its face's side)
     let corner_euv: Vec<Vec2> = (0..m.corner_vert.len())
         .map(|c| {
             let e = t.corner_edge[c] as usize;
@@ -285,7 +285,7 @@ fn level(m: &Mesh, o: &Opts) -> anyhow::Result<Mesh> {
             lerp(sm, mid, s[e])
         })
         .collect();
-    // pontos de vértice (posição e UV)
+    // vertex points (position and UV)
     let mut vp = m.pos.clone();
     let mut corner_vuv = m.corner_uv.clone();
     if !o.simple {
@@ -312,7 +312,7 @@ fn level(m: &Mesh, o: &Opts) -> anyhow::Result<Mesh> {
             };
             let vpar = vertex_point(p, f, r, n, pair(false), pr);
             vp[v] = if pr == cr { vpar } else { lerp(vertex_point(p, f, r, n, pair(true), cr), vpar, fractional(&sv)) };
-            // UV: só onde a UV é contínua em volta de um vértice interior (bordas das ilhas ficam lineares)
+            // UV: only where the UV is continuous around an interior vertex (island borders stay linear)
             if o.uv_smooth && !rg.forced[v] && es.iter().all(|&e| uv_cont[e as usize]) {
                 let c0 = rg.v_corners[v][0] as usize;
                 let u = m.corner_uv[c0];
@@ -339,7 +339,7 @@ fn level(m: &Mesh, o: &Opts) -> anyhow::Result<Mesh> {
             }
         }
     }
-    // malha nova: vértices [pontos de vértice, de aresta, de face] (os originais mantêm o índice)
+    // new mesh: vertices [vertex points, edge points, face points] (the originals keep their index)
     let mut out = Mesh { groups: m.groups.clone(), ..Default::default() };
     out.pos = vp;
     out.pos.extend_from_slice(&ep);
@@ -366,7 +366,7 @@ fn level(m: &Mesh, o: &Opts) -> anyhow::Result<Mesh> {
             out.add_face(&verts, &uv, &[Vec3::Z; 4], fc.mat, fc.smooth);
         }
     }
-    // arestas: as duas metades herdam (vinco decai um nível); as internas ficam no padrão
+    // edges: both halves inherit (the crease decays one level); inner ones get the default
     for (e, &(a, b)) in t.edges.iter().enumerate() {
         if let Some(d) = m.edges.get(&(a, b)) {
             let d = EdgeData { crease: dec(d.crease), ..*d };
@@ -379,8 +379,8 @@ fn level(m: &Mesh, o: &Opts) -> anyhow::Result<Mesh> {
     Ok(out)
 }
 
-/// Leva cada vértice à superfície limite (máscaras do Catmull-Clark; depois de um nível só há quadriláteros).
-/// Vinco semi-agudo restante usa a máscara da regra atual, como o `Limit` do OpenSubdiv.
+/// Moves each vertex to the limit surface (Catmull-Clark masks; after one level there are only quads).
+/// A remaining semi-sharp crease uses the current rule's mask, like OpenSubdiv's `Limit`.
 fn limit(m: &mut Mesh, o: &Opts) {
     limit_impl(m, o, true);
 }
@@ -436,7 +436,7 @@ fn limit_impl(m: &mut Mesh, o: &Opts, do_pos: bool) {
                 Rule::Smooth => None,
             }
         };
-        // canto (de qualquer face) que tem o vizinho pela aresta e
+        // corner (of any face) that has the neighbour across the edge and
         let pick = |e: u32| {
             let w = other(&t, e, v as u32);
             let c = t.edge_corners[e as usize][0] as usize;
@@ -475,16 +475,16 @@ mod tests {
         Modifier::Subdivision { levels, simple: false, limit: true, use_creases: true, boundary_smooth: Default::default(), uv_smooth: Default::default(), quality: 3 }
     }
 
-    /// Números do Blender 5 (`blender -b`, Subdivision Surface com os mesmos parâmetros e vinco em todas as arestas
-    /// quando indicado): vértices, faces, caixa (simétrica) e distância média ao centro.
+    /// Blender 5 numbers (`blender -b`, Subdivision Surface with the same parameters and a crease on every edge
+    /// when indicated): vertices, faces, box (symmetric) and mean distance to the center.
     #[test]
-    fn bate_com_o_blender() {
+    fn matches_blender() {
         let with = |f: &dyn Fn(&mut Modifier)| {
             let mut m = sub(2);
             f(&mut m);
             m
         };
-        let casos: Vec<(&str, geom::MeshData, Modifier, Option<f32>, usize, usize, [f32; 3], f32)> = vec![
+        let cases: Vec<(&str, geom::MeshData, Modifier, Option<f32>, usize, usize, [f32; 3], f32)> = vec![
             ("cube1", geom::make_box([1.0; 3]), sub(1), None, 26, 24, [0.41975; 3], 0.42904),
             ("cube2", geom::make_box([1.0; 3]), sub(2), None, 98, 96, [0.41975; 3], 0.42826),
             ("cube3", geom::make_box([1.0; 3]), sub(3), None, 386, 384, [0.41975; 3], 0.42816),
@@ -507,7 +507,7 @@ mod tests {
             ("plane2_corners", geom::make_plane([2.0, 2.0]), with(&|m| if let Modifier::Subdivision { boundary_smooth, .. } = m { *boundary_smooth = crate::modifiers::BoundarySmooth::PreserveCorners }), None, 25, 16, [1.0, 1.0, 0.0], 0.93718),
             ("cyl2", geom::make_cyl(0.5, 0.5, 1.0, 12), sub(2), None, 482, 480, [0.46209, 0.46209, 0.5], 0.52857),
         ];
-        for (nome, md, md_mod, crease, nv, nf, hi, mr) in casos {
+        for (name, md, md_mod, crease, nv, nf, hi, mr) in cases {
             let mut m = Mesh::from_meshdata(&md);
             if let Some(c) = crease {
                 for e in m.topo().edges {
@@ -516,16 +516,16 @@ mod tests {
             }
             apply(&mut m, &[md_mod]).unwrap();
             let (l, h) = bounds(&m);
-            assert_eq!((m.pos.len(), m.faces.len()), (nv, nf), "{nome}");
-            assert!(h.distance(Vec3::from(hi)) < 2e-4 && l.distance(-Vec3::from(hi)) < 2e-4, "{nome}: {l} {h}");
-            assert!((mean_r(&m) - mr).abs() < 2e-4, "{nome}: raio médio {} (Blender {mr})", mean_r(&m));
+            assert_eq!((m.pos.len(), m.faces.len()), (nv, nf), "{name}");
+            assert!(h.distance(Vec3::from(hi)) < 2e-4 && l.distance(-Vec3::from(hi)) < 2e-4, "{name}: {l} {h}");
+            assert!((mean_r(&m) - mr).abs() < 2e-4, "{name}: mean radius {} (Blender {mr})", mean_r(&m));
         }
     }
 
-    /// Malha em L (três quadrados de uma grade 2×2 e um vértice solto): cantos de borda com uma face só e o canto
-    /// interno com três; todas as posições do Blender 5 (nível 1).
+    /// L-shaped mesh (three squares of a 2×2 grid and a loose vertex): boundary corners with a single face and the inner
+    /// corner with three; all positions from Blender 5 (level 1).
     #[test]
-    fn bate_com_o_blender_em_l() {
+    fn matches_blender_on_an_l_shape() {
         let mut m = Mesh::default();
         for y in 0..3 {
             for x in 0..3 {
@@ -551,9 +551,9 @@ mod tests {
         }
     }
 
-    /// UV de uma grade 2×2 (UV entortada para a suavização aparecer) contra o Blender 5, nos dois modos de `uv_smooth`.
+    /// UV of a 2×2 grid (UV skewed so the smoothing shows) against Blender 5, in both `uv_smooth` modes.
     #[test]
-    fn uv_bate_com_o_blender() {
+    fn uv_matches_blender() {
         let grade = |lv, us| {
             let mut m = Mesh::default();
             for y in 0..3 {
@@ -579,22 +579,22 @@ mod tests {
             }).unwrap();
             m.corner_uv[c]
         };
-        // (nível, suave, posição, UV do Blender)
-        let casos = [
+        // (level, smooth, position, Blender UV)
+        let cases = [
             (1, true, (1.0, 0.5), (0.51354, 0.25)), (1, true, (0.5035, 0.5035), (0.26337, 0.25)), (1, true, (1.0, 1.0), (0.53333, 0.5)),
             (1, false, (1.0, 1.0), (0.525, 0.5)),
             (2, true, (0.5, 1.0), (0.28264, 0.5)), (2, true, (0.2848, 0.2848), (0.13131, 0.125)), (2, true, (1.25, 1.0), (0.65825, 0.5)),
             (2, true, (0.1641, 0.1641), (0.0, 0.0)), (2, true, (1.7486, 0.7514), (0.89562, 0.375)),
             (2, false, (0.5, 1.0), (0.275, 0.5)), (2, false, (1.25, 1.0), (0.65, 0.5)), (2, false, (0.2848, 0.2848), (0.13125, 0.125)),
         ];
-        for (lv, us, p, b) in casos {
+        for (lv, us, p, b) in cases {
             let u = uv_at(&grade(lv, us), p.0, p.1);
-            assert!(u.distance(Vec2::new(b.0, b.1)) < 2e-5, "nível {lv} suave {us} em {p:?}: {u} (Blender {b:?})");
+            assert!(u.distance(Vec2::new(b.0, b.1)) < 2e-5, "level {lv} smooth {us} at {p:?}: {u} (Blender {b:?})");
         }
     }
 
     #[test]
-    fn esfera_e_cone_fechados() {
+    fn closed_sphere_and_cone() {
         for md in [geom::make_sphere(1.0, 16), geom::make_cyl(0.5, 0.0, 1.0, 8)] {
             let mut m = Mesh::from_meshdata(&md);
             apply(&mut m, &[sub(2)]).unwrap();
@@ -605,24 +605,24 @@ mod tests {
     }
 
     #[test]
-    fn uv_segue_linear_na_costura_e_suave_dentro() {
-        // plano 2×2 subdividido uma vez antes (4 quads, UV contínua): o vértice do meio tem UV suavizável
+    fn uv_stays_linear_at_the_seam_and_smooth_inside() {
+        // 2×2 plane subdivided once beforehand (4 quads, continuous UV): the middle vertex has a smoothable UV
         let mut m = Mesh::from_meshdata(&geom::make_plane([2.0, 2.0]));
         subdivide(&mut m, Opts { levels: 1, simple: true, limit: false, creases: true, keep_corners: false, uv_smooth: true, quality: 3 }).unwrap();
         let before: Vec<Vec2> = m.corner_uv.clone();
         subdivide(&mut m, Opts { levels: 2, simple: false, limit: true, creases: true, keep_corners: false, uv_smooth: true, quality: 3 }).unwrap();
-        // UV de cada vértice da borda continua na borda do quadrado 0..1 (linear) e a caixa de UV não muda
+        // the UV of each border vertex stays on the border of the 0..1 square (linear) and the UV box does not change
         let (lo, hi) = m.corner_uv.iter().fold((Vec2::MAX, Vec2::MIN), |(l, h), &u| (l.min(u), h.max(u)));
         let (blo, bhi) = before.iter().fold((Vec2::MAX, Vec2::MIN), |(l, h), &u| (l.min(u), h.max(u)));
         assert!(lo.distance(blo) < 1e-6 && hi.distance(bhi) < 1e-6, "{lo} {hi}");
-        // UV mapeia a posição (plano: a subdivisão é afim lá dentro também)
+        // UV maps the position (plane: subdivision is affine inside it too)
         for (c, &v) in m.corner_vert.iter().enumerate() {
             let p = m.pos[v as usize];
             let u = m.corner_uv[c];
             let d = (u.x - (p.x / 2.0 + 0.5)).abs().min((u.x - (0.5 - p.x / 2.0)).abs());
             assert!(d < 0.09, "canto {c}: uv {u} pos {p}");
         }
-        // cubo: costuras ficam onde estavam; UV de cantos do mesmo vértice na mesma ilha batem
+        // cube: seams stay where they were; UVs of corners of the same vertex in the same island match
         let mut b = Mesh::from_meshdata(&geom::make_box([1.0; 3]));
         apply(&mut b, &[sub(2)]).unwrap();
         b.validate().unwrap();
@@ -630,17 +630,17 @@ mod tests {
     }
 
     #[test]
-    fn vinco_vai_e_volta_e_quinas_seguem() {
+    fn crease_round_trips_and_corners_follow() {
         assert!((sharpness_to_crease(crease_to_sharpness(0.3)) - 0.3).abs() < 1e-6);
         let mut m = Mesh::from_meshdata(&geom::make_box([1.0; 3]));
         let e0 = m.topo().edges[0];
         m.edges.entry(e0).or_default().crease = 0.5;
         apply(&mut m, &[sub(1)]).unwrap();
-        // a aresta vincada vira duas metades com vinco de nitidez 2,5 − 1 = 1,5
+        // the creased edge becomes two halves with a crease of sharpness 2.5 − 1 = 1.5
         let left: Vec<f32> = m.edges.values().map(|d| d.crease).filter(|&c| c > 0.0).collect();
         assert_eq!(left.len(), 2);
         assert!((left[0] - sharpness_to_crease(1.5)).abs() < 1e-6);
-        // caixa com faces chapadas continua chapada: todas as normais de canto = normal da face
+        // a box with flat faces stays flat: all corner normals = face normal
         for f in 0..m.faces.len() {
             let n = m.face_normal(f);
             for c in m.face_corners(f) {
@@ -650,27 +650,27 @@ mod tests {
     }
 
     #[test]
-    fn crease_por_angulo_e_json() {
+    fn crease_by_angle_and_json() {
         let v: Vec<Modifier> = serde_json::from_str(r#"[{"type":"crease","weight":0.5},{"type":"subdivision","levels":2}]"#).unwrap();
         assert_eq!(v[1], sub(2));
         let mut m = Mesh::from_meshdata(&geom::make_box([1.0; 3]));
         apply(&mut m, &v).unwrap();
-        // igual ao cubo com vinco 0,5 em todas as arestas (Blender: raio médio 0,63623)
+        // same as the cube with a 0.5 crease on every edge (Blender: mean radius 0.63623)
         assert!((mean_r(&m) - 0.63623).abs() < 2e-4, "{}", mean_r(&m));
         assert!(serde_json::from_str::<Vec<Modifier>>(r#"[{"type":"subdivision","level":2}]"#).is_err());
     }
 
     #[test]
-    fn limites() {
+    fn face_limits() {
         let mut m = Mesh::from_meshdata(&geom::make_box([1.0; 3]));
         assert!(apply(&mut m, &[sub(12)]).is_err());
-        // quality conta no tamanho quando obriga a refinar além de levels (canto suave do plano)
+        // quality counts in the size when it forces refining beyond levels (the plane's smooth corner)
         let mut g = Mesh::from_meshdata(&geom::make_plane([1.0, 1.0]));
         for _ in 0..7 {
             crate::subdiv::subdivide(&mut g, Opts { levels: 1, simple: true, limit: false, creases: true, keep_corners: false, uv_smooth: true, quality: 3 }).unwrap();
         }
         let q10 = Modifier::Subdivision { levels: 1, simple: false, limit: true, use_creases: true, boundary_smooth: Default::default(), uv_smooth: Default::default(), quality: 10 };
-        assert!(apply(&mut g, &[q10]).is_err(), "16 mil faces × 4⁹ não cabe");
+        assert!(apply(&mut g, &[q10]).is_err(), "16 thousand faces × 4⁹ does not fit");
         let mut m = Mesh::from_meshdata(&geom::make_box([1.0; 3]));
         apply(&mut m, &[sub(0)]).unwrap();
         assert_eq!(m.faces.len(), 6);

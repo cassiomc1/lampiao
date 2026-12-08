@@ -1,6 +1,6 @@
-//! Servidor MCP (Model Context Protocol) do lampião: `lampiao mcp [--read-only]` fala JSON-RPC 2.0 por stdio
-//! (uma mensagem por linha) e expõe tools (com retorno de imagem inline em `look`/`snapshot`), prompts e resources.
-//! Comandos pesados rodam este mesmo executável como subprocesso, então o stdout do servidor fica só para o protocolo.
+//! Lampião MCP (Model Context Protocol) server: `lampiao mcp [--read-only]` speaks JSON-RPC 2.0 over stdio
+//! (one message per line) and exposes tools (with inline image results in `look`/`snapshot`), prompts and resources.
+//! Heavy commands run this same executable as a subprocess, so the server's stdout stays reserved for the protocol.
 
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -321,7 +321,7 @@ fn handle_edit_scene_fused(args: &Map<String, Value>, read_only: bool) -> Value 
     text(summary.to_string(), false)
 }
 
-/// Snapshots transacionais O(1) em memória por caminho de cena (ação `tx`: save | rollback | diff | list).
+/// O(1) in-memory transactional snapshots per scene path (`tx` action: save | rollback | diff | list).
 fn tx_store() -> &'static Mutex<HashMap<String, Vec<(String, String)>>> {
     static STORE: OnceLock<Mutex<HashMap<String, Vec<(String, String)>>>> = OnceLock::new();
     STORE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -330,7 +330,7 @@ fn tx_store() -> &'static Mutex<HashMap<String, Vec<(String, String)>>> {
 fn handle_tx(args: &Map<String, Value>, read_only: bool) -> Value {
     let action = match str_arg(args, "action") {
         Ok(Some(a)) => a,
-        Ok(None) => return text("tx: falta \"action\" (save|rollback|diff|list)", true),
+        Ok(None) => return text("tx: missing \"action\" (save|rollback|diff|list)", true),
         Err(e) => return text(e, true),
     };
     let scene = match need(args, "scene") {
@@ -343,7 +343,7 @@ fn handle_tx(args: &Map<String, Value>, read_only: bool) -> Value {
         "save" => {
             let content = match std::fs::read_to_string(&scene) {
                 Ok(c) => c,
-                Err(e) => return text(format!("tx save: lendo {scene}: {e}"), true),
+                Err(e) => return text(format!("tx save: reading {scene}: {e}"), true),
             };
             let list = store.entry(scene.clone()).or_default();
             let name = if tag.is_empty() { format!("s{}", list.len() + 1) } else { tag };
@@ -356,10 +356,10 @@ fn handle_tx(args: &Map<String, Value>, read_only: bool) -> Value {
         }
         "rollback" => {
             if read_only {
-                return text("tx rollback bloqueado em --read-only", true);
+                return text("tx rollback blocked in --read-only", true);
             }
             let Some(list) = store.get_mut(&scene) else {
-                return text("tx rollback: nenhum snapshot salvo para esta cena", true);
+                return text("tx rollback: no snapshot saved for this scene", true);
             };
             let snap = if tag.is_empty() {
                 list.pop()
@@ -371,41 +371,41 @@ fn handle_tx(args: &Map<String, Value>, read_only: bool) -> Value {
                 None
             };
             let Some((name, content)) = snap else {
-                return text(format!("tx rollback: snapshot \"{tag}\" não encontrado"), true);
+                return text(format!("tx rollback: snapshot \"{tag}\" not found"), true);
             };
             match std::fs::write(&scene, content.as_bytes()) {
                 Ok(()) => text(json!({"ev": "tx_rollback", "scene": scene, "tag": name, "remaining": list.len()}).to_string(), false),
-                Err(e) => text(format!("tx rollback: gravando {scene}: {e}"), true),
+                Err(e) => text(format!("tx rollback: writing {scene}: {e}"), true),
             }
         }
         "diff" => {
             let Some(list) = store.get(&scene) else {
-                return text("tx diff: nenhum snapshot salvo", true);
+                return text("tx diff: no snapshot saved", true);
             };
             let snap = if tag.is_empty() { list.last() } else { list.iter().rev().find(|(k, _)| k == &tag) };
             let Some((name, before_txt)) = snap else {
-                return text(format!("tx diff: snapshot \"{tag}\" não encontrado"), true);
+                return text(format!("tx diff: snapshot \"{tag}\" not found"), true);
             };
             let after_txt = match std::fs::read_to_string(&scene) {
                 Ok(c) => c,
-                Err(e) => return text(format!("tx diff: lendo {scene}: {e}"), true),
+                Err(e) => return text(format!("tx diff: reading {scene}: {e}"), true),
             };
             let before_v: Value = serde_json::from_str(before_txt).unwrap_or(Value::Null);
             let after_v: Value = serde_json::from_str(&after_txt).unwrap_or(Value::Null);
             let diff = crate::inspect::diff_scene_json(&before_v, &after_v);
             text(json!({"ev": "tx_diff", "scene": scene, "tag": name, "diff": diff}).to_string(), false)
         }
-        other => text(format!("tx: ação inválida \"{other}\" (use save|rollback|diff|list)"), true),
+        other => text(format!("tx: invalid action \"{other}\" (use save|rollback|diff|list)"), true),
     }
 }
 
-/// Esquema MCP compacto (6 ferramentas, orçamento de 3200 bytes UTF-8; hoje ~1920, maior ferramenta ~430),
-/// ativado por `lampiao mcp --compact`. Ver `tests::compact_schema_budget`.
+/// Compact MCP schema (6 tools, 3200-byte UTF-8 budget; today ~1920, largest tool ~430),
+/// enabled by `lampiao mcp --compact`. See `tests::compact_schema_budget`.
 fn compact_tools() -> Value {
     json!([
         {
             "name": "inspect",
-            "description": "Inspeciona cena (resumo, check de malha/contatos, bounds/overlaps, check_level ou presets PBR).",
+            "description": "Inspects the scene (summary, mesh/contact check, bounds/overlaps, check_level or PBR presets).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -421,7 +421,7 @@ fn compact_tools() -> Value {
         },
         {
             "name": "edit_scene",
-            "description": "Aplica JSON Merge Patch (RFC 7396) em scene.json, valida e devolve diff.",
+            "description": "Applies a JSON Merge Patch (RFC 7396) to scene.json, validates it and returns the diff.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"scene": {"type": "string"}, "patch": {"type": "string"}, "out": {"type": "string"}},
@@ -430,7 +430,7 @@ fn compact_tools() -> Value {
         },
         {
             "name": "tx",
-            "description": "Snapshots transacionais O(1) de scene.json em memória (save|rollback|diff|list).",
+            "description": "O(1) in-memory transactional snapshots of scene.json (save|rollback|diff|list).",
             "inputSchema": {
                 "type": "object",
                 "properties": {"action": {"type": "string"}, "scene": {"type": "string"}, "tag": {"type": "string"}},
@@ -439,7 +439,7 @@ fn compact_tools() -> Value {
         },
         {
             "name": "render",
-            "description": "Renderiza contact sheet visual inline (mode=look) ou quadros/vídeo (mode=render), com --strict opcional.",
+            "description": "Renders an inline visual contact sheet (mode=look) or frames/video (mode=render), optional --strict.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -456,7 +456,7 @@ fn compact_tools() -> Value {
         },
         {
             "name": "export",
-            "description": "Exporta malha (.glb/.3mf/.usdz/.obj/.stl), blueprint SVG (draw), bake UV/ORM ou condition.",
+            "description": "Exports a mesh (.glb/.3mf/.usdz/.obj/.stl), SVG blueprint (draw), UV/ORM bake or condition.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -472,7 +472,7 @@ fn compact_tools() -> Value {
         },
         {
             "name": "spec",
-            "description": "Imprime formato scene.json/frames.jsonl ou probe de GPU.",
+            "description": "Prints the scene.json/frames.jsonl format or the GPU probe.",
             "inputSchema": {"type": "object", "properties": {}}
         }
     ])
@@ -513,19 +513,19 @@ fn tools() -> Value {
         },
         {
             "name": "probe",
-            "description": "GPU encontrada pelo wgpu (nome, backend, tipo).",
+            "description": "GPU found by wgpu (name, backend, type).",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
         },
         {
             "name": "inspect",
-            "description": "Resumo compacto da cena avaliada (resolução, objetos, tipos, bounds, triângulos, materiais, luzes) ou detalhes de um objeto específico, sem precisar ler um scene.json inteiro.",
+            "description": "Compact summary of the evaluated scene (resolution, objects, types, bounds, triangles, materials, lights) or details of one object, without reading a whole scene.json.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "scene": {"type": "string", "description": "caminho do scene.json"},
-                    "frames": {"type": "string", "description": "caminho do frames.jsonl (opcional)"},
-                    "frame": {"type": "integer", "description": "quadro a avaliar (padrão: o primeiro)"},
-                    "object": {"type": "string", "description": "nome do objeto para detalhar (opcional)"}
+                    "scene": {"type": "string", "description": "path of scene.json"},
+                    "frames": {"type": "string", "description": "path of frames.jsonl (optional)"},
+                    "frame": {"type": "integer", "description": "frame to evaluate (default: the first)"},
+                    "object": {"type": "string", "description": "name of the object to detail (optional)"}
                 },
                 "required": ["scene"],
                 "additionalProperties": false
@@ -533,17 +533,17 @@ fn tools() -> Value {
         },
         {
             "name": "check",
-            "description": "Auditoria geométrica em Rust puro sobre as malhas avaliadas: non-manifold, normais invertidas, watertight (impressão 3D), faces degeneradas, shells, UVs e orçamento de triângulos.",
+            "description": "Pure-Rust geometry audit of the evaluated meshes: non-manifold, flipped normals, watertight (3D printing), degenerate faces, shells, UVs and triangle budget.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "scene": {"type": "string", "description": "caminho do scene.json"},
-                    "frames": {"type": "string", "description": "caminho do frames.jsonl (opcional)"},
-                    "frame": {"type": "integer", "description": "quadro a avaliar (padrão: o primeiro)"},
-                    "profile": {"type": "string", "enum": ["general", "game", "print"], "description": "perfil de destino (padrão: general)"},
-                    "max_tris": {"type": "integer", "minimum": 1, "description": "orçamento máximo de triângulos por objeto"},
-                    "target": {"type": "string", "enum": ["game", "unity", "mobile", "print"], "description": "orçamentos por alvo (triângulos, lado de textura) por cima do perfil"},
-                    "objects": {"type": "array", "items": {"type": "string"}, "description": "lista opcional de nomes/prefixos* de objetos"}
+                    "scene": {"type": "string", "description": "path of scene.json"},
+                    "frames": {"type": "string", "description": "path of frames.jsonl (optional)"},
+                    "frame": {"type": "integer", "description": "frame to evaluate (default: the first)"},
+                    "profile": {"type": "string", "enum": ["general", "game", "print"], "description": "target profile (default: general)"},
+                    "max_tris": {"type": "integer", "minimum": 1, "description": "maximum triangle budget per object"},
+                    "target": {"type": "string", "enum": ["game", "unity", "mobile", "print"], "description": "per-target budgets (triangles, texture side) on top of the profile"},
+                    "objects": {"type": "array", "items": {"type": "string"}, "description": "optional list of object names/prefixes*"}
                 },
                 "required": ["scene"],
                 "additionalProperties": false
@@ -551,13 +551,13 @@ fn tools() -> Value {
         },
         {
             "name": "compare",
-            "description": "Compara duas imagens (PNG/JPEG) pixel a pixel: PSNR em dB, diferença máxima por canal e contagem de pixels diferentes; com diff, grava uma imagem marcando os pixels diferentes em vermelho.",
+            "description": "Compares two images (PNG/JPEG) pixel by pixel: PSNR in dB, maximum per-channel difference and differing pixel count; with diff, writes an image marking the differing pixels in red.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "a": {"type": "string", "description": "primeira imagem (.png/.jpg)"},
-                    "b": {"type": "string", "description": "segunda imagem (.png/.jpg), mesmo tamanho de a"},
-                    "diff": {"type": "string", "description": "caminho opcional da imagem de diferença a gravar (.png)"}
+                    "a": {"type": "string", "description": "first image (.png/.jpg)"},
+                    "b": {"type": "string", "description": "second image (.png/.jpg), same size as a"},
+                    "diff": {"type": "string", "description": "optional path of the difference image to write (.png)"}
                 },
                 "required": ["a", "b"],
                 "additionalProperties": false
@@ -565,15 +565,15 @@ fn tools() -> Value {
         },
         {
             "name": "measure",
-            "description": "Mede bounding boxes (bounds), distância entre origens/AABBs/superfícies (distance, 2 objetos) ou sobreposições entre objetos (overlaps) em world-space.",
+            "description": "Measures bounding boxes (bounds), distance between origins/AABBs/surfaces (distance, 2 objects) or overlaps between objects (overlaps) in world space.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "scene": {"type": "string", "description": "caminho do scene.json"},
-                    "frames": {"type": "string", "description": "caminho do frames.jsonl (opcional)"},
-                    "frame": {"type": "integer", "description": "quadro a avaliar (padrão: o primeiro)"},
-                    "action": {"type": "string", "enum": ["bounds", "distance", "overlaps"], "description": "tipo de medição (padrão: bounds)"},
-                    "objects": {"type": "array", "items": {"type": "string"}, "description": "lista de nomes/prefixos* de objetos (distance exige 2)"}
+                    "scene": {"type": "string", "description": "path of scene.json"},
+                    "frames": {"type": "string", "description": "path of frames.jsonl (optional)"},
+                    "frame": {"type": "integer", "description": "frame to evaluate (default: the first)"},
+                    "action": {"type": "string", "enum": ["bounds", "distance", "overlaps"], "description": "measurement type (default: bounds)"},
+                    "objects": {"type": "array", "items": {"type": "string"}, "description": "list of object names/prefixes* (distance needs 2)"}
                 },
                 "required": ["scene"],
                 "additionalProperties": false
@@ -581,19 +581,19 @@ fn tools() -> Value {
         },
         {
             "name": "look",
-            "description": "Inspeção visual multi-ângulo: renderiza vistas nomeadas (iso, front, right, top, back, left, bottom, iso_back, camera) em um contact sheet JPEG com rótulos e devolve a imagem diretamente na resposta MCP.",
+            "description": "Multi-angle visual inspection: renders named views (iso, front, right, top, back, left, bottom, iso_back, camera) into a labeled JPEG contact sheet and returns the image directly in the MCP answer.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "scene": {"type": "string", "description": "caminho do scene.json"},
-                    "frames": {"type": "string", "description": "caminho do frames.jsonl (opcional)"},
-                    "frame": {"type": "integer", "description": "quadro a inspecionar (padrão: o primeiro)"},
-                    "out": {"type": "string", "description": "caminho opcional para salvar o JPEG (se omitido, devolve apenas inline)"},
-                    "views": {"type": "array", "items": {"type": "string"}, "description": "vistas desejadas (padrão: [\"iso\",\"front\",\"right\",\"top\"])"},
-                    "objects": {"type": "array", "items": {"type": "string"}, "description": "objetos a enquadrar (padrão: todos exceto Stage_*)"},
-                    "size": {"type": "integer", "minimum": 64, "maximum": 1024, "description": "tamanho de cada tile em pixels (padrão: 384)"},
-                    "max_side": {"type": "integer", "minimum": 128, "maximum": 2048, "description": "maior lado do contact sheet final (padrão: 1280)"},
-                    "quality": {"type": "integer", "minimum": 40, "maximum": 100, "description": "qualidade JPEG (padrão: 85)"}
+                    "scene": {"type": "string", "description": "path of scene.json"},
+                    "frames": {"type": "string", "description": "path of frames.jsonl (optional)"},
+                    "frame": {"type": "integer", "description": "frame to inspect (default: the first)"},
+                    "out": {"type": "string", "description": "optional path to save the JPEG (if omitted, returns it inline only)"},
+                    "views": {"type": "array", "items": {"type": "string"}, "description": "desired views (default: [\"iso\",\"front\",\"right\",\"top\"])"},
+                    "objects": {"type": "array", "items": {"type": "string"}, "description": "objects to frame (default: all except Stage_*)"},
+                    "size": {"type": "integer", "minimum": 64, "maximum": 1024, "description": "size of each tile in pixels (default: 384)"},
+                    "max_side": {"type": "integer", "minimum": 128, "maximum": 2048, "description": "longest side of the final contact sheet (default: 1280)"},
+                    "quality": {"type": "integer", "minimum": 40, "maximum": 100, "description": "JPEG quality (default: 85)"}
                 },
                 "required": ["scene"],
                 "additionalProperties": false
@@ -601,16 +601,16 @@ fn tools() -> Value {
         },
         {
             "name": "stage",
-            "description": "Configura estúdio completo em 1 chamada: enquadra câmera pelo bounding box do assunto, cria iluminação 3-pontos (Stage_Key/Fill/Rim), chão (Stage_Ground) e mundo proporcionais à escala.",
+            "description": "Sets up a full studio in 1 call: frames the camera on the subject's bounding box, creates 3-point lighting (Stage_Key/Fill/Rim), a floor (Stage_Ground) and a world scaled to the subject.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "scene": {"type": "string", "description": "caminho do scene.json"},
-                    "out": {"type": "string", "description": "caminho de saída do scene.json (padrão: sobrescreve scene)"},
-                    "frames_out": {"type": "string", "description": "caminho opcional para gravar frames.jsonl com a câmera enquadrada"},
-                    "view": {"type": "string", "description": "ângulo da câmera: iso, iso_back, front, back, right, left, top, bottom (padrão: iso)"},
-                    "preset": {"type": "string", "enum": ["studio", "dark", "bright"], "description": "clima de iluminação (padrão: studio)"},
-                    "objects": {"type": "array", "items": {"type": "string"}, "description": "objetos do assunto a enquadrar"}
+                    "scene": {"type": "string", "description": "path of scene.json"},
+                    "out": {"type": "string", "description": "output path of scene.json (default: overwrites scene)"},
+                    "frames_out": {"type": "string", "description": "optional path to write frames.jsonl with the framed camera"},
+                    "view": {"type": "string", "description": "camera angle: iso, iso_back, front, back, right, left, top, bottom (default: iso)"},
+                    "preset": {"type": "string", "enum": ["studio", "dark", "bright"], "description": "lighting mood (default: studio)"},
+                    "objects": {"type": "array", "items": {"type": "string"}, "description": "subject objects to frame"}
                 },
                 "required": ["scene"],
                 "additionalProperties": false
@@ -618,18 +618,18 @@ fn tools() -> Value {
         },
         {
             "name": "render",
-            "description": "Renderiza scene.json + frames.jsonl em <out>/fNNNN.jpg|png. Devolve os eventos JSON (load, frame, warn, done, error). Caminhos relativos são relativos à pasta onde o servidor roda; prefira absolutos.",
+            "description": "Renders scene.json + frames.jsonl into <out>/fNNNN.jpg|png. Returns the JSON events (load, frame, warn, done, error). Relative paths are relative to the folder the server runs in; prefer absolute ones.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "scene": {"type": "string", "description": "caminho do scene.json"},
-                    "frames": {"type": "string", "description": "caminho do frames.jsonl"},
-                    "out": {"type": "string", "description": "pasta de saída (padrão: out)"},
-                    "only": {"type": "string", "description": "intervalo de quadros A-B"},
-                    "every": {"type": "integer", "minimum": 1, "description": "renderiza 1 a cada N quadros"},
-                    "skip_existing": {"type": "boolean", "description": "pula quadros que já existem (retomada)"},
-                    "threads": {"type": "integer", "minimum": 1, "description": "threads de gravação de imagem"},
-                    "video": {"type": "string", "description": "arquivo de vídeo de saída (.avi MJPEG ou .y4m)"}
+                    "scene": {"type": "string", "description": "path of scene.json"},
+                    "frames": {"type": "string", "description": "path of frames.jsonl"},
+                    "out": {"type": "string", "description": "output folder (default: out)"},
+                    "only": {"type": "string", "description": "frame range A-B"},
+                    "every": {"type": "integer", "minimum": 1, "description": "renders 1 of every N frames"},
+                    "skip_existing": {"type": "boolean", "description": "skips frames that already exist (resume)"},
+                    "threads": {"type": "integer", "minimum": 1, "description": "image writing threads"},
+                    "video": {"type": "string", "description": "output video file (.avi MJPEG or .y4m)"}
                 },
                 "required": ["scene", "frames"],
                 "additionalProperties": false
@@ -637,17 +637,17 @@ fn tools() -> Value {
         },
         {
             "name": "snapshot",
-            "description": "Renderiza um RemoteSceneSnapshot (JSON) numa imagem .jpg ou .png e devolve a imagem inline quando return_image != false.",
+            "description": "Renders a RemoteSceneSnapshot (JSON) into a .jpg or .png image and returns the image inline when return_image != false.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "scene": {"type": "string", "description": "caminho do snapshot JSON"},
-                    "out": {"type": "string", "description": "imagem de saída (.jpg ou .png)"},
+                    "scene": {"type": "string", "description": "path of the snapshot JSON"},
+                    "out": {"type": "string", "description": "output image (.jpg or .png)"},
                     "width": {"type": "integer", "minimum": 1},
                     "height": {"type": "integer", "minimum": 1},
                     "samples": {"type": "integer", "minimum": 1},
                     "quality": {"type": "integer", "minimum": 1, "maximum": 100},
-                    "return_image": {"type": "boolean", "description": "inclui a imagem renderizada inline na resposta MCP (padrão: true)"}
+                    "return_image": {"type": "boolean", "description": "includes the rendered image inline in the MCP answer (default: true)"}
                 },
                 "required": ["scene", "out"],
                 "additionalProperties": false
@@ -655,14 +655,14 @@ fn tools() -> Value {
         },
         {
             "name": "export",
-            "description": "Exporta a cena avaliada num quadro (modificadores aplicados, posições/curvas/física/poses até o quadro) para .glb, .obj (+.mtl), .ply ou .stl, pela extensão de out. Devolve os eventos JSON (warn, done, error).",
+            "description": "Exports the scene evaluated at a frame (modifiers applied, positions/curves/physics/poses up to the frame) to .glb, .obj (+.mtl), .ply or .stl, by the extension of out. Returns the JSON events (warn, done, error).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "scene": {"type": "string", "description": "caminho do scene.json"},
-                    "frames": {"type": "string", "description": "caminho do frames.jsonl (opcional)"},
-                    "out": {"type": "string", "description": "arquivo de saída (.glb, .obj, .ply ou .stl)"},
-                    "frame": {"type": "integer", "description": "quadro (padrão: o primeiro)"}
+                    "scene": {"type": "string", "description": "path of scene.json"},
+                    "frames": {"type": "string", "description": "path of frames.jsonl (optional)"},
+                    "out": {"type": "string", "description": "output file (.glb, .obj, .ply or .stl)"},
+                    "frame": {"type": "integer", "description": "frame (default: the first)"}
                 },
                 "required": ["scene", "out"],
                 "additionalProperties": false
@@ -670,7 +670,7 @@ fn tools() -> Value {
         },
         {
             "name": "bake",
-            "description": "Assa um passe em espaço UV (albedo, normal, ao, rough, emit) de um objeto para PNG.",
+            "description": "Bakes a UV-space pass (albedo, normal, ao, rough, emit) of an object to PNG.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -686,7 +686,7 @@ fn tools() -> Value {
         },
         {
             "name": "bake_sim",
-            "description": "Pré-simula sistemas de partículas para arquivos de cache binário (.lptc).",
+            "description": "Pre-simulates particle systems into binary cache files (.lptc).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -700,7 +700,7 @@ fn tools() -> Value {
         },
         {
             "name": "edit",
-            "description": "Executa o sequencer (edit.json): clipes, transições, legendas SRT, áudio WAV e vídeo.",
+            "description": "Runs the sequencer (edit.json): clips, transitions, SRT subtitles, WAV audio and video.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -713,12 +713,12 @@ fn tools() -> Value {
         },
         {
             "name": "edit_scene",
-            "description": "Aplica JSON Merge Patch (RFC 7396) — via caminho de arquivo ou JSON inline — em um scene.json, valida a cena resultante e devolve o diff do que mudou.",
+            "description": "Applies a JSON Merge Patch (RFC 7396) — from a file path or inline JSON — to a scene.json, validates the resulting scene and returns the diff of what changed.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "scene": {"type": "string"},
-                    "patch": {"type": "string", "description": "JSON inline (começando com '{') ou caminho de arquivo .json"},
+                    "patch": {"type": "string", "description": "inline JSON (starting with '{') or a .json file path"},
                     "out": {"type": "string"}
                 },
                 "required": ["scene", "patch"],
@@ -727,12 +727,12 @@ fn tools() -> Value {
         },
         {
             "name": "voxel_init",
-            "description": "Cria um personagem modular voxel/pixel-art estilo Minecraft/Blockbench (.voxel.json) com corpo base (Box-UV 64x64) e biblioteca de acessórios trocáveis (hair, outfit, backpack, accessory).",
+            "description": "Creates a modular voxel/pixel-art character in Blockbench style (.voxel.json) with a base body (Box-UV 64x64) and a library of swappable accessories (hair, outfit, backpack, accessory).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "model": {"type": "string", "description": "caminho do .voxel.json a criar"},
-                    "name": {"type": "string", "description": "nome do personagem"}
+                    "model": {"type": "string", "description": "path of the .voxel.json to create"},
+                    "name": {"type": "string", "description": "character name"}
                 },
                 "required": ["model"],
                 "additionalProperties": false
@@ -740,11 +740,11 @@ fn tools() -> Value {
         },
         {
             "name": "voxel_info",
-            "description": "Lista grupos, slots, acessórios equipados e disponíveis de um .voxel.json.",
+            "description": "Lists the groups, slots, equipped and available accessories of a .voxel.json.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "model": {"type": "string", "description": "caminho do .voxel.json"}
+                    "model": {"type": "string", "description": "path of the .voxel.json"}
                 },
                 "required": ["model"],
                 "additionalProperties": false
@@ -752,13 +752,13 @@ fn tools() -> Value {
         },
         {
             "name": "voxel_equip",
-            "description": "Equipa, troca ou remove ('none') um acessório em um slot (hair, outfit, backpack, accessory, etc.).",
+            "description": "Equips, swaps or removes ('none') an accessory in a slot (hair, outfit, backpack, accessory, etc.).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "model": {"type": "string", "description": "caminho do .voxel.json"},
+                    "model": {"type": "string", "description": "path of the .voxel.json"},
                     "slot": {"type": "string", "description": "slot modular (ex.: hair, outfit, backpack, accessory)"},
-                    "item": {"type": "string", "description": "nome do acessório ou 'none' para desequipar"}
+                    "item": {"type": "string", "description": "accessory name or 'none' to unequip"}
                 },
                 "required": ["model", "slot", "item"],
                 "additionalProperties": false
@@ -766,12 +766,12 @@ fn tools() -> Value {
         },
         {
             "name": "voxel_add_cube",
-            "description": "Adiciona ou atualiza um cuboide estilo Blockbench (from/to/inflate/origin/rot/uv/color) no modelo base.",
+            "description": "Adds or updates a Blockbench-style cuboid (from/to/inflate/origin/rot/uv/color) in the base model.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "model": {"type": "string", "description": "caminho do .voxel.json"},
-                    "spec": {"type": "string", "description": "JSON inline do VoxelCube ou caminho de arquivo JSON"}
+                    "model": {"type": "string", "description": "path of the .voxel.json"},
+                    "spec": {"type": "string", "description": "inline VoxelCube JSON or a JSON file path"}
                 },
                 "required": ["model", "spec"],
                 "additionalProperties": false
@@ -779,13 +779,13 @@ fn tools() -> Value {
         },
         {
             "name": "voxel_add_accessory",
-            "description": "Adiciona ou atualiza um acessório modular customizado (cabelo, roupa, mochila, arma, etc.) em qualquer slot.",
+            "description": "Adds or updates a custom modular accessory (hair, outfit, backpack, weapon, etc.) in any slot.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "model": {"type": "string", "description": "caminho do .voxel.json"},
-                    "spec": {"type": "string", "description": "JSON inline do Accessory ou caminho de arquivo JSON"},
-                    "equip": {"type": "boolean", "description": "equipa automaticamente após adicionar"}
+                    "model": {"type": "string", "description": "path of the .voxel.json"},
+                    "spec": {"type": "string", "description": "inline Accessory JSON or a JSON file path"},
+                    "equip": {"type": "boolean", "description": "equips automatically after adding"}
                 },
                 "required": ["model", "spec"],
                 "additionalProperties": false
@@ -793,12 +793,12 @@ fn tools() -> Value {
         },
         {
             "name": "voxel_paint",
-            "description": "Aplica operações de pintura pixel-art (pixel, rect, checker, fill_face) no atlas do .voxel.json.",
+            "description": "Applies pixel-art paint operations (pixel, rect, checker, fill_face) to the .voxel.json atlas.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "model": {"type": "string", "description": "caminho do .voxel.json"},
-                    "ops": {"type": "string", "description": "JSON inline (array de PixelOp) ou caminho de arquivo JSON"}
+                    "model": {"type": "string", "description": "path of the .voxel.json"},
+                    "ops": {"type": "string", "description": "inline JSON (array of PixelOp) or a JSON file path"}
                 },
                 "required": ["model", "ops"],
                 "additionalProperties": false
@@ -806,13 +806,13 @@ fn tools() -> Value {
         },
         {
             "name": "voxel_export",
-            "description": "Exporta o personagem voxel modular para .glb (nós nomeados por peça + textura nearest), .bbmodel (Blockbench 4.x), .png (atlas), ou pasta --studio pronta para `render` (scene.json + frames.jsonl + glb + texture.png).",
+            "description": "Exports the modular voxel character to .glb (nodes named per part + nearest texture), .bbmodel (Blockbench 4.x), .png (atlas), or a --studio folder ready for `render` (scene.json + frames.jsonl + glb + texture.png).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "model": {"type": "string", "description": "caminho do .voxel.json"},
-                    "out": {"type": "string", "description": "arquivo (.glb, .bbmodel, .png, .obj) ou pasta (com studio: true)"},
-                    "studio": {"type": "boolean", "description": "gera pasta completa de estúdio (scene.json + frames.jsonl + .glb + texture.png)"}
+                    "model": {"type": "string", "description": "path of the .voxel.json"},
+                    "out": {"type": "string", "description": "file (.glb, .bbmodel, .png, .obj) or folder (with studio: true)"},
+                    "studio": {"type": "boolean", "description": "writes a complete studio folder (scene.json + frames.jsonl + .glb + texture.png)"}
                 },
                 "required": ["model", "out"],
                 "additionalProperties": false
@@ -820,12 +820,12 @@ fn tools() -> Value {
         },
         {
             "name": "voxel_import_bbmodel",
-            "description": "Importa um arquivo .bbmodel do Blockbench (incluindo textura base64 embutida) para .voxel.json.",
+            "description": "Imports a Blockbench .bbmodel file (including the embedded base64 texture) into .voxel.json.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "bbmodel": {"type": "string", "description": "caminho do arquivo .bbmodel"},
-                    "out": {"type": "string", "description": "caminho do .voxel.json de saída"}
+                    "bbmodel": {"type": "string", "description": "path of the .bbmodel file"},
+                    "out": {"type": "string", "description": "path of the output .voxel.json"}
                 },
                 "required": ["bbmodel", "out"],
                 "additionalProperties": false
@@ -833,18 +833,18 @@ fn tools() -> Value {
         },
         {
             "name": "presets",
-            "description": "Lista os 32 materiais PBR calibrados embutidos (preset:<nome>).",
+            "description": "Lists the 32 built-in calibrated PBR materials (preset:<name>).",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
         },
         {
             "name": "tx",
-            "description": "Snapshots transacionais O(1) de scene.json em memória (save|rollback|diff|list).",
+            "description": "O(1) in-memory transactional snapshots of scene.json (save|rollback|diff|list).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "description": "save | rollback | diff | list"},
-                    "scene": {"type": "string", "description": "caminho do scene.json"},
-                    "tag": {"type": "string", "description": "nome opcional do snapshot"}
+                    "scene": {"type": "string", "description": "path of scene.json"},
+                    "tag": {"type": "string", "description": "optional snapshot name"}
                 },
                 "required": ["action", "scene"],
                 "additionalProperties": false
@@ -852,14 +852,14 @@ fn tools() -> Value {
         },
         {
             "name": "draw",
-            "description": "Gera blueprint técnico SVG cotado em 4 vistas ortográficas (TOP, FRONT, RIGHT, ISO).",
+            "description": "Builds a dimensioned SVG technical blueprint in 4 orthographic views (TOP, FRONT, RIGHT, ISO).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "scene": {"type": "string"},
                     "frames": {"type": "string"},
                     "frame": {"type": "integer"},
-                    "out": {"type": "string", "description": "caminho do .svg de saída"},
+                    "out": {"type": "string", "description": "path of the output .svg"},
                     "objects": {"type": "string"}
                 },
                 "required": ["scene", "out"],
@@ -868,12 +868,12 @@ fn tools() -> Value {
         },
         {
             "name": "trace",
-            "description": "Traça imagem PNG para curvas 2D Bézier (kind: curve) em Rust puro.",
+            "description": "Traces a PNG image into 2D Bézier curves (kind: curve) in pure Rust.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "image": {"type": "string", "description": "caminho da imagem PNG"},
-                    "out": {"type": "string", "description": "caminho do JSON de saída"}
+                    "image": {"type": "string", "description": "path of the PNG image"},
+                    "out": {"type": "string", "description": "path of the output JSON"}
                 },
                 "required": ["image", "out"],
                 "additionalProperties": false
@@ -881,7 +881,7 @@ fn tools() -> Value {
         },
         {
             "name": "condition",
-            "description": "Condiciona malha (weld, LODs QEM, cascos convexos CoACD, inércia exata e estabilidade).",
+            "description": "Conditions a mesh (weld, QEM LODs, CoACD convex hulls, exact inertia and stability).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -897,7 +897,7 @@ fn tools() -> Value {
         },
         {
             "name": "check_level",
-            "description": "Verifica vazamentos (leak flood-fill 3D), navmesh voxel, A* e linha de visão (LOS).",
+            "description": "Checks leaks (3D flood-fill), voxel navmesh, A* and line of sight (LOS).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -917,42 +917,42 @@ fn tools() -> Value {
 const PROMPTS: &[(&str, &str, (&str, &str), &str)] = &[
     (
         "product_render",
-        "Fluxo guiado para montar, enquadrar, revisar visualmente e renderizar um produto em estúdio.",
-        ("scene", "caminho do scene.json ou descrição do produto"),
-        "Monte e renderize um product render para: {arg}.\n1. Use `inspect` para conferir os objetos e bounds atuais (ou leia `spec` para criar scene.json).\n2. Use `stage` (preset: studio/dark/bright) para gerar iluminação 3-pontos, chão e câmera.\n3. Use `look` para inspecionar múltiplos ângulos no contact sheet inline.\n4. Ajuste materiais/posições com `edit_scene` (JSON Merge Patch inline) e rode `render` final.",
+        "Guided flow to build, frame, visually review and render a product in a studio.",
+        ("scene", "scene.json path or product description"),
+        "Build and render a product render for: {arg}.\n1. Use `inspect` to check the current objects and bounds (or read `spec` to create scene.json).\n2. Use `stage` (preset: studio/dark/bright) to generate 3-point lighting, a floor and a camera.\n3. Use `look` to inspect several angles in the inline contact sheet.\n4. Adjust materials/positions with `edit_scene` (inline JSON Merge Patch) and run the final `render`.",
     ),
     (
         "game_asset",
-        "Fluxo guiado para validar geometria, UVs, orçamento de triângulos e exportar um asset para engine (.glb).",
-        ("scene", "caminho do scene.json do asset"),
-        "Prepare o game asset em: {arg}.\n1. Rode `check` com `profile: \"game\"` para conferir non-manifold, normais, UVs e contagem de triângulos.\n2. Use `measure` (`action: \"bounds\"` e `\"overlaps\"`) para conferir escala e encaixes.\n3. Use `look` para inspeção visual 360°.\n4. Se precisar de texturas assadas, use `bake`; finalize com `export` para `.glb`.",
+        "Guided flow to validate geometry, UVs and triangle budget and export an asset for an engine (.glb).",
+        ("scene", "path of the asset scene.json"),
+        "Prepare the game asset at: {arg}.\n1. Run `check` with `profile: \"game\"` to check non-manifold edges, normals, UVs and triangle count.\n2. Use `measure` (`action: \"bounds\"` and `\"overlaps\"`) to check scale and fit.\n3. Use `look` for a 360° visual inspection.\n4. If you need baked textures, use `bake`; finish with `export` to `.glb`.",
     ),
     (
         "print_ready",
-        "Fluxo guiado para auditar estanqueidade (watertight), dimensões em mm e exportar .stl para impressão 3D.",
-        ("scene", "caminho do scene.json do modelo"),
-        "Valide o modelo para impressão 3D em: {arg}.\n1. Rode `check` com `profile: \"print\"` para verificar watertight, normais, shells e tamanho em mm.\n2. Use `measure` (`action: \"bounds\"`) para confirmar dimensões exatas.\n3. Use `look` para conferir visualmente se há partes flutuando.\n4. Exporte com `export` para `.stl`.",
+        "Guided flow to audit watertightness, dimensions in mm and export .stl for 3D printing.",
+        ("scene", "path of the model scene.json"),
+        "Validate the model for 3D printing at: {arg}.\n1. Run `check` with `profile: \"print\"` to verify watertightness, normals, shells and size in mm.\n2. Use `measure` (`action: \"bounds\"`) to confirm exact dimensions.\n3. Use `look` to visually check for floating parts.\n4. Export with `export` to `.stl`.",
     ),
     (
         "review_scene",
-        "Auditoria completa (estrutural, espacial, geométrica e visual) de uma cena existente.",
-        ("scene", "caminho do scene.json"),
-        "Faça uma revisão completa da cena em: {arg}.\n1. Chame `inspect` para listar objetos, materiais, luzes e triângulos.\n2. Chame `measure` (`bounds` e `overlaps`) para detectar objetos flutuando ou se interseccionando.\n3. Chame `check` (`profile: \"general\"`) para detectar problemas de malha.\n4. Chame `look` para avaliar composição, proporções e iluminação visualmente.",
+        "Full audit (structural, spatial, geometric and visual) of an existing scene.",
+        ("scene", "path of scene.json"),
+        "Do a full review of the scene at: {arg}.\n1. Call `inspect` to list objects, materials, lights and triangles.\n2. Call `measure` (`bounds` and `overlaps`) to detect floating or intersecting objects.\n3. Call `check` (`profile: \"general\"`) to detect mesh problems.\n4. Call `look` to judge composition, proportions and lighting visually.",
     ),
     (
         "voxel_character",
-        "Fluxo guiado para criar, customizar, pintar e renderizar um personagem voxel modular (Blockbench).",
-        ("name", "nome ou tema do personagem"),
-        "Crie um personagem voxel modular: {arg}.\n1. Chame `voxel_init` e `voxel_info` para ver slots disponíveis.\n2. Equipe ou crie acessórios com `voxel_equip` / `voxel_add_accessory` e pinte detalhes com `voxel_paint`.\n3. Exporte com `voxel_export` (`studio: true`) e use `look` na cena gerada para revisar todos os ângulos.",
+        "Guided flow to create, customize, paint and render a modular voxel character (Blockbench).",
+        ("name", "character name or theme"),
+        "Create a modular voxel character: {arg}.\n1. Call `voxel_init` and `voxel_info` to see the available slots.\n2. Equip or create accessories with `voxel_equip` / `voxel_add_accessory` and paint details with `voxel_paint`.\n3. Export with `voxel_export` (`studio: true`) and use `look` on the generated scene to review every angle.",
     ),
 ];
 
 const RESOURCES: &[(&str, &str, &str)] = &[
-    ("lampiao://spec", "Formato Lampião (FORMATO.md)", "Especificação completa de scene.json, frames.jsonl, nós de material e motores."),
-    ("lampiao://probe", "GPU Probe", "Adaptadores e GPU detectados pelo wgpu neste host."),
+    ("lampiao://spec", "Lampião format (FORMATO.md)", "Full specification of scene.json, frames.jsonl, material nodes and engines."),
+    ("lampiao://probe", "GPU Probe", "Adapters and GPU detected by wgpu on this host."),
 ];
 
-// ------------------------------------------------------------------ codificação base64 (sem deps)
+// ------------------------------------------------------------------ base64 encoding (no deps)
 
 fn base64_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -988,7 +988,7 @@ fn str_arg(a: &Map<String, Value>, k: &str) -> Result<Option<String>, String> {
     match a.get(k) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.clone())),
-        Some(_) => Err(format!("\"{k}\" precisa ser texto")),
+        Some(_) => Err(format!("\"{k}\" must be a string")),
     }
 }
 
@@ -999,28 +999,28 @@ fn csv_arg(a: &Map<String, Value>, k: &str) -> Result<Option<String>, String> {
         Some(Value::Array(arr)) => {
             let mut items = Vec::with_capacity(arr.len());
             for v in arr {
-                let s = v.as_str().ok_or_else(|| format!("\"{k}\" precisa ser lista de textos"))?;
+                let s = v.as_str().ok_or_else(|| format!("\"{k}\" must be a list of strings"))?;
                 if !s.is_empty() {
                     items.push(s);
                 }
             }
             Ok(if items.is_empty() { None } else { Some(items.join(",")) })
         }
-        Some(_) => Err(format!("\"{k}\" precisa ser lista de textos ou texto")),
+        Some(_) => Err(format!("\"{k}\" must be a list of strings or a string")),
     }
 }
 
 fn int_arg(a: &Map<String, Value>, k: &str) -> Result<Option<u64>, String> {
     match a.get(k) {
         None | Some(Value::Null) => Ok(None),
-        Some(v) => v.as_u64().filter(|n| *n >= 1).map(Some).ok_or_else(|| format!("\"{k}\" precisa ser inteiro ≥ 1")),
+        Some(v) => v.as_u64().filter(|n| *n >= 1).map(Some).ok_or_else(|| format!("\"{k}\" must be an integer ≥ 1")),
     }
 }
 
 fn i64_arg(a: &Map<String, Value>, k: &str) -> Result<Option<i64>, String> {
     match a.get(k) {
         None | Some(Value::Null) => Ok(None),
-        Some(v) => v.as_i64().map(Some).ok_or_else(|| format!("\"{k}\" precisa ser inteiro")),
+        Some(v) => v.as_i64().map(Some).ok_or_else(|| format!("\"{k}\" must be an integer")),
     }
 }
 
@@ -1028,15 +1028,15 @@ fn bool_arg(a: &Map<String, Value>, k: &str, default: bool) -> Result<bool, Stri
     match a.get(k) {
         None | Some(Value::Null) => Ok(default),
         Some(Value::Bool(b)) => Ok(*b),
-        Some(_) => Err(format!("\"{k}\" precisa ser true/false")),
+        Some(_) => Err(format!("\"{k}\" must be true/false")),
     }
 }
 
 fn need(a: &Map<String, Value>, k: &str) -> Result<String, String> {
-    str_arg(a, k)?.filter(|s| !s.is_empty()).ok_or_else(|| format!("falta \"{k}\""))
+    str_arg(a, k)?.filter(|s| !s.is_empty()).ok_or_else(|| format!("missing \"{k}\""))
 }
 
-/// Linha de comando do subprocesso para cada ferramenta (sem o executável).
+/// Subprocess command line for each tool (without the executable).
 fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, String> {
     let mut v = Vec::new();
     match name {
@@ -1178,10 +1178,10 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             if let Some(r) = str_arg(a, "reach")? { v.extend(["--reach".into(), r]); }
             if let Some(s) = str_arg(a, "seed")? { v.extend(["--seed".into(), s]); }
         }
-        _ => return Err(format!("ferramenta sem subprocesso: {name}")),
+        _ => return Err(format!("tool without a subprocess: {name}")),
     }
     if let Some(k) = a.keys().find(|k| !tool_keys(name).contains(&k.as_str())) {
-        return Err(format!("argumento desconhecido \"{k}\" (válidos: {})", tool_keys(name).join(", ")));
+        return Err(format!("unknown argument \"{k}\" (valid: {})", tool_keys(name).join(", ")));
     }
     Ok(v)
 }
@@ -1217,14 +1217,14 @@ fn tool_keys(name: &str) -> &'static [&'static str] {
     }
 }
 
-/// Roda o próprio executável e devolve (texto combinado, sucesso).
+/// Runs this executable and returns (combined text, success).
 fn run_self_raw(args: &[String]) -> Result<(String, bool), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("não achei o executável do lampião: {e}"))?;
+    let exe = std::env::current_exe().map_err(|e| format!("could not find the lampiao executable: {e}"))?;
     let o = Command::new(exe)
         .args(args)
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|e| format!("falha ao rodar o lampião: {e}"))?;
+        .map_err(|e| format!("failed to run lampiao: {e}"))?;
     let mut t = String::from_utf8_lossy(&o.stderr).into_owned();
     let so = String::from_utf8_lossy(&o.stdout);
     if !so.trim().is_empty() {
@@ -1248,12 +1248,12 @@ fn mime_for_path(p: &str) -> &'static str {
     if p.to_ascii_lowercase().ends_with(".png") { "image/png" } else { "image/jpeg" }
 }
 
-// ------------------------------------------------------------------ raízes de escrita e diário
+// ------------------------------------------------------------------ write roots and journal
 
-/// Chaves de argumento que gravam arquivo; cada valor presente nelas é conferido contra as raízes de escrita.
+/// Argument keys that write a file; each value present in them is checked against the write roots.
 const WRITE_ARG_KEYS: &[&str] = &["out", "diff", "video", "frames_out", "look_out", "export_out"];
 
-/// `LAMPIAO_ALLOW_WRITES=any` desliga a restrição; uma lista de caminhos (sintaxe de `PATH`) troca as raízes.
+/// `LAMPIAO_ALLOW_WRITES=any` turns the restriction off; a list of paths (`PATH` syntax) replaces the roots.
 fn write_roots() -> Vec<std::path::PathBuf> {
     match std::env::var_os("LAMPIAO_ALLOW_WRITES") {
         Some(s) if s == "any" => Vec::new(),
@@ -1262,16 +1262,16 @@ fn write_roots() -> Vec<std::path::PathBuf> {
     }
 }
 
-/// O caminho é absoluto e cai dentro de uma das raízes. Caminho relativo resolve dentro da raiz corrente.
-/// Para um arquivo novo, o ancestral existente mais próximo é que é conferido.
+/// The path is absolute and falls inside one of the roots. A relative path resolves inside the current root.
+/// For a new file, the closest existing ancestor is what gets checked.
 fn write_path_allowed(path: &str, roots: &[std::path::PathBuf]) -> Result<(), String> {
     if roots.is_empty() {
         return Ok(());
     }
     let p = std::path::Path::new(path);
     let abs = if p.is_absolute() { p.to_path_buf() } else { roots[0].join(p) };
-    // As raízes também são canonizadas: um caminho passado por env pode atravessar um symlink
-    // (/var → /private/var no macOS) e a comparação tem de ser entre formas canônicas.
+    // The roots are canonicalized too: a path passed through env may cross a symlink
+    // (/var → /private/var on macOS) and the comparison must be between canonical forms.
     let canon: Vec<_> = roots.iter().map(|r| r.canonicalize().unwrap_or_else(|_| r.clone())).collect();
     let mut probe = abs.as_path();
     loop {
@@ -1279,17 +1279,17 @@ fn write_path_allowed(path: &str, roots: &[std::path::PathBuf]) -> Result<(), St
             if canon.iter().any(|r| c.starts_with(r)) {
                 return Ok(());
             }
-            return Err(format!("escrita fora das raízes permitidas: {path} (raízes: {}; use LAMPIAO_ALLOW_WRITES para mudar)",
+            return Err(format!("write outside the allowed roots: {path} (roots: {}; use LAMPIAO_ALLOW_WRITES to change them)",
                 roots.iter().map(|r| r.display().to_string()).collect::<Vec<_>>().join(", ")));
         }
         match probe.parent() {
             Some(par) => probe = par,
-            None => return Err(format!("caminho de escrita inválido: {path}")),
+            None => return Err(format!("invalid write path: {path}")),
         }
     }
 }
 
-/// Recusa as ferramentas cujo `out`/`diff`/`video` sai das raízes permitidas. Sem raízes (modo liberado), nada é recusado.
+/// Refuses tools whose `out`/`diff`/`video` leaves the allowed roots. Without roots (unrestricted mode), nothing is refused.
 fn enforce_write_roots(name: &str, args: &Map<String, Value>, roots: &[std::path::PathBuf]) -> Option<String> {
     if roots.is_empty() {
         return None;
@@ -1297,14 +1297,14 @@ fn enforce_write_roots(name: &str, args: &Map<String, Value>, roots: &[std::path
     for key in WRITE_ARG_KEYS {
         if let Some(Value::String(path)) = args.get(*key) {
             if let Err(e) = write_path_allowed(path, roots) {
-                return Some(format!("ferramenta \"{name}\": {e}"));
+                return Some(format!("tool \"{name}\": {e}"));
             }
         }
     }
     None
 }
 
-/// Envolve uma chamada de tool com os registros do diário (início antes, fim depois).
+/// Wraps a tool call with the journal records (start before, end after).
 fn journaled_call(name: &str, args: &Map<String, Value>, read_only: bool, id: &Value) -> Value {
     let roots = write_roots();
     if let Some(msg) = enforce_write_roots(name, args, &roots) {
@@ -1325,7 +1325,7 @@ fn call_tool(name: &str, args: &Map<String, Value>, read_only: bool) -> Value {
     if read_only {
         let blocked = !READ_ONLY_TOOLS.contains(&name) || (name == "look" && args.get("out").and_then(|v| v.as_str()).is_some());
         if blocked {
-            return text(format!("servidor em modo --read-only: ferramenta \"{name}\" recusada"), true);
+            return text(format!("server in --read-only mode: tool \"{name}\" refused"), true);
         }
     }
     match name {
@@ -1468,7 +1468,7 @@ fn call_tool(name: &str, args: &Map<String, Value>, read_only: bool) -> Value {
             Ok(a) => run_self(&a),
             Err(e) => text(e, true),
         },
-        _ => text(format!("ferramenta desconhecida: \"{name}\""), true),
+        _ => text(format!("unknown tool: \"{name}\""), true),
     }
 }
 
@@ -1479,19 +1479,19 @@ fn error(id: Value, code: i64, msg: impl Into<String>) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": msg.into()}})
 }
 
-/// Uma mensagem já decodificada → resposta. Notificações (sem `id`) não têm resposta.
+/// An already decoded message → response. Notifications (no `id`) get no response.
 #[allow(dead_code)]
 fn handle(req: &Value, read_only: bool) -> Option<Value> {
     handle_opts(req, read_only, false)
 }
 
 fn handle_opts(req: &Value, read_only: bool, compact: bool) -> Option<Value> {
-    let Some(obj) = req.as_object() else { return Some(error(Value::Null, -32600, "requisição inválida")) };
+    let Some(obj) = req.as_object() else { return Some(error(Value::Null, -32600, "invalid request")) };
     let id = obj.get("id").cloned();
     let Some(method) = obj.get("method").and_then(|m| m.as_str()) else {
-        return id.map(|id| error(id, -32600, "requisição sem \"method\""));
+        return id.map(|id| error(id, -32600, "request without \"method\""));
     };
-    let id = id?; // notificação (ex.: notifications/initialized): nunca responder
+    let id = id?; // notification (e.g. notifications/initialized): never respond
     let params = obj.get("params").and_then(|p| p.as_object()).cloned().unwrap_or_default();
     Some(match method {
         "initialize" => reply(
@@ -1500,19 +1500,19 @@ fn handle_opts(req: &Value, read_only: bool, compact: bool) -> Option<Value> {
                 "protocolVersion": PROTOCOL,
                 "capabilities": {"tools": {}, "prompts": {}, "resources": {}},
                 "serverInfo": {"name": "lampiao", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "Leia `spec` (ou resource lampiao://spec) antes de montar scene.json/frames.jsonl. Use `inspect`, `measure`, `check` e `look` (que devolve contact sheet visual inline) em passos curtos e verificados. `edit_scene` aceita JSON Merge Patch inline e devolve o diff."
+                "instructions": "Read `spec` (or the lampiao://spec resource) before building scene.json/frames.jsonl. Use `inspect`, `measure`, `check` and `look` (which returns an inline visual contact sheet) in short, verified steps. `edit_scene` takes an inline JSON Merge Patch and returns the diff."
             }),
         ),
         "ping" => reply(id, json!({})),
         "tools/list" => reply(id, json!({"tools": if compact { compact_tools() } else { tools() }})),
         "tools/call" => {
             let Some(name) = params.get("name").and_then(|n| n.as_str()) else {
-                return Some(error(id, -32602, "tools/call sem \"name\""));
+                return Some(error(id, -32602, "tools/call without \"name\""));
             };
             let args = match params.get("arguments") {
                 None | Some(Value::Null) => Map::new(),
                 Some(Value::Object(m)) => m.clone(),
-                Some(_) => return Some(error(id, -32602, "\"arguments\" precisa ser objeto")),
+                Some(_) => return Some(error(id, -32602, "\"arguments\" must be an object")),
             };
             reply(id.clone(), journaled_call(name, &args, read_only, &id))
         }
@@ -1531,18 +1531,18 @@ fn handle_opts(req: &Value, read_only: bool, compact: bool) -> Option<Value> {
         }
         "prompts/get" => {
             let Some(name) = params.get("name").and_then(|n| n.as_str()) else {
-                return Some(error(id, -32602, "prompts/get sem \"name\""));
+                return Some(error(id, -32602, "prompts/get without \"name\""));
             };
             let Some((_, desc, (arg, _), body)) = PROMPTS.iter().find(|(n, ..)| *n == name) else {
                 let valid: Vec<&str> = PROMPTS.iter().map(|(n, ..)| *n).collect();
-                return Some(error(id, -32602, format!("prompt desconhecido \"{name}\". Válidos: {}", valid.join(", "))));
+                return Some(error(id, -32602, format!("unknown prompt \"{name}\". Valid: {}", valid.join(", "))));
             };
             let val = params
                 .get("arguments")
                 .and_then(|a| a.get(*arg))
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or("(não especificado)");
+                .unwrap_or("(not specified)");
             reply(
                 id,
                 json!({
@@ -1560,7 +1560,7 @@ fn handle_opts(req: &Value, read_only: bool, compact: bool) -> Option<Value> {
         }
         "resources/read" => {
             let Some(uri) = params.get("uri").and_then(|u| u.as_str()) else {
-                return Some(error(id, -32602, "resources/read sem \"uri\""));
+                return Some(error(id, -32602, "resources/read without \"uri\""));
             };
             match uri {
                 "lampiao://spec" => reply(
@@ -1573,15 +1573,15 @@ fn handle_opts(req: &Value, read_only: bool, compact: bool) -> Option<Value> {
                 },
                 _ => {
                     let valid: Vec<&str> = RESOURCES.iter().map(|(u, ..)| *u).collect();
-                    error(id, -32002, format!("recurso desconhecido \"{uri}\". Válidos: {}", valid.join(", ")))
+                    error(id, -32002, format!("unknown resource \"{uri}\". Valid: {}", valid.join(", ")))
                 }
             }
         }
-        _ => error(id, -32601, format!("método não encontrado: {method}")),
+        _ => error(id, -32601, format!("method not found: {method}")),
     })
 }
 
-/// Uma linha do stdin → resposta (ou nada).
+/// One stdin line → response (or nothing).
 #[allow(dead_code)]
 fn handle_line(line: &str, read_only: bool) -> Option<Value> {
     handle_line_opts(line, read_only, false)
@@ -1592,13 +1592,13 @@ fn handle_line_opts(line: &str, read_only: bool, compact: bool) -> Option<Value>
         return None;
     }
     match serde_json::from_str::<Value>(line) {
-        Ok(Value::Array(_)) => Some(error(Value::Null, -32600, "lotes JSON-RPC não são aceitos")),
+        Ok(Value::Array(_)) => Some(error(Value::Null, -32600, "JSON-RPC batches are not accepted")),
         Ok(v) => handle_opts(&v, read_only, compact),
-        Err(e) => Some(error(Value::Null, -32700, format!("JSON inválido: {e}"))),
+        Err(e) => Some(error(Value::Null, -32700, format!("invalid JSON: {e}"))),
     }
 }
 
-/// Laço do servidor: lê mensagens do stdin até fechar, responde no stdout.
+/// Server loop: reads messages from stdin until it closes, answers on stdout.
 #[allow(dead_code)]
 pub fn run(read_only: bool) -> anyhow::Result<()> {
     run_opts(read_only, false)
@@ -1898,17 +1898,17 @@ mod tests {
     }
 
     #[test]
-    fn notificacao_nao_tem_resposta() {
+    fn notification_has_no_response() {
         assert!(handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, false).is_none());
         assert!(handle_line("", false).is_none());
     }
 
     #[test]
-    fn compare_e_target_aparecem_no_schema() {
+    fn compare_and_target_appear_in_the_schema() {
         let r = handle_line(r#"{"jsonrpc":"2.0","id":"a","method":"tools/list"}"#, false).unwrap();
         let tools = r["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
-        assert!(names.contains(&"compare"), "compare ausente do tools/list");
+        assert!(names.contains(&"compare"), "compare missing from tools/list");
         let check = tools.iter().find(|t| t["name"] == "check").unwrap();
         assert!(check["inputSchema"]["properties"].get("target").is_some());
         let cmp = tools.iter().find(|t| t["name"] == "compare").unwrap();
@@ -1916,9 +1916,9 @@ mod tests {
     }
 
     #[test]
-    fn chamada_de_compare_despacha_o_subcomando() {
-        // duas imagens reais, de tamanhos iguais; o caminho tool → args é conferido, e o subcomando roda
-        // direto (em teste, run_self despacharia o binário de testes, que não sabe falar o CLI)
+    fn compare_call_dispatches_the_subcommand() {
+        // two real images of equal size; the tool → args path is checked, and the subcommand runs
+        // directly (in a test, run_self would dispatch the test binary, which does not speak the CLI)
         let tmp = std::env::temp_dir().join(format!("lampiao-cmp-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
         let pa = tmp.join("a.png");
@@ -1933,43 +1933,43 @@ mod tests {
         assert_eq!(argv[0], "compare");
         assert_eq!(&argv[3..], &["--diff".to_string(), tmp.join("d.png").to_string_lossy().to_string()]);
         crate::compare::run_cli(&std::iter::once("lampiao".to_string()).chain(argv).collect::<Vec<_>>()).unwrap();
-        assert!(tmp.join("d.png").is_file(), "a imagem de diferença não foi gravada");
-        // argumento desconhecido é recusado como os das outras tools
+        assert!(tmp.join("d.png").is_file(), "the difference image was not written");
+        // an unknown argument is refused like those of the other tools
         let r = handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"compare","arguments":{"a":"x.png","b":"y.png","zzz":1}}}"#, false).unwrap();
         assert_eq!(r["result"]["isError"], true);
         std::fs::remove_dir_all(&tmp).ok();
     }
 
     #[test]
-    fn raizes_de_escrita_confinam_o_out() {
+    fn write_roots_confine_out() {
         let tmp = std::env::temp_dir().join(format!("lampiao-roots-{}", std::process::id()));
-        std::fs::create_dir_all(tmp.join("projeto")).unwrap();
+        std::fs::create_dir_all(tmp.join("project")).unwrap();
         let roots = vec![tmp.clone()];
-        // relativo dentro da raiz: ok (mesmo com o arquivo ainda inexistente)
+        // relative inside the root: ok (even with the file not existing yet)
         assert!(write_path_allowed("out/f.png", &roots).is_ok());
-        // absoluto dentro: ok
-        assert!(write_path_allowed(tmp.join("projeto/x.png").to_str().unwrap(), &roots).is_ok());
-        // fora: recusado
+        // absolute inside: ok
+        assert!(write_path_allowed(tmp.join("project/x.png").to_str().unwrap(), &roots).is_ok());
+        // outside: refused
         assert!(write_path_allowed("/etc/lampiao.png", &roots).is_err());
-        assert!(write_path_allowed("../fora.png", &roots).is_err());
-        // sem raízes (LAMPIAO_ALLOW_WRITES=any): tudo passa
+        assert!(write_path_allowed("../outside.png", &roots).is_err());
+        // no roots (LAMPIAO_ALLOW_WRITES=any): everything passes
         assert!(write_path_allowed("/etc/lampiao.png", &[]).is_ok());
         std::fs::remove_dir_all(&tmp).ok();
     }
 
     #[test]
-    fn enforcement_recusa_somente_as_chaves_que_gravam() {
-        let roots = vec![std::path::PathBuf::from("/raiz-ficticia")];
+    fn enforcement_refuses_only_the_writing_keys() {
+        let roots = vec![std::path::PathBuf::from("/fake-root")];
         let mut args = Map::new();
         args.insert("out".into(), json!("/etc/x.png"));
         assert!(enforce_write_roots("render", &args, &roots).is_some());
         args.clear();
-        args.insert("scene".into(), json!("/etc/scene.json")); // entrada, não saída
+        args.insert("scene".into(), json!("/etc/scene.json")); // input, not output
         assert!(enforce_write_roots("render", &args, &roots).is_none());
     }
 
     #[test]
-    fn erros_do_protocolo() {
+    fn protocol_errors() {
         assert_eq!(handle_line("{oops", false).unwrap()["error"]["code"], -32700);
         assert_eq!(handle_line(r#"{"jsonrpc":"2.0","id":3,"method":"x/y"}"#, false).unwrap()["error"]["code"], -32601);
         assert_eq!(handle_line(r#"[1]"#, false).unwrap()["error"]["code"], -32600);
@@ -1986,7 +1986,7 @@ mod tests {
         let r = handle_line(r#"{"jsonrpc":"2.0","id":"a","method":"tools/list"}"#, false).unwrap();
         let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         for expected in ["spec", "probe", "inspect", "check", "measure", "look", "stage", "render", "edit_scene", "export"] {
-            assert!(names.contains(&expected), "falta tool {expected}");
+            assert!(names.contains(&expected), "missing tool {expected}");
         }
 
         let p = handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"prompts/list"}"#, false).unwrap();
@@ -2025,7 +2025,7 @@ mod tests {
     }
 
     #[test]
-    fn argumentos_viram_linha_de_comando() {
+    fn arguments_become_a_command_line() {
         let a = |j: &str| serde_json::from_str::<Map<String, Value>>(j).unwrap();
         assert_eq!(
             command_args("inspect", &a(r#"{"scene":"s.json","object":"Cube","frame":5}"#)).unwrap(),
@@ -2080,7 +2080,7 @@ mod tests {
         let tools = compact_tools();
         check_compact_budget(&tools).unwrap();
         let mut oversized = tools.clone();
-        oversized[0]["description"] = json!("á".repeat(1700));
+        oversized[0]["description"] = json!("á".repeat(1700)); // pt-ok: non-ASCII
         assert!(check_compact_budget(&oversized).unwrap_err().contains("3200"));
         let mut oversized_tool = json!([tools[0].clone()]);
         oversized_tool[0]["description"] = json!("x".repeat(701));
@@ -2096,7 +2096,7 @@ mod tests {
         assert_eq!(pr["result"]["isError"], false);
         assert!(pr["result"]["content"][0]["text"].as_str().unwrap().contains("brushed_steel"));
 
-        // Transações O(1) save -> edit -> diff -> rollback
+        // O(1) transactions save -> edit -> diff -> rollback
         let tmp = std::env::temp_dir().join(format!("lampiao_tx_test_{}.json", std::process::id()));
         let orig = r#"{"width":64,"height":64,"objects":[]}"#;
         std::fs::write(&tmp, orig).unwrap();

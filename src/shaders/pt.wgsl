@@ -1,40 +1,40 @@
-// ---------------------------------------------------------------- path tracer (motor "path", como o Cycles)
-// BVH montada na CPU, um raio por pixel por amostra, rebatimentos até `max_bounces`, luzes por amostragem direta
-// (NEE) e céu/emissão pelo BSDF. Determinístico: o gerador é um hash de (pixel, amostra, quadro).
+// ---------------------------------------------------------------- path tracer ("path" engine, like Cycles)
+// BVH built on the CPU, one ray per pixel per sample, bounces up to `max_bounces`, lights by direct sampling
+// (NEE) and sky/emission through the BSDF. Deterministic: the generator is a hash of (pixel, sample, frame).
 struct Fog {
-    lo: vec4f,    // xyz canto mínimo (mundo), w densidade mínima
-    hi: vec4f,    // xyz canto máximo, w densidade máxima
-    col: vec4f,   // cor de espalhamento (albedo), w anisotropia HG
-    p: vec4f,     // x escala do ruído, yzw emissão volumétrica
+    lo: vec4f,    // xyz minimum corner (world), w minimum density
+    hi: vec4f,    // xyz maximum corner, w maximum density
+    col: vec4f,   // scattering color (albedo), w HG anisotropy
+    p: vec4f,     // x noise scale, yzw volumetric emission
 };
 struct U {
     cam_to_world: mat4x4f,
-    cam: vec4f,     // tan(meio fov x), tan(meio fov y), raio da lente (m), distância de foco (m)
-    res: vec4f,     // largura, altura, nº de amostras total, nº de luzes
-    env: vec4f,     // força do mundo, amanhecer, rotação do HDRI, w = 1 se há CDF 2D do ambiente
-    dawn: vec4f,    // cor do amanhecer, w nº de caixas de névoa/volume
-    cam_bg: vec4f,  // fundo só-câmera (rgb), w liga
-    prm: vec4f,     // máx. rebatimentos, film transparente, semente (quadro), limite de brilho indireto (0 = sem)
-    prm2: vec4f,    // nº de nós da BVH, nº de triângulos, tempo (s), largura do contorno (px)
-    mb0: vec4f,     // borrão de movimento: olho na abertura do obturador, w = 1 liga
-    mb1: vec4f,     // alvo na abertura, w = duração do obturador (s)
-    mb2: vec4f,     // olho no fechamento
-    mb3: vec4f,     // alvo no fechamento
-    ink: vec4f,     // contorno de tinta: cor, w = limiar (0 = sem contorno)
+    cam: vec4f,     // tan(half fov x), tan(half fov y), lens radius (m), focus distance (m)
+    res: vec4f,     // width, height, total sample count, light count
+    env: vec4f,     // world strength, dawn, HDRI rotation, w = 1 if there is a 2D environment CDF
+    dawn: vec4f,    // dawn color, w number of fog/volume boxes
+    cam_bg: vec4f,  // camera-only background (rgb), w enables it
+    prm: vec4f,     // max bounces, transparent film, seed (frame), indirect brightness clamp (0 = none)
+    prm2: vec4f,    // BVH node count, triangle count, time (s), outline width (px)
+    mb0: vec4f,     // motion blur: eye at shutter open, w = 1 enables it
+    mb1: vec4f,     // target at shutter open, w = shutter duration (s)
+    mb2: vec4f,     // eye at shutter close
+    mb3: vec4f,     // target at shutter close
+    ink: vec4f,     // ink outline: color, w = threshold (0 = no outline)
     fogs: array<Fog, 4>,
-    proj: vec4f,    // câmera: x = 0 pinhole, 1 equirectangular, 2 fisheye equidistante; y = meio fov do fisheye (rad)
+    proj: vec4f,    // camera: x = 0 pinhole, 1 equirectangular, 2 equidistant fisheye; y = fisheye half fov (rad)
 };
 struct Pass { base: u32, count: u32, _a: u32, _b: u32 };
-struct Node { lo: vec3f, a: u32, hi: vec3f, b: u32 };   // b > 0: folha (a = 1º triângulo, b = qtde); senão a = filho esquerdo
+struct Node { lo: vec3f, a: u32, hi: vec3f, b: u32 };   // b > 0: leaf (a = 1st triangle, b = count); else a = left child
 struct Att {
-    n0: vec4f, n1: vec4f, n2: vec4f,   // normal (mundo) + u
+    n0: vec4f, n1: vec4f, n2: vec4f,   // normal (world) + u
     v: vec4f,                          // v0 v1 v2, material
-    o0: vec4f, o1: vec4f, o2: vec4f,   // posição no objeto + (bandeiras, emissão do objeto, -)
-    on: vec4f,                         // normal geométrica no objeto
-    x: vec4f,                          // índice do objeto (AOV), -, -, -
-    g0: vec4f, g1: vec4f, g2: vec4f,   // coordenada "generated" de cada vértice (nós de material)
+    o0: vec4f, o1: vec4f, o2: vec4f,   // object-space position + (flags, object emission, -)
+    on: vec4f,                         // geometric normal in object space
+    x: vec4f,                          // object index (AOV), -, -, -
+    g0: vec4f, g1: vec4f, g2: vec4f,   // "generated" coordinate of each vertex (material nodes)
 };
-struct Lay { l: vec4i, s: vec4i };   // l: camada da cor, extra (emissão ou metal/rug.), relevo; s: sRGB de cada uma
+struct Lay { l: vec4i, s: vec4i };   // l: color layer, extra (emission or metal/rough), bump; s: sRGB of each
 struct Light { pos: vec4f, dir: vec4f, col: vec4f, spot: vec4f, u_axis: vec4f, v_axis: vec4f };
 struct Mat {
     base: vec4f, emit: vec4f, p0: vec4f, p1: vec4f, tint: vec4f, plaster: vec4f, f: vec4f, flame: vec4f, g: vec4f, x: vec4f,
@@ -46,16 +46,16 @@ struct Mat {
 @group(0) @binding(2) var<storage, read> tpos: array<vec4f>;
 @group(0) @binding(3) var<storage, read> tatt: array<Att>;
 @group(0) @binding(21) var<storage, read> tdel: array<vec4f>;
-@group(0) @binding(22) var<storage, read> ngp: array<vec4f>;    // entradas animadas dos grafos de nós
-@group(0) @binding(23) var<storage, read> env_cdf: array<f32>;  // CDF 2D do HDRI/céu para amostragem de importância
-@group(0) @binding(24) var<storage, read> em_tris: array<vec4f>; // triângulos emissivos: [0]=(n, tot_flux), [1..]=(tri, area, cdf, flux)
+@group(0) @binding(22) var<storage, read> ngp: array<vec4f>;    // animated inputs of the node graphs
+@group(0) @binding(23) var<storage, read> env_cdf: array<f32>;  // 2D CDF of the HDRI/sky for importance sampling
+@group(0) @binding(24) var<storage, read> em_tris: array<vec4f>; // emissive triangles: [0]=(n, tot_flux), [1..]=(tri, area, cdf, flux)
 @group(0) @binding(4) var<storage, read> mats: array<Mat>;
 @group(0) @binding(5) var<storage, read> lights: array<Light>;
 @group(0) @binding(6) var<storage, read_write> accum: array<vec4f>;
 @group(0) @binding(7) var env_tex: texture_2d<f32>;
 @group(0) @binding(8) var lin: sampler;
-// um arranjo por classe de tamanho (1024 << c); tex_sN são as mesmas camadas lidas como sRGB (decodifica antes de
-// filtrar). O índice de camada é (classe << 16) | camada
+// one array per size class (1024 << c); tex_sN are the same layers read as sRGB (decoded before
+// filtering). The layer index is (class << 16) | layer
 @group(0) @binding(9) var tex_0: texture_2d_array<f32>;
 @group(0) @binding(15) var tex_1: texture_2d_array<f32>;
 @group(0) @binding(16) var tex_2: texture_2d_array<f32>;
@@ -64,19 +64,19 @@ struct Mat {
 @group(0) @binding(18) var tex_s1: texture_2d_array<f32>;
 @group(0) @binding(19) var tex_s2: texture_2d_array<f32>;
 @group(0) @binding(20) var tex_s3: texture_2d_array<f32>;
-@group(0) @binding(10) var<storage, read> layers: array<Lay>;   // por material; -1 = nenhuma
+@group(0) @binding(10) var<storage, read> layers: array<Lay>;   // per material; -1 = none
 @group(0) @binding(11) var out_tex: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(12) var<storage, read_write> aux: array<vec4f>;    // 3 por pixel: albedo+prof., normal, (lum, lum²)
-@group(0) @binding(13) var<storage, read_write> aovb: array<vec4f>;   // 6 por pixel: (z, obj+1, mat+1, alfa), (n, ao), (alb, shadow), emit, env, (vx, vy)
+@group(0) @binding(12) var<storage, read_write> aux: array<vec4f>;    // 3 per pixel: albedo+depth, normal, (lum, lum²)
+@group(0) @binding(13) var<storage, read_write> aovb: array<vec4f>;   // 6 per pixel: (z, obj+1, mat+1, alpha), (n, ao), (alb, shadow), emit, env, (vx, vy)
 @group(1) @binding(0) var<uniform> ps: Pass;
-@group(2) @binding(0) var<storage, read> dn_src: array<vec4f>;        // denoiser: cor (demodulada) + variância
+@group(2) @binding(0) var<storage, read> dn_src: array<vec4f>;        // denoiser: color (demodulated) + variance
 @group(2) @binding(1) var<storage, read_write> dn_dst: array<vec4f>;
 
 const PI: f32 = 3.14159265;
 
-// Difusa rugosa (Oren-Nayar "EON": base de Fujii + lóbulo de multi-espalhamento que devolve a energia perdida),
-// o modelo do Diffuse Roughness do Cycles/OpenPBR. Devolve π·f para o albedo `rho`; com sg = 0 é exatamente rho.
-// eon_g(μ) = (1/π)∫(s/t)μᵢdωᵢ, ajustado por mínimos quadrados em (1-μ) (erro < 0.0012); 0.072495 é sua média 2∫g μ dμ.
+// Rough diffuse (Oren-Nayar "EON": Fujii base + a multiple-scattering lobe that returns the lost energy),
+// the Diffuse Roughness model of Cycles/OpenPBR. Returns π·f for albedo `rho`; with sg = 0 it is exactly rho.
+// eon_g(μ) = (1/π)∫(s/t)μᵢdωᵢ, least-squares fit in (1-μ) (error < 0.0012); 0.072495 is its mean 2∫g μ dμ.
 fn eon_g(mu: f32) -> f32 {
     let u = 1.0 - clamp(mu, 0.0, 1.0);
     return u * (0.070154 + u * (0.414197 - 0.197232 * u));
@@ -101,14 +101,14 @@ const F_SHADOW_CATCHER: u32 = 8u;
 const BIG: f32 = 1e30;
 const TEX_SIDE: u32 = 1024u;
 
-// ---------------------------------------------------------------- aleatório (PCG)
+// ---------------------------------------------------------------- random (PCG)
 var<private> rng: u32;
-// instante da amostra no obturador: 0 = abertura, 1 = fechamento (o quadro)
+// sample instant in the shutter: 0 = open, 1 = close (the frame)
 var<private> r_tau: f32 = 1.0;
-// estado do raio atual para o nó `light_path` (bits: 1 cam, 2 shadow, 4 diffuse, 8 glossy, 16 singular)
+// current ray state for the `light_path` node (bits: 1 cam, 2 shadow, 4 diffuse, 8 glossy, 16 singular)
 var<private> r_flags: u32 = 1u;
 var<private> r_depth: f32 = 0.0;
-// vértices do triângulo k no instante da amostra (q1w = w do 2º vértice: 1 = em movimento)
+// vertices of triangle k at the sample instant (q1w = w of the 2nd vertex: 1 = moving)
 fn tri_at(k: u32, q0: vec3f, q1: vec4f) -> array<vec3f, 3> {
     var p = array<vec3f, 3>(q0, q1.xyz, tpos[k * 3u + 2u].xyz);
     if (q1.w != 0.0) {
@@ -117,7 +117,7 @@ fn tri_at(k: u32, q0: vec3f, q1: vec4f) -> array<vec3f, 3> {
     }
     return p;
 }
-// gira v pela rotação mínima que leva a direção a até b (normais de quem gira durante o obturador)
+// rotates v by the minimal rotation taking direction a to b (normals of objects rotating during the shutter)
 fn rot_to(a: vec3f, b: vec3f, v: vec3f) -> vec3f {
     let c = dot(a, b);
     if (c < -0.999) { return -v; }
@@ -134,7 +134,7 @@ fn rnd() -> f32 {
     return f32(rng >> 8u) / 16777216.0;
 }
 
-// ---------------------------------------------------------------- céu (igual ao raster)
+// ---------------------------------------------------------------- sky (same as raster)
 fn rotz(d: vec3f, a: f32) -> vec3f {
     let c = cos(a); let s = sin(a);
     return vec3f(c * d.x - s * d.y, s * d.x + c * d.y, d.z);
@@ -149,7 +149,7 @@ fn sky(d: vec3f) -> vec3f {
     return mix(e, u.dawn.rgb, u.env.y) * u.env.x;
 }
 
-// ---------------------------------------------------------------- ruído (reboco / chão molhado), igual ao raster
+// ---------------------------------------------------------------- noise (plaster / wet floor), same as raster
 fn hash3(p: vec3f) -> vec3f {
     let q = vec3f(dot(p, vec3f(127.1, 311.7, 74.7)), dot(p, vec3f(269.5, 183.3, 246.1)), dot(p, vec3f(113.5, 271.9, 124.6)));
     return -1.0 + 2.0 * fract(sin(q) * 43758.5453123);
@@ -175,7 +175,7 @@ fn fbm(p: vec3f, detail: i32) -> f32 {
     return clamp(0.5 + 0.75 * s / tot, 0.0, 1.0);
 }
 
-// ---------------------------------------------------------------- travessia da BVH
+// ---------------------------------------------------------------- BVH traversal
 struct Hit { t: f32, tri: u32, b1: f32, b2: f32 };
 
 fn box_t(lo: vec3f, hi: vec3f, ro: vec3f, inv: vec3f, tmax: f32) -> f32 {
@@ -186,7 +186,7 @@ fn box_t(lo: vec3f, hi: vec3f, ro: vec3f, inv: vec3f, tmax: f32) -> f32 {
     return BIG;
 }
 
-// mais perto (any = false) ou qualquer (any = true) com bandeira `mask`, entre tmin e tmax
+// closest (any = false) or any (any = true) with flag `mask`, between tmin and tmax
 fn trace(ro: vec3f, rd: vec3f, tmin: f32, tmax: f32, mask: u32, any_hit: bool) -> Hit {
     var h = Hit(tmax, 0xffffffffu, 0.0, 0.0);
     if (u.prm2.x < 1.0) { return h; }
@@ -236,7 +236,7 @@ fn trace(ro: vec3f, rd: vec3f, tmin: f32, tmax: f32, mask: u32, any_hit: bool) -
                 ni = r; continue;
             }
         }
-        // desempilha (descarta o que já ficou atrás do acerto mais perto)
+        // pop (discard what is already behind the closest hit)
         var found = false;
         while (sp > 0u) {
             sp--;
@@ -248,7 +248,7 @@ fn trace(ro: vec3f, rd: vec3f, tmin: f32, tmax: f32, mask: u32, any_hit: bool) -
     return h;
 }
 
-// ---------------------------------------------------------------- superfície
+// ---------------------------------------------------------------- surface
 struct Surf {
     p: vec3f, n: vec3f, ng: vec3f,
     albedo: vec3f, alpha: f32, rough: f32, metal: f32, transm: f32, sss: f32, dif_rough: f32,
@@ -257,7 +257,7 @@ struct Surf {
     t_dir: vec3f, b_dir: vec3f,
 };
 
-// altura (0..1) na coordenada baricêntrica (b1, b2) do triângulo: textura por UV, projeção caixa ou reboco
+// height (0..1) at barycentric coordinate (b1, b2) of the triangle: UV texture, box projection or plaster
 fn height_at(a: Att, m: Mat, ly: Lay, b1: f32, b2: f32, kind: u32) -> f32 {
     let b0 = 1.0 - b1 - b2;
     let sc = m.p0.w;
@@ -270,8 +270,8 @@ fn height_at(a: Att, m: Mat, ly: Lay, b1: f32, b2: f32, kind: u32) -> f32 {
     return fbm(op * 60.0, 2);
 }
 
-// relevo: deriva a altura ao longo das duas arestas do triângulo (diferença finita ~1 texel), resolve o gradiente
-// no plano e inclina a normal (mesma força do raster: altura × relevo × 0,5 mm / escala da textura)
+// bump: derives the height along the triangle's two edges (finite difference ~1 texel), solves the gradient
+// in the plane and tilts the normal (same strength as raster: height × bump × 0.5 mm / texture scale)
 fn bump_normal(n: vec3f, h: Hit, a: Att, m: Mat, ly: Lay, kind: u32, hk: f32, e1: vec3f, e2: vec3f) -> vec3f {
     var s1 = 0.0; var s2 = 0.0;
     let sc = m.p0.w;
@@ -303,13 +303,13 @@ fn bump_normal(n: vec3f, h: Hit, a: Att, m: Mat, ly: Lay, kind: u32, hk: f32, e1
 fn srgb_lin(c: vec3f) -> vec3f {
     return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
 }
-// camadas de cor guardam os bytes sRGB (sem perder os tons escuros em 8 bits) e decodificam depois de filtrar
-// nível de mip das amostras de textura da superfície atual (cone do raio; 0 = nítido)
+// color layers store the sRGB bytes (so dark tones survive in 8 bits) and decode after filtering
+// mip level of the current surface's texture samples (ray cone; 0 = sharp)
 var<private> t_lod: f32;
-// cone do raio: largura na origem (m) e abertura (rad), para escolher o mip (ray cones)
+// ray cone: width at the origin (m) and spread angle (rad), to pick the mip (ray cones)
 var<private> cone_w: f32;
 var<private> cone_sp: f32;
-// t_lod é o nível para a classe 0 (1024²) sem limite; cada classe acima soma um nível
+// t_lod is the level for class 0 (1024²) without clamping; each class above adds one level
 fn samp(layer: i32, uv: vec2f, srgb: bool) -> vec4f {
     let c = layer >> 16;
     let k = layer & 0xffff;
@@ -333,15 +333,15 @@ fn samp(layer: i32, uv: vec2f, srgb: bool) -> vec4f {
 fn tex(layer: i32, uv: vec2f) -> vec4f {
     return samp(layer, uv, false);
 }
-// mip pelo cone: texels por metro no ponto (pela razão de áreas UV/mundo do triângulo) × largura do cone. Sem o
-// termo de inclinação (eixo menor da pegada): o chão que foge fica com um pouco de ruído em vez de borrado
+// mip by cone: texels per meter at the point (from the triangle's UV/world area ratio) × cone width. Without the
+// inclination term (minor axis of the footprint): receding floors get a little noise instead of blur
 fn cone_lod(w: f32, texel_per_m2: f32) -> f32 {
     if (!(w > 0.0) || !(texel_per_m2 > 0.0)) { return -100.0; }
     let l = 0.5 * log2(texel_per_m2) + log2(w);
     return select(-100.0, clamp(l, -100.0, 20.0), l == l);
 }
-// cor: camadas sRGB pela vista sRGB, que decodifica cada texel antes de filtrar (filtrar os bytes sRGB escurece
-// as misturas, sobretudo entre níveis de mip)
+// color: sRGB layers through the sRGB view, which decodes each texel before filtering (filtering the sRGB bytes darkens
+// the blends, especially between mip levels)
 fn tex_c(layer: i32, uv: vec2f, srgb: i32) -> vec4f {
     return samp(layer, uv, srgb != 0);
 }
@@ -352,21 +352,21 @@ fn box_uv(op: vec3f, on: vec3f, layer: i32, srgb: i32) -> vec4f {
     return tex_c(layer, vec2f(s.x * op.y, -op.z), srgb) * w.x + tex_c(layer, vec2f(s.y * op.x, -op.z), srgb) * w.y + tex_c(layer, vec2f(s.z * op.y, -op.x), srgb) * w.z;
 }
 
-// textura do material para o nó `image` (0 cor, 1 emissão/extra, 2 relevo), já linear
+// material texture for the `image` node (0 color, 1 emission/extra, 2 bump), already linear
 fn n_img(slot: u32, uv: vec2f, lk: u32, c: NCtx) -> vec4f {
     let ly = layers[c.mi];
     var l = ly.l.x; var sr = ly.s.x;
     if (slot == 1u) { l = ly.l.y; sr = ly.s.y; }
     if (slot == 2u) { l = ly.l.z; sr = ly.s.z; }
     if (l < 0) { return vec4f(1.0); }
-    // UV transformadas pelo grafo: sem estimativa de escala, fica no nível 0
+    // UVs transformed by the graph: no scale estimate, stays at level 0
     let keep = t_lod;
     t_lod = -100.0;
     let r = tex_c(l, uv, sr);
     t_lod = keep;
     return r;
 }
-// AO geométrico real (4 raios cosseno-ponderados até `dist` na BVH)
+// real geometric AO (4 cosine-weighted rays up to `dist` in the BVH)
 fn n_ao(c: NCtx, dist: f32) -> f32 {
     let orig = c.wpos + c.ng * 1e-3 * max(1.0, length(c.wpos) * 1e-3);
     var lit = 0.0;
@@ -377,7 +377,7 @@ fn n_ao(c: NCtx, dist: f32) -> f32 {
     }
     return lit * 0.25;
 }
-// contexto dos nós no ponto baricêntrico (b1, b2) do triângulo
+// node context at barycentric point (b1, b2) of the triangle
 fn nctx(a: Att, b1: f32, b2: f32, p: vec3f, n: vec3f, ng: vec3f, v: vec3f, mi: u32, bf: f32, rlen: f32, td: vec3f, bd: vec3f) -> NCtx {
     let b0 = 1.0 - b1 - b2;
     var c: NCtx;
@@ -391,7 +391,7 @@ fn nctx(a: Att, b1: f32, b2: f32, p: vec3f, n: vec3f, ng: vec3f, v: vec3f, mi: u
     c.t_dir = td; c.b_dir = bd;
     return c;
 }
-// relevo da saída `height` do grafo: diferenças finitas de 0,5 mm ao longo das arestas, como bump_normal
+// bump from the graph's `height` output: 0.5 mm finite differences along the edges, like bump_normal
 fn graph_bump(n: vec3f, h: Hit, a: Att, c0: NCtx, gid: u32, hk: f32, e1: vec3f, e2: vec3f) -> vec3f {
     let s1 = clamp(0.0005 / max(length(e1), 1e-6), 1e-5, 0.25);
     let s2 = clamp(0.0005 / max(length(e2), 1e-6), 1e-5, 0.25);
@@ -409,7 +409,7 @@ fn graph_bump(n: vec3f, h: Hit, a: Att, c0: NCtx, gid: u32, hk: f32, e1: vec3f, 
     return select(n, nn, all(nn == nn));
 }
 
-// shade = false: só o que os raios de sombra usam (corte, transmissão, cor), sem relevo
+// shade = false: only what shadow rays use (cutout, transmission, color), no bump
 fn surface(h: Hit, ro: vec3f, rd: vec3f, shade: bool) -> Surf {
     let k = h.tri;
     let a = tatt[k];
@@ -421,7 +421,7 @@ fn surface(h: Hit, ro: vec3f, rd: vec3f, shade: bool) -> Surf {
     s.p = ro + rd * h.t;
     var ng = normalize(cross(p1 - p0, p2 - p0));
     var n = normalize(a.n0.xyz * b0 + a.n1.xyz * h.b1 + a.n2.xyz * h.b2);
-    if (q1.w != 0.0) {   // normais guardadas no fechamento: acompanham a face no instante da amostra
+    if (q1.w != 0.0) {   // normals stored at shutter close: they follow the face at the sample's instant
         let c0 = tpos[k * 3u].xyz;
         let nc = normalize(cross(q1.xyz - c0, tpos[k * 3u + 2u].xyz - c0));
         n = normalize(rot_to(nc, ng, n));
@@ -439,12 +439,12 @@ fn surface(h: Hit, ro: vec3f, rd: vec3f, shade: bool) -> Surf {
     let sc = m.p0.w;
     let uv = (vec2f(a.n0.w, a.v.x) * b0 + vec2f(a.n1.w, a.v.y) * h.b1 + vec2f(a.n2.w, a.v.z) * h.b2) * sc;
     let op = (a.o0.xyz * b0 + a.o1.xyz * h.b1 + a.o2.xyz * h.b2);
-    // mip: recortes (alfa-teste) ficam no nível 0 para não apagar formas finas
+    // mip: cutouts (alpha test) stay at level 0 so thin shapes are not erased
     t_lod = -100.0;
     if (m.g.x <= 0.5) {
         let pa = length(cross(p1 - p0, p2 - p0));
         let cw = cone_w + cone_sp * h.t;
-        if (m.p1.z > 0.5) {   // caixa: escala do objeto pela razão de áreas mundo/objeto
+        if (m.p1.z > 0.5) {   // box: object scale from the world/object area ratio
             let po = length(cross(a.o1.xyz - a.o0.xyz, a.o2.xyz - a.o0.xyz));
             let k = sc * f32(TEX_SIDE);
             t_lod = cone_lod(cw, k * k * po / max(pa, 1e-20));
@@ -484,7 +484,7 @@ fn surface(h: Hit, ro: vec3f, rd: vec3f, shade: bool) -> Surf {
     } else if (m.tint.w > 0.5) {
         s.albedo = m.tint.rgb;
     }
-    // nós de material (grafo do JSON): sobrepõem as saídas que o grafo liga
+    // material nodes (JSON graph): override the outputs the graph links
     let gid = u32(m.x.x + 0.5);
     var gf = 0u; var gemit = vec3f(0.0);
     var cx: NCtx;
@@ -517,20 +517,20 @@ fn surface(h: Hit, ro: vec3f, rd: vec3f, shade: bool) -> Surf {
     if (m.g.x > 0.5) {
         s.cut = s.alpha < 0.5;
     } else if (s.transm <= 0.0 && s.alpha < 1.0) {
-        s.cut = rnd() >= s.alpha;   // transparência parcial: o raio atravessa com probabilidade 1 - alfa
+        s.cut = rnd() >= s.alpha;   // partial transparency: the ray passes through with probability 1 - alpha
     }
-    if (m.p1.w > 0.5) {   // reboco procedural
+    if (m.p1.w > 0.5) {   // procedural plaster
         let nz = fbm(op * 3.0, 6);
         let c = m.plaster.rgb;
         s.albedo = mix(c * 0.62, c, smoothstep(0.35, 0.7, nz));
     }
-    if (m.p1.y > 0.0) {   // chão molhado
+    if (m.p1.y > 0.0) {   // wet floor
         let wn = fbm(op * 0.35, 6);
         let w = clamp((wn - (0.5 - m.p1.y * 0.2)) / max(0.56 - (0.5 - m.p1.y * 0.2), 1e-3), 0.0, 1.0);
         s.rough = mix(0.04, s.rough, w);
         s.albedo = mix(s.albedo, vec3f(0.02), (1.0 - w) * 0.55);
     }
-    if (m.f.w > 0.5 && ly.l.y >= 0) {   // metal/rugosidade do GLB (G, B)
+    if (m.f.w > 0.5 && ly.l.y >= 0) {   // GLB metal/roughness (G, B)
         let mr = tex(ly.l.y, uv);
         s.rough *= mr.g; s.metal *= mr.b;
     }
@@ -542,13 +542,13 @@ fn surface(h: Hit, ro: vec3f, rd: vec3f, shade: bool) -> Surf {
         s.emission = tex_c(ly.l.y, uv, ly.s.y).rgb * ek;
     }
     if ((gf & NF_EMIT) != 0u) { s.emission = gemit * ek; }
-    if (m.flame.y > 0.0 && a.o2.w > 0.0) {   // chama pintada (força no objeto)
+    if (m.flame.y > 0.0 && a.o2.w > 0.0) {   // painted flame (strength on the object)
         let lum = dot(texc, vec3f(0.2126, 0.7152, 0.0722));
         let zg = a.on.w;
         let mk = clamp((lum - m.flame.x) / (m.flame.y - m.flame.x), 0.0, 1.0) * clamp((zg - m.flame.z) / (m.flame.w - m.flame.z), 0.0, 1.0);
         s.emission += texc * mk * a.o2.w;
     }
-    // relevo: normal map do GLB, textura de altura (UV ou caixa), reboco procedural ou saída height do grafo
+    // bump: GLB normal map, height texture (UV or box), procedural plaster or the graph's height output
     if (!shade) { s.n = n; return s; }
     let e1 = p1 - p0; let e2 = p2 - p0;
     if (m.f.x > 0.5 && ly.l.z >= 0 && m.f.y > 0.5) {
@@ -574,7 +574,7 @@ fn surface(h: Hit, ro: vec3f, rd: vec3f, shade: bool) -> Surf {
     if ((gf & NF_HEIGHT) != 0u) {
         n = graph_bump(n, h, a, cx, gid, m.x.y, e1, e2);
     }
-    // a normal inclinada não pode passar para o outro lado da face
+    // the tilted normal cannot cross to the other side of the face
     let ddn = dot(n, ng);
     if (ddn < 0.05) { n = normalize(n + ng * (0.05 - ddn)); }
     s.n = n;
@@ -602,7 +602,7 @@ fn ggx_d(nh: f32, a2: f32) -> f32 {
 fn smith_g1(nx: f32, a2: f32) -> f32 {
     return 2.0 * nx / (nx + sqrt(a2 + (1.0 - a2) * nx * nx));
 }
-// normal visível da GGX (Heitz 2018), em espaço local (z = normal)
+// GGX visible normals (Heitz 2018), in local space (z = normal)
 fn vndf(vl: vec3f, a: f32) -> vec3f {
     let vh = normalize(vec3f(a * vl.x, a * vl.y, vl.z));
     let l2 = vh.x * vh.x + vh.y * vh.y;
@@ -617,7 +617,7 @@ fn vndf(vl: vec3f, a: f32) -> vec3f {
     return normalize(vec3f(a * nh.x, a * nh.y, max(1e-6, nh.z)));
 }
 
-// interferência de película fina (Airy RGB para 650/550/450 nm)
+// thin-film interference (RGB Airy at 650/550/450 nm)
 fn thin_film_fresnel(cos_t: f32, f0: vec3f, thick_nm: f32) -> vec3f {
     let base_f = schlick(f0, cos_t);
     if (thick_nm <= 0.0) { return base_f; }
@@ -659,7 +659,7 @@ fn vndf_aniso(vl: vec3f, ax: f32, ay: f32) -> vec3f {
     return normalize(vec3f(ax * nh.x, ay * nh.y, max(1e-6, nh.z)));
 }
 
-// avaliação para a luz direta: Principled (difusa + sheen + especular GGX/aniso + clearcoat + thin film)
+// evaluation for direct light: Principled (diffuse + sheen + GGX/aniso specular + clearcoat + thin film)
 fn bsdf_eval(s: Surf, v: vec3f, l: vec3f) -> vec3f {
     let nl = dot(s.n, l);
     let nv = max(dot(s.n, v), 1e-4);
@@ -704,7 +704,7 @@ fn bsdf_eval(s: Surf, v: vec3f, l: vec3f) -> vec3f {
             base_f = base_f * att + coat_spec;
         }
         f = base_f * nl;
-    } else if (s.sss > 0.0) {   // subsurface: parte da luz atravessa e sai difusa do outro lado
+    } else if (s.sss > 0.0) {   // subsurface: part of the light passes through and exits diffuse on the other side
         f = s.albedo * (1.0 - s.metal) * s.sss * 0.5 / PI * (-nl);
     }
     return f;
@@ -772,7 +772,7 @@ fn bsdf_sample(s: Surf, v: vec3f) -> Smp {
     }
     let tw = s.transm * (1.0 - s.metal);
     if (tw > 0.0 && rnd() < tw) {   // glass (dielectric Fresnel, real IOR + optional Cauchy spectral dispersion)
-        // rugosidade anisotrópica no vidro (Blender 5.3): mesma distribuição do especular
+        // anisotropic roughness on glass (Blender 5.3): same distribution as the specular
         var hl = vndf(vl, a);
         if (s.aniso > 1e-4) {
             let asp = sqrt(1.0 - 0.9 * s.aniso);
@@ -843,7 +843,7 @@ fn bsdf_sample(s: Surf, v: vec3f) -> Smp {
         var F = schlick(f0, hv);
         if (s.thin_film > 0.0) { F = thin_film_fresnel(hv, f0, s.thin_film); }
         o.d = normalize(fr * ll);
-        o.w = F * smith_g1(ll.z, a2) / psp;   // o ramo não-vidro já foi sorteado com prob. 1 - tw
+        o.w = F * smith_g1(ll.z, a2) / psp;   // the non-glass branch was already picked with prob. 1 - tw
         if (s.coat > 0.0) { o.w *= coat_att; }
         o.pdf = bsdf_pdf(s, v, o.d);
         o.spec = true;
@@ -855,10 +855,10 @@ fn bsdf_sample(s: Surf, v: vec3f) -> Smp {
         dif += s.sheen * s.sheen_tint * sh * (1.0 - s.metal) / (1.0 - psp);
     }
     if (s.sss > 0.0 && rnd() < s.sss * 0.5) {
-        o.d = cos_dir(-s.ng);   // translucidez: atravessa a casca
+        o.d = cos_dir(-s.ng);   // translucency: goes through the shell
     } else {
         o.d = cos_dir(n);
-        // amostragem por cosseno: o peso é π·f·cos/pdf·... = eon(albedo) em vez do albedo
+        // cosine sampling: the weight is π·f·cos/pdf·... = eon(albedo) instead of the albedo
         if (s.dif_rough > 0.0) { dif += (eon(s.albedo, s.dif_rough, n, v, o.d) - s.albedo) * (1.0 - s.metal) / (1.0 - psp); }
     }
     o.w = dif;
@@ -868,7 +868,7 @@ fn bsdf_sample(s: Surf, v: vec3f) -> Smp {
     return o;
 }
 
-// ---------------------------------------------------------------- amostragem de importância do ambiente (CDF 2D + MIS)
+// ---------------------------------------------------------------- environment importance sampling (2D CDF + MIS)
 fn env_cdf_find(base: u32, n: u32, x: f32) -> u32 {
     var lo = 0u;
     var hi = n - 1u;
@@ -920,7 +920,7 @@ fn direct_env(s: Surf, v: vec3f) -> vec3f {
     return f * sky(ld) * tr * (mis / pe);
 }
 
-// ---------------------------------------------------------------- volumes (caixas de névoa: delta/ratio tracking + HG)
+// ---------------------------------------------------------------- volumes (fog boxes: delta/ratio tracking + HG)
 struct Vol {
     sig_s: vec3f,
     sig_t: f32,
@@ -943,7 +943,7 @@ fn sample_hg(rd: vec3f, g: f32) -> vec3f {
     let ph = 2.0 * PI * rnd();
     return normalize(frame_of(rd) * vec3f(st * cos(ph), st * sin(ph), ct));
 }
-// intervalo [t0, t1], majorante σ_maj e indicador de ruído (> 0.5 se alguma caixa intersectada é heterogênea)
+// interval [t0, t1], majorant σ_maj and noise flag (> 0.5 if some intersected box is heterogeneous)
 fn fog_span_maj(ro: vec3f, rd: vec3f, tmax: f32) -> vec4f {
     let nf = u32(u.dawn.w);
     let inv = 1.0 / select(rd, vec3f(1e-12), abs(rd) < vec3f(1e-12));
@@ -993,7 +993,7 @@ fn vol_tr(ro: vec3f, rd: vec3f, tmax: f32) -> f32 {
     if (u.dawn.w < 0.5) { return 1.0; }
     let sp = fog_span_maj(ro, rd, tmax);
     if (sp.y <= sp.x || sp.z <= 1e-7) { return 1.0; }
-    if (sp.w < 0.5) {   // homogêneo: transmitância analítica exata (zero ruído)
+    if (sp.w < 0.5) {   // homogeneous: exact analytic transmittance (zero noise)
         let nf = u32(u.dawn.w);
         let inv = 1.0 / select(rd, vec3f(1e-12), abs(rd) < vec3f(1e-12));
         var tau = 0.0;
@@ -1008,7 +1008,7 @@ fn vol_tr(ro: vec3f, rd: vec3f, tmax: f32) -> f32 {
         }
         return exp(-tau);
     }
-    // heterogêneo (fbm): ratio tracking sem viés
+    // heterogeneous (fbm): unbiased ratio tracking
     var tr = 1.0;
     var t = sp.x;
     for (var s = 0; s < 128; s++) {
@@ -1021,8 +1021,8 @@ fn vol_tr(ro: vec3f, rd: vec3f, tmax: f32) -> f32 {
     return tr;
 }
 
-// ---------------------------------------------------------------- luzes (mesma calibração do raster)
-// transmitância da sombra: atravessa recortes, vidro (que tinge e atenua) e volumes, até 8 superfícies
+// ---------------------------------------------------------------- lights (same calibration as raster)
+// shadow transmittance: passes through cutouts, glass (which tints and attenuates) and volumes, up to 8 surfaces
 fn shadow_tr(p: vec3f, d: vec3f, dist: f32) -> vec3f {
     let keep_f = r_flags;
     r_flags = 2u;
@@ -1050,8 +1050,8 @@ fn shadow_tr(p: vec3f, d: vec3f, dist: f32) -> vec3f {
     return tr;
 }
 
-// interseção de raio com luzes AREA marcadas `visible: true` (spot.y >= 2.0)
-// devolve vec4f(radiância.rgb, hit_t) com hit_t = BIG se não acertou nenhuma
+// ray intersection with AREA lights marked `visible: true` (spot.y >= 2.0)
+// returns vec4f(radiance.rgb, hit_t) with hit_t = BIG if nothing was hit
 fn intersect_area_lights(ro: vec3f, rd: vec3f, tmax: f32) -> vec4f {
     let nl = u32(u.res.w);
     var best_t = tmax;
@@ -1060,7 +1060,7 @@ fn intersect_area_lights(ro: vec3f, rd: vec3f, tmax: f32) -> vec4f {
         let l = lights[k];
         if (u32(l.pos.w) != 3u || l.u_axis.w <= 0.0 || l.spot.y < 1.5) { continue; }
         let denom = dot(rd, l.dir.xyz);
-        if (denom >= -1e-5) { continue; }   // lado de trás ou paralelo
+        if (denom >= -1e-5) { continue; }   // back side or parallel
         let t = dot(l.pos.xyz - ro, l.dir.xyz) / denom;
         if (t <= 1e-4 || t >= best_t) { continue; }
         let hit = ro + rd * t - l.pos.xyz;
@@ -1083,7 +1083,7 @@ fn intersect_area_lights(ro: vec3f, rd: vec3f, tmax: f32) -> vec4f {
     return vec4f(rad, select(best_t, BIG, best_t >= tmax));
 }
 
-// NEE + MIS para malhas emissivas (amostragem por fluxo via CDF 1D)
+// NEE + MIS for emissive meshes (flux sampling via a 1D CDF)
 fn em_cdf_find(n: u32, x: f32) -> u32 {
     var lo = 0u; var hi = n - 1u;
     while (lo < hi) {
@@ -1208,7 +1208,7 @@ fn direct_vol(p: vec3f, rd: vec3f, g: f32) -> vec3f {
 fn direct(s: Surf, v: vec3f, o_grp: u32) -> vec3f {
     let nl = u32(u.res.w);
     if (nl == 0u) { return vec3f(0.0); }
-    // até 8 luzes: todas; mais: uma sorteada (peso = nº de luzes)
+    // up to 8 lights: all of them; more: one picked at random (weight = light count)
     var k0 = 0u; var k1 = nl; var wgt = 1.0;
     if (nl > 8u) { k0 = min(u32(rnd() * f32(nl)), nl - 1u); k1 = k0 + 1u; wgt = f32(nl); }
     var acc = vec3f(0.0);
@@ -1220,7 +1220,7 @@ fn direct(s: Surf, v: vec3f, o_grp: u32) -> vec3f {
         let l_grp = u32(max(l.spot.z - 1.0, 0.0) + 0.5);
         if (l_grp != o_grp) { continue; }
         var ld: vec3f; var e: vec3f; var dist = BIG;
-        if (t == 2u) {   // sol: direção espalhada no disco angular (`size` = ângulo, rad)
+        if (t == 2u) {   // sun: direction spread over the angular disc (`size` = angle, rad)
             let fr = frame_of(-l.dir.xyz);
             let ca = cos(min(l.dir.w, 1.0) * 0.5);
             let z = 1.0 - rnd() * (1.0 - ca);
@@ -1231,7 +1231,7 @@ fn direct(s: Surf, v: vec3f, o_grp: u32) -> vec3f {
         } else {
             var lp = l.pos.xyz;
             var rr = l.dir.w * l.dir.w;
-            if (t == 3u) {   // área quadrada/retangular/disco/elipse, voltada para `dir`
+            if (t == 3u) {   // square/rectangular/disc/ellipse area, facing `dir`
                 if (l.u_axis.w > 0.0) {
                     let sx = l.u_axis.w; let sy = l.v_axis.w;
                     let is_disk = (u32(l.spot.y) & 1u) != 0u;
@@ -1248,7 +1248,7 @@ fn direct(s: Surf, v: vec3f, o_grp: u32) -> vec3f {
                     lp += fr * vec3f((rnd() - 0.5) * l.dir.w, (rnd() - 0.5) * l.dir.w, 0.0);
                     rr = rr / PI;
                 }
-            } else if (l.dir.w > 0.0) {   // esfera de raio `size`
+            } else if (l.dir.w > 0.0) {   // sphere of radius `size`
                 let z = 1.0 - 2.0 * rnd(); let ph = 2.0 * PI * rnd(); let r = sqrt(max(1.0 - z * z, 0.0));
                 lp += vec3f(r * cos(ph), r * sin(ph), z) * l.dir.w;
             }
@@ -1274,7 +1274,7 @@ fn direct(s: Surf, v: vec3f, o_grp: u32) -> vec3f {
         var sp = po;
         if (dot(ld, s.ng) < 0.0) { sp = s.p - s.ng * 1e-3 * max(1.0, length(s.p) * 1e-3); }
         let nb = mats[s.mat].g.y;
-        if (nb > 0.5) {   // cel/toon (como no raster): luz × sombra em faixas, brilho em mancha
+        if (nb > 0.5) {   // cel/toon (as in raster): light × shadow in bands, blob highlight
             let ndl = dot(s.n, ld);
             if (ndl <= 0.0) { continue; }
             var vis = 1.0;
@@ -1294,7 +1294,7 @@ fn direct(s: Surf, v: vec3f, o_grp: u32) -> vec3f {
     return acc * wgt;
 }
 
-// GGX do raster (main.wgsl), para a mancha de brilho do toon
+// raster GGX (main.wgsl), for the toon highlight blob
 fn toon_ggx(n: vec3f, v: vec3f, l: vec3f, rough: f32, f0: vec3f) -> vec3f {
     let h = normalize(v + l);
     let a = max(rough * rough, 0.002);
@@ -1312,15 +1312,15 @@ fn clampc(c: vec3f, m: f32) -> vec3f {
     return select(c, c * (m / l), l > m);
 }
 
-// ---------------------------------------------------------------- um caminho
+// ---------------------------------------------------------------- one path
 var<private> a_alb: vec3f;
 var<private> a_nrm: vec3f;
 var<private> a_dep: f32;
-var<private> a_dif: f32;   // 1 = superfície difusa e áspera, 0 = vidro/metal/polido (guia o denoiser)
-// Direção primária no espaço da câmera para as projeções panorâmicas (Blender 5.3, lado do motor path):
-// equirectangular (`proj.x < 1.5`: lon −PI..PI crescendo para a direita, lat +PI/2..−PI/2 com topo = +Y) ou
-// fisheye equidistante (θ = r · meio-fov a partir do eixo). O caminho em perspectiva NÃO passa por aqui —
-// fica inline nos chamadores, byte a byte como antes, para o CI visual comparar pixels idênticos.
+var<private> a_dif: f32;   // 1 = rough diffuse surface, 0 = glass/metal/polished (guides the denoiser)
+// Primary camera-space direction for the panoramic projections (Blender 5.3, path engine side):
+// equirectangular (`proj.x < 1.5`: lon −PI..PI increasing to the right, lat +PI/2..−PI/2 with top = +Y) or
+// equidistant fisheye (θ = r · half-fov from the axis). The perspective path does NOT go through here —
+// it stays inline in the callers, byte for byte as before, so the visual CI compares identical pixels.
 fn cam_dir_panoramic(px: vec2f, jx: f32, jy: f32) -> vec3f {
     let w = u.res.x; let h = u.res.y;
     if (u.proj.x < 1.5) {
@@ -1333,7 +1333,7 @@ fn cam_dir_panoramic(px: vec2f, jx: f32, jy: f32) -> vec3f {
     let ph = atan2(nd.y, nd.x);
     return normalize(vec3f(sin(th) * cos(ph), sin(th) * sin(ph), -cos(th)));
 }
-// Abertura angular aproximada de um pixel (alimenta o cone do mip/relevo) nas projeções panorâmicas.
+// Approximate angular spread of a pixel (feeds the mip/bump cone) in the panoramic projections.
 fn cam_cone_panoramic() -> f32 {
     if (u.proj.x < 1.5) { return max(2.0 * PI / u.res.x, PI / u.res.y); }
     return 2.0 * u.proj.y / u.res.y;
@@ -1345,7 +1345,7 @@ fn path(px: vec2f) -> vec4f {
     var dc = normalize(vec3f(ndc.x * u.cam.x, ndc.y * u.cam.y, -1.0));
     if (u.proj.x > 0.5) { dc = cam_dir_panoramic(px, jx, jy); }
     var oc = vec3f(0.0);
-    if (u.proj.x < 0.5 && u.cam.z > 0.0) {   // lente fina: profundidade de campo (só pinhole, como o EEVEE panorâmico)
+    if (u.proj.x < 0.5 && u.cam.z > 0.0) {   // thin lens: depth of field (pinhole only, like panoramic EEVEE)
         let fp = dc * (u.cam.w / -dc.z);
         let r = sqrt(rnd()) * u.cam.z; let ph = 2.0 * PI * rnd();
         oc = vec3f(r * cos(ph), r * sin(ph), 0.0);
@@ -1354,7 +1354,7 @@ fn path(px: vec2f) -> vec4f {
     var ro = (u.cam_to_world * vec4f(oc, 1.0)).xyz;
     var rd = normalize((u.cam_to_world * vec4f(dc, 0.0)).xyz);
     r_tau = 1.0;
-    if (u.mb0.w > 0.0 && u.proj.x < 0.5) {   // borrão de movimento: instante da amostra e câmera nele (olho e alvo lineares)
+    if (u.mb0.w > 0.0 && u.proj.x < 0.5) {   // motion blur: sample instant and the camera at it (linear eye and target)
         r_tau = rnd();
         let e = mix(u.mb0.xyz, u.mb2.xyz, r_tau);
         let f = normalize(mix(u.mb1.xyz, u.mb3.xyz, r_tau) - e);
@@ -1387,7 +1387,7 @@ fn path(px: vec2f) -> vec4f {
             if (sp.y > sp.x) {
                 var vol_scat = false;
                 var vol_end = false;
-                if (sp.z <= 1e-7) {   // só emissão, sem extinção
+                if (sp.z <= 1e-7) {   // emission only, no extinction
                     let nf = u32(u.dawn.w);
                     let inv = 1.0 / select(rd, vec3f(1e-12), abs(rd) < vec3f(1e-12));
                     var em = vec3f(0.0);
@@ -1482,7 +1482,7 @@ fn path(px: vec2f) -> vec4f {
         }
         let s = surface(hh, ro, rd, true);
         cone_w += cone_sp * hh.t;
-        if (s.cut) {   // recorte/transparência: segue reto sem contar rebatimento
+        if (s.cut) {   // cutout/transparency: continue straight without counting a bounce
             ro = s.p + rd * 1e-4;
             skips++;
             if (skips > 32u) { break; }
@@ -1565,9 +1565,9 @@ fn path(px: vec2f) -> vec4f {
         let sm = bsdf_sample(s, v);
         if (!sm.ok) { break; }
         thr *= sm.w;
-        // o cone abre com o lóbulo: pouco no especular liso, muito no difuso
+        // the cone opens with the lobe: little for smooth specular, a lot for diffuse
         cone_sp += select(1.0, 2.0 * s.rough * s.rough, sm.spec);
-        if (bounce >= 3u) {   // roleta russa
+        if (bounce >= 3u) {   // Russian roulette
             let q = clamp(max(thr.r, max(thr.g, thr.b)), 0.05, 0.95);
             if (rnd() > q) { break; }
             thr /= q;
@@ -1615,12 +1615,12 @@ fn trace_main(@builtin(global_invocation_id) gid: vec3u) {
     aux[ix * 3u] = x0; aux[ix * 3u + 1u] = x1; aux[ix * 3u + 2u] = x2;
 }
 
-// ---------------------------------------------------------------- denoiser (à-trous guiado por normal, albedo e profundidade)
+// ---------------------------------------------------------------- denoiser (à-trous guided by normal, albedo and depth)
 fn alb_of(ix: u32) -> vec3f {
     let x = aux[ix * 3u]; let n = max(aux[ix * 3u + 1u].w, 1.0);
     return max(x.rgb / n, vec3f(0.02));
 }
-// cor média demodulada pelo albedo + variância da média (do lum e lum²)
+// mean color demodulated by albedo + variance of the mean (from lum and lum²)
 @compute @workgroup_size(8, 8)
 fn dn_init(@builtin(global_invocation_id) gid: vec3u) {
     let w = u32(u.res.x); let h = u32(u.res.y);
@@ -1628,7 +1628,7 @@ fn dn_init(@builtin(global_invocation_id) gid: vec3u) {
     let ix = gid.y * w + gid.x;
     let n = max(aux[ix * 3u + 1u].w, 1.0);
     let c = accum[ix].rgb / n;
-    // variância da média, pré-filtrada 3×3 (uma estimativa por pixel é ruidosa demais)
+    // variance of the mean, 3×3 prefiltered (one estimate per pixel is too noisy)
     var var_ = 0.0; var k = 0.0;
     for (var dy = -1; dy <= 1; dy++) {
         for (var dx = -1; dx <= 1; dx++) {
@@ -1642,8 +1642,8 @@ fn dn_init(@builtin(global_invocation_id) gid: vec3u) {
     }
     dn_dst[ix] = vec4f(c / alb_of(ix), var_ / k);
 }
-// peso B3 do à-trous (3/8, 1/4, 1/16) sem array indexado dinamicamente: o llvmpipe
-// (lavapipe) perde o device ao compilar o acesso dinâmico a um array local
+// B3 à-trous weight (3/8, 1/4, 1/16) without a dynamically indexed array: llvmpipe
+// (lavapipe) loses the device when compiling dynamic access to a local array
 fn dn_kern(d: i32) -> f32 {
     let a = abs(d);
     return select(select(0.0625, 0.25, a == 1), 0.375, a == 0);
@@ -1661,7 +1661,7 @@ fn dn_step(@builtin(global_invocation_id) gid: vec3u) {
     let alb0 = a0.rgb / cnt0; let z0 = a0.w / cnt0;
     let l0 = lum(c0.rgb);
     let sig = 6.0 * sqrt(max(c0.w, 1e-8)) + 1e-3;
-    // corte pela normal: forte no difuso (não apaga o relevo), fraco no vidro/metal (superfícies curvas lisas)
+    // normal cutoff: strong on diffuse (does not erase bumps), weak on glass/metal (smooth curved surfaces)
     let nexp = mix(64.0, 1024.0, aux[ix * 3u + 2u].z / cnt0);
     var sum = vec3f(0.0); var wsum = 0.0; var vsum = 0.0;
     for (var dy = -2; dy <= 2; dy++) {
@@ -1684,7 +1684,7 @@ fn dn_step(@builtin(global_invocation_id) gid: vec3u) {
     }
     dn_dst[ix] = vec4f(sum / max(wsum, 1e-8), vsum / max(wsum * wsum, 1e-8));
 }
-// remodula pelo albedo e grava a saída HDR
+// remodulate by albedo and write the HDR output
 @compute @workgroup_size(8, 8)
 fn dn_out(@builtin(global_invocation_id) gid: vec3u) {
     let w = u32(u.res.x); let h = u32(u.res.y);
@@ -1695,7 +1695,7 @@ fn dn_out(@builtin(global_invocation_id) gid: vec3u) {
     textureStore(out_tex, vec2i(gid.xy), vec4f(ink(gid.xy, dn_src[ix].rgb * alb_of(ix)), a));
 }
 
-// ---------------------------------------------------------------- passes (AOV): um raio no centro do pixel
+// ---------------------------------------------------------------- passes (AOV): one ray at the pixel center
 @compute @workgroup_size(8, 8)
 fn aov_main(@builtin(global_invocation_id) gid: vec3u) {
     let w = u32(u.res.x); let h = u32(u.res.y);
@@ -1723,7 +1723,7 @@ fn aov_main(@builtin(global_invocation_id) gid: vec3u) {
         dist += hh.t;
         if (s.cut) { ro = s.p + rd * 1e-4; dist += 1e-4; continue; }
         hit_any = true;
-        // AO (4 raios cosseno-ponderados até 1 m)
+        // AO (4 cosine-weighted rays up to 1 m)
         let orig = s.p + s.ng * 1e-3 * max(1.0, length(s.p) * 1e-3);
         var ao_v = 0.0;
         for (var ai = 0; ai < 4; ai++) {
@@ -1731,7 +1731,7 @@ fn aov_main(@builtin(global_invocation_id) gid: vec3u) {
             if (trace(orig, ad, 1e-4, 1.0, F_SHADOW, true).tri == 0xffffffffu) { ao_v += 1.0; }
         }
         ao_v *= 0.25;
-        // Shadow pass (visibilidade média direta das luzes)
+        // Shadow pass (mean direct visibility of the lights)
         let nl = u32(u.res.w);
         var sh_sum = 0.0; var sh_cnt = 0.0;
         for (var li = 0u; li < min(nl, 8u); li++) {
@@ -1751,7 +1751,7 @@ fn aov_main(@builtin(global_invocation_id) gid: vec3u) {
             }
         }
         let sh_v = select(1.0, sh_sum / sh_cnt, sh_cnt > 0.0);
-        // Motion vector (pixels: posição projetada na abertura − fechamento)
+        // Motion vector (pixels: projected position at shutter open − close)
         var mv = vec2f(0.0);
         let q1 = tpos[hh.tri * 3u + 1u];
         if (u.mb0.w > 0.0 || q1.w != 0.0) {
@@ -1792,8 +1792,8 @@ fn aov_main(@builtin(global_invocation_id) gid: vec3u) {
     aovb[b6 + 3u] = o3; aovb[b6 + 4u] = o4; aovb[b6 + 5u] = o5;
 }
 
-// contorno de tinta (como o `post.outline` do raster): descontinuidade da profundidade do centro do pixel (passe
-// aov_main rodado antes), 4 vizinhos a `prm2.w` px; o céu conta como muito longe
+// ink outline (like raster's `post.outline`): depth discontinuity at the pixel center (pass
+// aov_main run before), 4 neighbours at `prm2.w` px; the sky counts as very far
 @compute @workgroup_size(8, 8)
 fn aov_main_pano(@builtin(global_invocation_id) gid: vec3u) {
     let w = u32(u.res.x); let h = u32(u.res.y);
@@ -1821,7 +1821,7 @@ fn aov_main_pano(@builtin(global_invocation_id) gid: vec3u) {
         dist += hh.t;
         if (s.cut) { ro = s.p + rd * 1e-4; dist += 1e-4; continue; }
         hit_any = true;
-        // AO (4 raios cosseno-ponderados até 1 m)
+        // AO (4 cosine-weighted rays up to 1 m)
         let orig = s.p + s.ng * 1e-3 * max(1.0, length(s.p) * 1e-3);
         var ao_v = 0.0;
         for (var ai = 0; ai < 4; ai++) {
@@ -1829,7 +1829,7 @@ fn aov_main_pano(@builtin(global_invocation_id) gid: vec3u) {
             if (trace(orig, ad, 1e-4, 1.0, F_SHADOW, true).tri == 0xffffffffu) { ao_v += 1.0; }
         }
         ao_v *= 0.25;
-        // Shadow pass (visibilidade média direta das luzes)
+        // Shadow pass (mean direct visibility of the lights)
         let nl = u32(u.res.w);
         var sh_sum = 0.0; var sh_cnt = 0.0;
         for (var li = 0u; li < min(nl, 8u); li++) {
@@ -1849,7 +1849,7 @@ fn aov_main_pano(@builtin(global_invocation_id) gid: vec3u) {
             }
         }
         let sh_v = select(1.0, sh_sum / sh_cnt, sh_cnt > 0.0);
-        // Motion vector (pixels: posição projetada na abertura − fechamento)
+        // Motion vector (pixels: projected position at shutter open − close)
         var mv = vec2f(0.0);
         let q1 = tpos[hh.tri * 3u + 1u];
         if (u.mb0.w > 0.0 || q1.w != 0.0) {
@@ -1890,8 +1890,8 @@ fn aov_main_pano(@builtin(global_invocation_id) gid: vec3u) {
     aovb[b6 + 3u] = o3; aovb[b6 + 4u] = o4; aovb[b6 + 5u] = o5;
 }
 
-// contorno de tinta (como o `post.outline` do raster): descontinuidade da profundidade do centro do pixel (passe
-// aov_main rodado antes), 4 vizinhos a `prm2.w` px; o céu conta como muito longe
+// ink outline (like raster's `post.outline`): depth discontinuity at the pixel center (pass
+// aov_main run before), 4 neighbours at `prm2.w` px; the sky counts as very far
 fn ink_z(p: vec2i) -> f32 {
     let q = clamp(p, vec2i(0), vec2i(i32(u.res.x) - 1, i32(u.res.y) - 1));
     let z = aovb[(u32(q.y) * u32(u.res.x) + u32(q.x)) * 6u].x;

@@ -1,55 +1,55 @@
-# Interface Gráfica Minimalista do Lampião (`lampiao ui`)
+# Lampião's Minimalist GUI (`lampiao ui`)
 
-O Lampião oferece uma interface gráfica opcional em **Rust puro** (`winit 0.30` + `egui 0.30` + `egui-wgpu 0.30` + `rfd 0.15` sobre o mesmo `wgpu 23` do motor), com tema escuro minimalista (**Lampião Dark**), suporte nativo a telas **Retina / HiDPI**, janela maximizada e interoperabilidade 1:1 com `scene.json` + `frames.jsonl` (incluindo hot-reload automático quando um agente edita a cena em disco).
+Lampião offers an optional GUI in **pure Rust** (`winit 0.30` + `egui 0.30` + `egui-wgpu 0.30` + `rfd 0.15` on the same `wgpu 23` as the engine), with a minimalist dark theme (**Lampião Dark**), native **Retina / HiDPI** support, a maximized window and 1:1 interoperability with `scene.json` + `frames.jsonl` (including automatic hot-reload when an agent edits the scene on disk).
 
-![Lampião — Estúdio 3D](gui.png)
+![Lampião — 3D Studio](gui.png)
 
-## Como compilar e abrir
+## Building and opening
 
 ```bash
-# Cena padrão de estúdio escuro:
+# Default dark studio scene:
 cargo run --release --features gui -- ui
 
-# Abrir uma cena existente:
+# Open an existing scene:
 cargo run --release --features gui -- ui docs/hero/scene.json
 ```
 
-> O build padrão (`cargo build --release` sem `--features gui`) continua 100% headless e leve para agentes e CI.
+> The default build (`cargo build --release` without `--features gui`) stays 100% headless and light for agents and CI.
 
-## Qualidade do Preview no Viewport (sem alterar o `scene.json`)
+## Viewport preview quality (without changing `scene.json`)
 
-Na barra superior (canto direito) e na barra de status do rodapé há um seletor explícito de perfil de preview:
-- **`Preview: Leve`**: sombras até 512 px (4 camadas), névoa 16 passos, escala 1× (4 spp no Path) — máxima fluidez mesmo quando o Mac está ocupado com outros renders.
-- **`Preview: Balanceado`** *(padrão)*: sombras até 1024 px (8 camadas), névoa 24 passos, Retina nativo ao parar (8 spp no Path).
-- **`Preview: Final (Cena)`**: usa exatamente os parâmetros do `scene.json` em Retina nativo.
+The top bar (right corner) and the bottom status bar have an explicit preview profile selector:
+- **`Preview: Light`**: shadows up to 512 px (4 layers), 16 fog steps, 1× scale (4 spp in Path) — maximum smoothness even when the Mac is busy with other renders.
+- **`Preview: Balanced`** *(default)*: shadows up to 1024 px (8 layers), 24 fog steps, native Retina when idle (8 spp in Path).
+- **`Preview: Final (Scene)`**: uses exactly the `scene.json` parameters at native Retina.
 
-Durante arrastes interativos (gizmo, `G`/`R`/`S` ou órbita), o viewport pula o passe `object` AOV e renderiza em escala 1× para manter resposta imediata sem fila; ao soltar o mouse, refina automaticamente para a resolução nativa com contorno âmbar.
+During interactive drags (gizmo, `G`/`R`/`S` or orbit), the viewport skips the `object` AOV pass and renders at 1× scale to stay responsive without queueing; when the mouse is released it automatically refines to native resolution with the amber outline.
 
-## Atalhos de Teclado e Mouse
+## Keyboard and mouse shortcuts
 
-### Navegação 3D
-- **Orbitar**: `Botão do meio` (ou `Alt + Botão esquerdo` no trackpad)
-- **Pan**: `Shift + Botão do meio` (ou `Alt + Shift + Botão esquerdo`)
+### 3D navigation
+- **Orbit**: `Middle button` (or `Alt + Left button` on a trackpad)
+- **Pan**: `Shift + Middle button` (or `Alt + Shift + Left button`)
 - **Zoom**: `Scroll`
-- **Vistas**: `1` Frente · `3` Lado · `7` Topo · `5` Perspectiva/Ortográfica · `F` Enquadrar seleção · ou clique direto nos eixos `+X/-X/+Y/-Y/+Z/-Z` do **Cubo de Navegação** no canto superior direito.
+- **Views**: `1` Front · `3` Side · `7` Top · `5` Perspective/Orthographic · `F` Frame selection · or click the `+X/-X/+Y/-Y/+Z/-Z` axes of the **Navigation Cube** in the top-right corner.
 
-### Modo Objeto
-- **Seleção exata por pixel**: clique sobre qualquer objeto (usa o passe `object` da GPU) com **contorno âmbar** de seleção; `Shift+Clique` para seleção múltipla.
-- **Transformação modal**: `G` Mover · `R` Rotacionar · `S` Escalar (ou arraste os eixos do gizmo 3D / toolbar lateral flutuante)
-  - `X` / `Y` / `Z` trava eixo; `Shift+X/Y/Z` trava plano
-  - Digite um número (ex.: `G`, `Z`, `1.5`, `Enter`) para precisão exata; `Esc` ou botão direito cancela
-- **Criação & Edição**: `Shift+A` Adicionar objeto · `Cmd/Ctrl+K` Command Palette · `Shift+D` Duplicar · `X`/`Del` Remover · `I` Inserir keyframe · `Cmd/Ctrl+Z` / `Cmd/Ctrl+Shift+Z` Undo/Redo · `Cmd/Ctrl+S` Salvar
-- **Layout & Preferências**: `T` Outliner · `N` Inspector · `` ` `` Dock inferior · `Cmd/Ctrl+Space` Viewport em tela cheia. O layout dos painéis, o grid 3D, a escala da UI (`90%–130%`) e o perfil de preview são salvos automaticamente em `~/.config/lampiao/ui_prefs.json`.
+### Object Mode
+- **Exact per-pixel selection**: click any object (uses the GPU `object` pass) for the **amber** selection outline; `Shift+Click` for multiple selection.
+- **Modal transform**: `G` Move · `R` Rotate · `S` Scale (or drag the axes of the 3D gizmo / floating side toolbar)
+  - `X` / `Y` / `Z` locks an axis; `Shift+X/Y/Z` locks a plane
+  - Type a number (e.g. `G`, `Z`, `1.5`, `Enter`) for exact values; `Esc` or right click cancels
+- **Create & edit**: `Shift+A` Add object · `Cmd/Ctrl+K` Command Palette · `Shift+D` Duplicate · `X`/`Del` Remove · `I` Insert keyframe · `Cmd/Ctrl+Z` / `Cmd/Ctrl+Shift+Z` Undo/Redo · `Cmd/Ctrl+S` Save
+- **Layout & preferences**: `T` Outliner · `N` Inspector · `` ` `` Bottom dock · `Cmd/Ctrl+Space` Full-screen viewport. The panel layout, the 3D grid, the UI scale (`90%–130%`) and the preview profile are saved automatically to `~/.config/lampiao/ui_prefs.json`.
 
-### Modo Edição de Malha (`Tab`)
-- **Sub-seleção**: `1` Vértices · `2` Arestas · `3` Faces · `A` Selecionar tudo/nada
-- **Operadores**: `E` Extrudar · `I` Inset · `Cmd/Ctrl+B` Bevel · `Cmd/Ctrl+R` Subdividir · `M` Soldar (Weld) · `U` UV Unwrap · `X`/`Del` Deletar faces · `Cmd/Ctrl+Z` Undo de malha · `↑`/`↓` mover seleção em Z
-- Ao sair com `Tab`, a malha editada é salva em `meshes/edit_obj_N.bin` (`prim: "raw"`) e atualizada na GPU.
+### Mesh Edit Mode (`Tab`)
+- **Sub-selection**: `1` Vertices · `2` Edges · `3` Faces · `A` Select all/none
+- **Operators**: `E` Extrude · `I` Inset · `Cmd/Ctrl+B` Bevel · `Cmd/Ctrl+R` Subdivide · `M` Weld · `U` UV Unwrap · `X`/`Del` Delete faces · `Cmd/Ctrl+Z` Mesh undo · `↑`/`↓` move the selection in Z
+- On leaving with `Tab`, the edited mesh is saved to `meshes/edit_obj_N.bin` (`prim: "raw"`) and updated on the GPU.
 
-## Painéis e Recursos
-- **Barra superior**: Arquivo (Novo/Abrir/Salvar/Importar GLB/OBJ/PLY/STL/USDA/FBX/Exportar), Modos (`Objeto`/`Edição`/`Pose`), Shading (`Wire`/`Raster`/`Path`/`AOV`), `Render / Vídeo`, `Bake UV`, Undo/Redo, `Grid`, `Preview` e escala da UI (`90%–130%`).
-- **Toolbar flutuante & Cubo de Navegação**: ferramentas rápidas à esquerda do viewport e cubo de eixos clicável no canto superior direito.
-- **Outliner (`T`)**: árvore de objetos, filtro, alternância de visibilidade e menu de contexto.
-- **Inspector (`N`)**: 5 abas compactas com seções recolhíveis, grades alinhadas e unidades (`m`, `°`, `W`) cobrindo 100% do motor (`Obj`, `Mods` com 24 modificadores, `Mat` Principled BSDF, `Rig` 16 constraints + drivers validados ao vivo, `Mundo` motor/AgX/bloom/outline/caustics/denoiser/AOV/compositor).
-- **Dock inferior (`` ` ``)**: `Timeline & Curvas`, `Nós (Shader / Geo)` (editor visual pan/zoom com fios Bezier), `Sequencer & Áudio` e `JSON & Console`.
-- **Barra de status (rodapé)**: objeto selecionado, atalhos rápidos, perfil de preview, GPU ativa, resolução física/DPI e FPS.
+## Panels and features
+- **Top bar**: File (New/Open/Save/Import GLB/OBJ/PLY/STL/USDA/FBX/Export), Modes (`Object`/`Edit`/`Pose`), Shading (`Wire`/`Raster`/`Path`/`AOV`), `Render / Video`, `Bake UV`, Undo/Redo, `Grid`, `Preview` and the UI scale (`90%–130%`).
+- **Floating toolbar & Navigation Cube**: quick tools on the left of the viewport and a clickable axis cube in the top-right corner.
+- **Outliner (`T`)**: object tree, filter, visibility toggle and context menu.
+- **Inspector (`N`)**: 5 compact tabs with collapsible sections, aligned grids and units (`m`, `°`, `W`) covering 100% of the engine (`Obj`, `Mods` with 24 modifiers, `Mat` Principled BSDF, `Rig` 16 constraints + live-validated drivers, `World` engine/AgX/bloom/outline/caustics/denoiser/AOV/compositor).
+- **Bottom dock (`` ` ``)**: `Timeline & Curves`, `Nodes (Shader / Geo)` (pan/zoom visual editor with Bézier wires), `Sequencer & Audio` and `JSON & Console`.
+- **Status bar (bottom)**: selected object, quick shortcuts, preview profile, active GPU, physical resolution/DPI and FPS.

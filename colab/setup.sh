@@ -1,5 +1,5 @@
 #!/bin/bash
-# VM do Colab: Vulkan da NVIDIA + Rust + build do lampião
+# Colab VM: NVIDIA Vulkan + Rust + Lampião build
 set -e
 cd /content
 if [ ! -f /tmp/nvgl/done ]; then

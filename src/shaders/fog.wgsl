@@ -1,4 +1,4 @@
-// ---------------------------------------------------------------- céu + névoa volumétrica (raymarch com luzes e sombras)
+// ---------------------------------------------------------------- sky + volumetric fog (raymarch with lights and shadows)
 @group(1) @binding(0) var t_color: texture_2d<f32>;
 @group(1) @binding(1) var t_depth: texture_depth_2d;
 @group(1) @binding(2) var t_fog: texture_2d<f32>;
@@ -14,7 +14,7 @@ fn vs(@builtin(vertex_index) i: u32) -> FsOut {
     return o;
 }
 
-fn ign(p: vec2f) -> f32 {   // ruído de gradiente intercalado (jitter dos passos)
+fn ign(p: vec2f) -> f32 {   // interleaved gradient noise (step jitter)
     return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))));
 }
 fn hg(c: f32, g: f32) -> f32 {
@@ -27,7 +27,7 @@ fn box_t(ro: vec3f, rd: vec3f, lo: vec3f, hi: vec3f) -> vec2f {
     let a = min(t0, t1); let b = max(t0, t1);
     return vec2f(max(max(a.x, a.y), a.z), min(min(b.x, b.y), b.z));
 }
-fn density(p: vec3f, nf: u32) -> vec4f {    // rgb espalhamento·dens, w extinção
+fn density(p: vec3f, nf: u32) -> vec4f {    // rgb scattering·density, w extinction
     var acc = vec4f(0.0);
     for (var k = 0u; k < nf; k++) {
         let f = fr.fogs[k];
@@ -40,7 +40,7 @@ fn density(p: vec3f, nf: u32) -> vec4f {    // rgb espalhamento·dens, w extinç
     return acc;
 }
 
-// reconstrói o raio do pixel (uv 0..1) a partir da profundidade (Z invertido)
+// rebuilds the pixel ray (uv 0..1) from depth (reversed Z)
 struct Ray { ro: vec3f, rd: vec3f, tmax: f32, sky: bool };
 fn ray_at(uv: vec2f, d: f32) -> Ray {
     let ndc = vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, max(d, 1e-7), 1.0);
@@ -54,7 +54,7 @@ fn ray_at(uv: vec2f, d: f32) -> Ray {
     return Ray(ro, rd, tmax, d <= 0.0);
 }
 
-// passe 1 (resolução reduzida): espalhamento acumulado (rgb) + transmitância (a)
+// pass 1 (reduced resolution): accumulated scattering (rgb) + transmittance (a)
 @fragment
 fn fs_scatter(i: FsOut) -> @location(0) vec4f {
     let dims = vec2i(textureDimensions(t_depth));
@@ -74,7 +74,7 @@ fn fs_scatter(i: FsOut) -> @location(0) vec4f {
     if (t1 <= t0) { return vec4f(0.0, 0.0, 0.0, 1.0); }
     let steps = max(u32(fr.misc.y), 4u);
     let dt = (t1 - t0) / f32(steps);
-    let j = ign(i.p.xy);   // padrão fixo: não cintila entre quadros
+    let j = ign(i.p.xy);   // fixed pattern: does not flicker between frames
     var T = 1.0;
     var S = vec3f(0.0);
     let nl_ = u32(fr.res.w);
@@ -117,7 +117,7 @@ fn fs_scatter(i: FsOut) -> @location(0) vec4f {
     return vec4f(S, T);
 }
 
-// passe 2 (resolução interna): céu + composição da névoa
+// pass 2 (internal resolution): sky + fog compositing
 @fragment
 fn fs(i: FsOut) -> @location(0) vec4f {
     let dims = vec2i(textureDimensions(t_depth));
@@ -130,7 +130,7 @@ fn fs(i: FsOut) -> @location(0) vec4f {
         col = textureLoad(t_color, pc, 0).rgb;
     }
     let fg = textureSampleLevel(t_fog, screen_smp, i.uv, 0.0);
-    // film transparente: o fundo sai com alfa 0 (o PNG pode ser composto por cima)
+    // transparent film: the background goes out with alpha 0 (the PNG can be composited on top)
     let a = select(1.0, 0.0, d <= 0.0 && fr.flags.x > 0.5);
     return vec4f(col * fg.a + fg.rgb, a);
 }

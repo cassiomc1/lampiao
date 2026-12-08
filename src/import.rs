@@ -1,16 +1,16 @@
-//! Importadores OBJ (+MTL), PLY e STL (item 1.8 do PLANO). Montam direto a malha poligonal (`mesh.rs`), com as faces
-//! de n lados do arquivo, para que `subdivision` e os outros modificadores vejam os quads originais.
-//! O comportamento segue os importadores do Blender 5 (conferido com arquivos exportados e reimportados por ele):
-//! - OBJ: Y para cima → Z para cima, (x, y, z) → (x, −z, y) (o Blender põe isso na rotação do objeto; aqui vai na
-//!   malha); vértices na indexação do arquivo; com `vn` as normais do arquivo valem (suave, quinas onde elas mudam),
-//!   sem `vn` o grupo `s` decide suave/chapado; `usemtl` vira `Face.mat`.
-//! - MTL: base = `Kd` (0.8), rugosidade = `Pr` ou 1 − √(Ns/1000) (sem `Ns`: 0 com `illum 2`, senão 1), metal = `Pm`
-//!   ou 1 com `illum` 3–8, alfa = `d` (o Blender ignora `Tr`), emissão = `Ke`; `map_Kd` (sRGB) e `map_Bump`/`bump`/
-//!   `norm` (como mapa de normais, como o Blender) entram; os outros mapas viram aviso.
-//! - PLY (ascii e binário): Z para cima, sem soldar; `nx ny nz` viram normais do arquivo (suave), senão chapado;
-//!   UV de `s t`/`u v`/`texture_u texture_v`.
-//! - STL (ascii e binário): Z para cima, vértices soldados pela posição exata, faces chapadas, sem UV.
-//! Arquivo de malha ausente ou quebrado é erro (com a linha, quando há); MTL ou textura ausente é aviso.
+//! OBJ (+MTL), PLY and STL importers. They build the polygon mesh (`mesh.rs`) directly, with the file's
+//! n-sided faces, so `subdivision` and the other modifiers see the original quads.
+//! The behavior follows Blender 5's importers (checked against files it exported and reimported):
+//! - OBJ: Y up → Z up, (x, y, z) → (x, −z, y) (Blender puts this in the object rotation; here it goes into the
+//!   mesh); vertices in the file's indexing; with `vn` the file normals apply (smooth, sharp edges where they change),
+//!   without `vn` the `s` group decides smooth/flat; `usemtl` becomes `Face.mat`.
+//! - MTL: base = `Kd` (0.8), roughness = `Pr` or 1 − √(Ns/1000) (without `Ns`: 0 with `illum 2`, else 1), metal = `Pm`
+//!   or 1 with `illum` 3–8, alpha = `d` (Blender ignores `Tr`), emission = `Ke`; `map_Kd` (sRGB) and `map_Bump`/`bump`/
+//!   `norm` (as a normal map, like Blender) are read; the other maps become warnings.
+//! - PLY (ascii and binary): Z up, no welding; `nx ny nz` become file normals (smooth), else flat;
+//!   UV from `s t`/`u v`/`texture_u texture_v`.
+//! - STL (ascii and binary): Z up, vertices welded by exact position, flat faces, no UV.
+//! A missing or broken mesh file is an error (with the line, when there is one); a missing MTL or texture is a warning.
 
 use crate::geom::{GlbImage, GlbMat};
 use crate::mesh::Mesh;
@@ -19,7 +19,7 @@ use glam::{Vec2, Vec3};
 use std::collections::HashMap;
 use std::path::Path;
 
-/// Malha importada: `Face.mat` 0 = sem material (o padrão da cena), k + 1 = `mats[k]`.
+/// Imported mesh: `Face.mat` 0 = no material (the scene default), k + 1 = `mats[k]`.
 pub struct Imported {
     pub mesh: Mesh,
     pub mats: Vec<GlbMat>,
@@ -56,8 +56,8 @@ pub fn load(path: &str, fmt: Fmt, up: Up) -> Result<Imported> {
         Fmt::Fbx => fbx(&b),
     }
     .with_context(|| format!("{path}"))?;
-    ensure!(!im.mesh.faces.is_empty(), "{path}: nenhuma face");
-    ensure!(im.mesh.pos.iter().all(|p| p.is_finite()), "{path}: posição não finita (nan/inf)");
+    ensure!(!im.mesh.faces.is_empty(), "{path}: no faces");
+    ensure!(im.mesh.pos.iter().all(|p| p.is_finite()), "{path}: non-finite position (nan/inf)");
     if up == Up::Y {
         let f = |p: Vec3| Vec3::new(p.x, -p.z, p.y);
         im.mesh.pos.iter_mut().for_each(|p| *p = f(*p));
@@ -67,7 +67,7 @@ pub fn load(path: &str, fmt: Fmt, up: Up) -> Result<Imported> {
     Ok(im)
 }
 
-/// Coordenada "generated" pela caixa da malha (como as primitivas e a malha bruta).
+/// "Generated" coordinate from the mesh box (like the primitives and the raw mesh).
 fn finish(m: &mut Mesh) {
     let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     for p in &m.pos {
@@ -78,7 +78,7 @@ fn finish(m: &mut Mesh) {
     m.gen = m.pos.iter().map(|p| (*p - lo) / d).collect();
 }
 
-/// Normais: as do arquivo (se todos os cantos têm) definem suave/quinas; senão, as faces decidem.
+/// Normals: the file's (if every corner has one) define smooth/sharp; otherwise the faces decide.
 fn normals(m: &mut Mesh, from_file: bool) {
     if from_file {
         m.corner_nrm.iter_mut().for_each(|n| *n = n.normalize_or_zero());
@@ -98,9 +98,9 @@ fn obj(text: &str, dir: &Path) -> Result<Imported> {
     let mut slot: HashMap<String, u32> = HashMap::new();
     let mut names: Vec<String> = Vec::new();
     let (mut cur, mut smooth, mut any_n) = (0u32, false, false);
-    // corners com vt/vn faltando: (vt, vn) por canto, resolvidos depois
+    // corners with missing vt/vn: (vt, vn) per corner, resolved later
     let mut corner_n: Vec<Option<Vec3>> = Vec::new();
-    // junta linhas continuadas com '\'
+    // joins lines continued with '\'
     let mut joined = String::new();
     let mut lines: Vec<(usize, String)> = Vec::new();
     for (k, l) in text.lines().enumerate() {
@@ -118,8 +118,8 @@ fn obj(text: &str, dir: &Path) -> Result<Imported> {
         let mut t = l.split_whitespace();
         let Some(kw) = t.next() else { continue };
         let num = |s: Option<&str>| -> Result<f32> {
-            let s = s.ok_or_else(|| anyhow!("linha {ln}: faltou número"))?;
-            s.parse::<f32>().map_err(|_| anyhow!("linha {ln}: número inválido \"{s}\""))
+            let s = s.ok_or_else(|| anyhow!("line {ln}: missing number"))?;
+            s.parse::<f32>().map_err(|_| anyhow!("line {ln}: invalid number \"{s}\""))
         };
         match kw {
             "v" => pos.push(Vec3::new(num(t.next())?, num(t.next())?, num(t.next())?)),
@@ -134,15 +134,15 @@ fn obj(text: &str, dir: &Path) -> Result<Imported> {
                     if s.is_empty() {
                         return Ok(None);
                     }
-                    let i: i64 = s.parse().map_err(|_| anyhow!("linha {ln}: índice inválido \"{s}\""))?;
+                    let i: i64 = s.parse().map_err(|_| anyhow!("line {ln}: invalid index \"{s}\""))?;
                     let r = if i > 0 { i - 1 } else { n as i64 + i };
-                    ensure!(i != 0 && r >= 0 && (r as usize) < n, "linha {ln}: {what} {i} não existe ({n} definidos)");
+                    ensure!(i != 0 && r >= 0 && (r as usize) < n, "line {ln}: {what} {i} does not exist ({n} defined)");
                     Ok(Some(r as usize))
                 };
                 let (mut vs, mut us, mut ns) = (Vec::new(), Vec::new(), Vec::new());
                 for c in t {
                     let mut p = c.split('/');
-                    let v = idx(p.next().unwrap_or(""), pos.len(), "vértice")?.ok_or_else(|| anyhow!("linha {ln}: canto sem vértice"))?;
+                    let v = idx(p.next().unwrap_or(""), pos.len(), "vertex")?.ok_or_else(|| anyhow!("line {ln}: corner without a vertex"))?;
                     let vt = idx(p.next().unwrap_or(""), uv.len(), "vt")?;
                     let vn = idx(p.next().unwrap_or(""), nrm.len(), "vn")?;
                     vs.push(v as u32);
@@ -150,7 +150,7 @@ fn obj(text: &str, dir: &Path) -> Result<Imported> {
                     ns.push(vn.map(|k| nrm[k]));
                 }
                 if vs.len() < 3 {
-                    warns.push(format!("linha {ln}: face com {} vértices ignorada", vs.len()));
+                    warns.push(format!("line {ln}: face with {} vertices ignored", vs.len()));
                     continue;
                 }
                 any_n |= ns.iter().any(|n| n.is_some());
@@ -166,7 +166,7 @@ fn obj(text: &str, dir: &Path) -> Result<Imported> {
                 });
             }
             "mtllib" => {
-                // como o Blender: a linha inteira é um nome (com espaços); se não existir, tenta cada palavra
+                // like Blender: the whole line is a name (with spaces); if it does not exist, try each word
                 let rest: Vec<&str> = t.collect();
                 let whole = rest.join(" ");
                 let files = if rest.len() > 1 && dir.join(slash(&whole)).is_file() { vec![whole] } else { rest.iter().map(|x| x.to_string()).collect() };
@@ -178,12 +178,12 @@ fn obj(text: &str, dir: &Path) -> Result<Imported> {
                     }
                 }
             }
-            _ => {} // o, g, l, p, mg, … não mudam a malha
+            _ => {} // o, g, l, p, mg, … do not change the mesh
         }
     }
     m.pos = pos;
-    // com algum `vn` no arquivo, as normais do arquivo valem (como no Blender, que vira tudo suave com normais
-    // próprias); canto sem `vn` fica com a normal da face
+    // with some `vn` in the file, the file normals apply (as in Blender, which makes everything smooth with custom
+    // normals); a corner without `vn` keeps the face normal
     let from_file = any_n;
     if from_file {
         let fnrm: Vec<Vec3> = (0..m.faces.len()).map(|f| m.face_normal(f)).collect();
@@ -195,13 +195,13 @@ fn obj(text: &str, dir: &Path) -> Result<Imported> {
         m.faces.iter_mut().for_each(|f| f.smooth = true);
     }
     normals(&mut m, from_file);
-    // materiais na ordem do primeiro `usemtl`; nome que o MTL não define vira material padrão (como no Blender)
+    // materials in order of first `usemtl`; a name the MTL does not define becomes the default material (as in Blender)
     let mut images: Vec<GlbImage> = Vec::new();
     let mut img_ix: HashMap<String, usize> = HashMap::new();
     let mut mats = Vec::new();
     for n in &names {
         let (mut gm, kd, bump) = lib.get(n).cloned().unwrap_or_else(|| {
-            warns.push(format!("material \"{n}\" não está no MTL"));
+            warns.push(format!("material \"{n}\" is not in the MTL"));
             (mtl_default(), None, None)
         });
         let mut tex = |p: &Option<String>| -> Option<usize> {
@@ -218,7 +218,7 @@ fn obj(text: &str, dir: &Path) -> Result<Imported> {
                     Some(images.len() - 1)
                 }
                 Err(e) => {
-                    warns.push(format!("textura {p}: {e}"));
+                    warns.push(format!("texture {p}: {e}"));
                     None
                 }
             }
@@ -226,7 +226,7 @@ fn obj(text: &str, dir: &Path) -> Result<Imported> {
         gm.base_tex = tex(&kd);
         gm.normal_tex = tex(&bump);
         if gm.base_tex.is_some() {
-            // a imagem substitui o Kd (no Blender ela liga na cor base)
+            // the image replaces Kd (in Blender it links to the base color)
             gm.base = [1.0, 1.0, 1.0, gm.base[3]];
         }
         mats.push(gm);
@@ -238,7 +238,7 @@ fn mtl_default() -> GlbMat {
     GlbMat { base: [0.8, 0.8, 0.8, 1.0], rough: 1.0, metal: 0.0, emit: [0.0; 3], base_tex: None, normal_tex: None, mr_tex: None, alpha_blend: false, alpha_mask: false, nearest: false }
 }
 
-/// Lê um MTL: nome → (material, map_Kd, mapa de normais).
+/// Reads an MTL: name → (material, map_Kd, normal map).
 fn mtl(text: &str, dir: &Path, lib: &mut HashMap<String, (GlbMat, Option<String>, Option<String>)>, warns: &mut Vec<String>) {
     struct Raw {
         kd: [f32; 3],
@@ -276,11 +276,11 @@ fn mtl(text: &str, dir: &Path, lib: &mut HashMap<String, (GlbMat, Option<String>
             "Pm" => r.pm = f(0),
             "d" => r.d = f(0).unwrap_or(1.0),
             "illum" => r.illum = rest.first().and_then(|s| s.parse().ok()).unwrap_or(-1),
-            // caminho da textura relativo à pasta do MTL
+            // texture path relative to the MTL folder
             "map_Kd" => r.map_kd = map_file(&rest).map(|f| dir.join(slash(&f)).to_string_lossy().to_string()),
             "map_Bump" | "map_bump" | "bump" | "norm" => r.bump = map_file(&rest).map(|f| dir.join(slash(&f)).to_string_lossy().to_string()),
             k if k.starts_with("map_") || k == "disp" || k == "decal" || k == "refl" => {
-                warns.push(format!("MTL: {k} ainda não entra (só map_Kd e map_Bump)"))
+                warns.push(format!("MTL: {k} is not supported yet (only map_Kd and map_Bump)"))
             }
             _ => {}
         }
@@ -308,18 +308,18 @@ fn mtl(text: &str, dir: &Path, lib: &mut HashMap<String, (GlbMat, Option<String>
     }
 }
 
-/// Separador do Windows (comum em modelos baixados) → `/`.
+/// Windows separator (common in downloaded models) → `/`.
 fn slash(p: &str) -> String {
     p.replace('\\', "/")
 }
 
-/// Nome do arquivo de um `map_*`, depois das opções (`-bm 0.5`, `-s 1 1 1`, …).
+/// File name of a `map_*`, after the options (`-bm 0.5`, `-s 1 1 1`, …).
 fn map_file(t: &[&str]) -> Option<String> {
     let mut k = 0;
     while k < t.len() && t[k].starts_with('-') {
         let n = match t[k] {
             "-o" | "-s" | "-t" => {
-                // 1 a 3 números
+                // 1 to 3 numbers
                 let mut j = k + 1;
                 while j < t.len() && j <= k + 3 && t[j].parse::<f32>().is_ok() {
                     j += 1;
@@ -359,7 +359,7 @@ impl Ty {
             "uint" | "uint32" => Ty::U32,
             "float" | "float32" => Ty::F32,
             "double" | "float64" => Ty::F64,
-            _ => bail!("tipo PLY desconhecido \"{s}\""),
+            _ => bail!("unknown PLY type \"{s}\""),
         })
     }
     fn size(self) -> usize {
@@ -375,7 +375,7 @@ impl Ty {
 struct Prop {
     name: String,
     ty: Ty,
-    /// tipo da contagem, se for lista
+    /// count type, if it is a list
     list: Option<Ty>,
 }
 
@@ -385,7 +385,7 @@ struct Elem {
     props: Vec<Prop>,
 }
 
-/// Leitor de valores: ascii (tokens) ou binário (bytes, com a ordem do arquivo).
+/// Value reader: ascii (tokens) or binary (bytes, in the file's byte order).
 enum Rd<'a> {
     Ascii { toks: std::str::SplitAsciiWhitespace<'a> },
     Bin { b: &'a [u8], o: usize, be: bool },
@@ -395,12 +395,12 @@ impl Rd<'_> {
     fn get(&mut self, ty: Ty) -> Result<f64> {
         match self {
             Rd::Ascii { toks } => {
-                let s = toks.next().ok_or_else(|| anyhow!("arquivo acabou antes do esperado"))?;
-                s.parse::<f64>().map_err(|_| anyhow!("valor inválido \"{s}\""))
+                let s = toks.next().ok_or_else(|| anyhow!("file ended earlier than expected"))?;
+                s.parse::<f64>().map_err(|_| anyhow!("invalid value \"{s}\""))
             }
             Rd::Bin { b, o, be } => {
                 let n = ty.size();
-                ensure!(*o + n <= b.len(), "arquivo acabou antes do esperado");
+                ensure!(*o + n <= b.len(), "file ended earlier than expected");
                 let mut a = [0u8; 8];
                 a[..n].copy_from_slice(&b[*o..*o + n]);
                 if *be {
@@ -429,64 +429,64 @@ impl Rd<'_> {
 }
 
 fn ply(b: &[u8]) -> Result<Imported> {
-    // cabeçalho em texto até "end_header\n"
-    let end = b.windows(10).position(|w| w == b"end_header").ok_or_else(|| anyhow!("PLY sem end_header"))?;
+    // text header up to "end_header\n"
+    let end = b.windows(10).position(|w| w == b"end_header").ok_or_else(|| anyhow!("PLY without end_header"))?;
     let mut body = end + 10;
     while body < b.len() && b[body] != b'\n' {
         body += 1;
     }
     body = (body + 1).min(b.len());
-    let head = std::str::from_utf8(&b[..end]).map_err(|_| anyhow!("cabeçalho PLY não é texto"))?;
+    let head = std::str::from_utf8(&b[..end]).map_err(|_| anyhow!("PLY header is not text"))?;
     let mut lines = head.lines().map(|l| l.trim());
-    ensure!(lines.next() == Some("ply"), "não é um PLY (falta \"ply\" na 1ª linha)");
+    ensure!(lines.next() == Some("ply"), "not a PLY (missing \"ply\" on the 1st line)");
     let mut fmt = None;
     let mut els: Vec<Elem> = Vec::new();
     for l in lines {
         let t: Vec<&str> = l.split_whitespace().collect();
         match t.as_slice() {
             ["format", f, ..] => fmt = Some(f.to_string()),
-            ["element", n, c] => els.push(Elem { name: n.to_string(), count: c.parse().map_err(|_| anyhow!("contagem inválida em \"{l}\""))?, props: Vec::new() }),
+            ["element", n, c] => els.push(Elem { name: n.to_string(), count: c.parse().map_err(|_| anyhow!("invalid count in \"{l}\""))?, props: Vec::new() }),
             ["property", "list", ct, it, n] => {
-                let e = els.last_mut().ok_or_else(|| anyhow!("property antes de element"))?;
+                let e = els.last_mut().ok_or_else(|| anyhow!("property before element"))?;
                 e.props.push(Prop { name: n.to_string(), ty: Ty::parse(it)?, list: Some(Ty::parse(ct)?) });
             }
             ["property", ty, n] => {
-                let e = els.last_mut().ok_or_else(|| anyhow!("property antes de element"))?;
+                let e = els.last_mut().ok_or_else(|| anyhow!("property before element"))?;
                 e.props.push(Prop { name: n.to_string(), ty: Ty::parse(ty)?, list: None });
             }
             [] | ["comment", ..] | ["obj_info", ..] => {}
-            _ => bail!("linha de cabeçalho PLY desconhecida \"{l}\""),
+            _ => bail!("unknown PLY header line \"{l}\""),
         }
     }
     let text;
     let mut rd = match fmt.as_deref() {
         Some("ascii") => {
-            text = std::str::from_utf8(&b[body..]).map_err(|_| anyhow!("PLY ascii com bytes inválidos"))?;
+            text = std::str::from_utf8(&b[body..]).map_err(|_| anyhow!("ascii PLY with invalid bytes"))?;
             Rd::Ascii { toks: text.split_ascii_whitespace() }
         }
         Some("binary_little_endian") => Rd::Bin { b: &b[body..], o: 0, be: false },
         Some("binary_big_endian") => Rd::Bin { b: &b[body..], o: 0, be: true },
-        f => bail!("formato PLY desconhecido {f:?}"),
+        f => bail!("unknown PLY format {f:?}"),
     };
     let mut m = Mesh::default();
     let mut warns = Vec::new();
     let (mut uvs, mut nrms): (Vec<Vec2>, Vec<Vec3>) = Default::default();
     let (mut has_uv, mut has_n) = (false, false);
     for e in &els {
-        // tamanho mínimo de um item: confere a contagem antes de alocar
+        // minimum size of an item: checks the count before allocating
         let min: usize = e.props.iter().map(|p| p.list.map_or(p.ty.size(), |c| c.size())).sum();
-        ensure!(e.count.saturating_mul(min) <= rd.left(), "elemento {} declara {} itens, mais do que o arquivo tem", e.name, e.count);
+        ensure!(e.count.saturating_mul(min) <= rd.left(), "element {} declares {} items, more than the file has", e.name, e.count);
         let find = |names: &[&str]| e.props.iter().position(|p| p.list.is_none() && names.contains(&p.name.as_str()));
         match e.name.as_str() {
             "vertex" => {
                 let ix = [find(&["x"]), find(&["y"]), find(&["z"])];
-                ensure!(ix.iter().all(|i| i.is_some()), "vertex sem x/y/z");
+                ensure!(ix.iter().all(|i| i.is_some()), "vertex without x/y/z");
                 let ni = [find(&["nx"]), find(&["ny"]), find(&["nz"])];
                 let ti = [find(&["s", "u", "texture_u", "texture_s"]), find(&["t", "v", "texture_v", "texture_t"])];
                 has_n = ni.iter().all(|i| i.is_some());
                 has_uv = ti.iter().all(|i| i.is_some());
                 if find(&["red", "r", "diffuse_red"]).is_some() {
-                    warns.push("PLY: cor por vértice ainda não entra".into());
+                    warns.push("PLY: per-vertex color is not supported yet".into());
                 }
                 m.pos.reserve(e.count.min(1 << 20));
                 let mut vals = vec![0f64; e.props.len()];
@@ -515,7 +515,7 @@ fn ply(b: &[u8]) -> Result<Imported> {
             }
             "face" => {
                 let li = e.props.iter().position(|p| p.list.is_some() && (p.name == "vertex_indices" || p.name == "vertex_index"));
-                let li = li.ok_or_else(|| anyhow!("face sem vertex_indices"))?;
+                let li = li.ok_or_else(|| anyhow!("face without vertex_indices"))?;
                 for fi in 0..e.count {
                     let mut vs: Vec<u32> = Vec::new();
                     for (k, p) in e.props.iter().enumerate() {
@@ -525,11 +525,11 @@ fn ply(b: &[u8]) -> Result<Imported> {
                             }
                             Some(ct) => {
                                 let n = rd.get(ct)?;
-                                ensure!(n >= 0.0 && n <= 1e6, "face {fi}: lista com {n} itens");
+                                ensure!(n >= 0.0 && n <= 1e6, "face {fi}: list with {n} items");
                                 for _ in 0..n as usize {
                                     let v = rd.get(p.ty)?;
                                     if k == li {
-                                        ensure!(v >= 0.0 && (v as usize) < m.pos.len(), "face {fi}: vértice {v} não existe ({} definidos)", m.pos.len());
+                                        ensure!(v >= 0.0 && (v as usize) < m.pos.len(), "face {fi}: vertex {v} does not exist ({} defined)", m.pos.len());
                                         vs.push(v as u32);
                                     }
                                 }
@@ -537,7 +537,7 @@ fn ply(b: &[u8]) -> Result<Imported> {
                         }
                     }
                     if vs.len() < 3 {
-                        warns.push(format!("face {fi} com {} vértices ignorada", vs.len()));
+                        warns.push(format!("face {fi} with {} vertices ignored", vs.len()));
                         continue;
                     }
                     let us: Vec<Vec2> = vs.iter().map(|&v| if has_uv { uvs[v as usize] } else { Vec2::ZERO }).collect();
@@ -546,7 +546,7 @@ fn ply(b: &[u8]) -> Result<Imported> {
                 }
             }
             _ => {
-                // elemento que não usamos (arestas, material…): só pula
+                // an element we do not use (edges, material…): just skip it
                 for _ in 0..e.count {
                     for p in &e.props {
                         match p.list {
@@ -555,7 +555,7 @@ fn ply(b: &[u8]) -> Result<Imported> {
                             }
                             Some(ct) => {
                                 let n = rd.get(ct)?;
-                                ensure!(n >= 0.0 && n <= 1e6, "elemento {}: lista com {n} itens", e.name);
+                                ensure!(n >= 0.0 && n <= 1e6, "element {}: list with {n} items", e.name);
                                 for _ in 0..n as usize {
                                     rd.get(p.ty)?;
                                 }
@@ -586,21 +586,21 @@ fn stl(b: &[u8]) -> Result<Imported> {
             tris.push([v(0), v(1), v(2)]);
         }
     } else {
-        let text = std::str::from_utf8(b).map_err(|_| anyhow!("STL binário com tamanho errado (nem ascii)"))?;
-        ensure!(text.trim_start().starts_with("solid"), "não é STL (nem binário de tamanho certo, nem ascii \"solid\")");
+        let text = std::str::from_utf8(b).map_err(|_| anyhow!("binary STL with the wrong size (and not ascii)"))?;
+        ensure!(text.trim_start().starts_with("solid"), "not an STL (neither binary of the right size nor ascii \"solid\")");
         let mut cur: Vec<Vec3> = Vec::new();
         for (k, l) in text.lines().enumerate() {
             let t: Vec<&str> = l.split_whitespace().collect();
             match t.first().copied() {
                 Some("vertex") => {
                     let g = |i: usize| -> Result<f32> {
-                        t.get(i).and_then(|s| s.parse().ok()).ok_or_else(|| anyhow!("linha {}: vertex inválido", k + 1))
+                        t.get(i).and_then(|s| s.parse().ok()).ok_or_else(|| anyhow!("line {}: invalid vertex", k + 1))
                     };
                     cur.push(Vec3::new(g(1)?, g(2)?, g(3)?));
                 }
                 Some("endfacet") => {
-                    ensure!(cur.len() >= 3, "linha {}: faceta com {} vértices", k + 1, cur.len());
-                    // faceta com mais de 3 vértices: leque
+                    ensure!(cur.len() >= 3, "line {}: facet with {} vertices", k + 1, cur.len());
+                    // facet with more than 3 vertices: fan
                     for i in 1..cur.len() - 1 {
                         tris.push([cur[0], cur[i], cur[i + 1]]);
                     }
@@ -612,10 +612,10 @@ fn stl(b: &[u8]) -> Result<Imported> {
     }
     let mut m = Mesh::default();
     let mut ix: HashMap<[u32; 3], u32> = HashMap::new();
-    // -0.0 e 0.0 são o mesmo ponto
+    // -0.0 and 0.0 are the same point
     let key = |p: Vec3| [(p.x + 0.0).to_bits(), (p.y + 0.0).to_bits(), (p.z + 0.0).to_bits()];
     for t in &tris {
-        ensure!(t.iter().all(|p| p.is_finite()), "vértice não finito");
+        ensure!(t.iter().all(|p| p.is_finite()), "non-finite vertex");
         let vs: Vec<u32> = t
             .iter()
             .map(|&p| {
@@ -631,7 +631,7 @@ fn stl(b: &[u8]) -> Result<Imported> {
     Ok(Imported { mesh: m, mats: Vec::new(), mat_names: Vec::new(), images: Vec::new(), warns: Vec::new() })
 }
 
-// ------------------------------------------------------------------ USD (.usda ASCII, item 1.9)
+// ------------------------------------------------------------------ USD (.usda ASCII)
 
 fn extract_bracket_floats(src: &str, key: &str) -> Option<Vec<f32>> {
     let pos = src.find(key)?;
@@ -668,10 +668,10 @@ fn extract_bracket_ints(src: &str, key: &str) -> Option<Vec<i32>> {
 }
 
 fn usda(text: &str) -> Result<Imported> {
-    ensure!(text.trim_start().starts_with("#usda"), "arquivo não começa com #usda");
-    let pts_f = extract_bracket_floats(text, "points").ok_or_else(|| anyhow!("USDA: sem array points"))?;
-    let counts = extract_bracket_ints(text, "faceVertexCounts").ok_or_else(|| anyhow!("USDA: sem faceVertexCounts"))?;
-    let indices = extract_bracket_ints(text, "faceVertexIndices").ok_or_else(|| anyhow!("USDA: sem faceVertexIndices"))?;
+    ensure!(text.trim_start().starts_with("#usda"), "file does not start with #usda");
+    let pts_f = extract_bracket_floats(text, "points").ok_or_else(|| anyhow!("USDA: no points array"))?;
+    let counts = extract_bracket_ints(text, "faceVertexCounts").ok_or_else(|| anyhow!("USDA: no faceVertexCounts"))?;
+    let indices = extract_bracket_ints(text, "faceVertexIndices").ok_or_else(|| anyhow!("USDA: no faceVertexIndices"))?;
     let uvs_f = extract_bracket_floats(text, "primvars:st").or_else(|| extract_bracket_floats(text, "st"));
     let nrms_f = extract_bracket_floats(text, "normals");
 
@@ -700,7 +700,7 @@ fn usda(text: &str) -> Result<Imported> {
         for k in 0..n {
             let ci = cursor + k;
             let vi = indices[ci].max(0) as usize;
-            ensure!(vi < m.pos.len(), "USDA: índice de vértice {vi} fora do intervalo");
+            ensure!(vi < m.pos.len(), "USDA: vertex index {vi} out of range");
             vs.push(vi as u32);
             let uv = if uvs.len() == indices.len() { uvs[ci] } else if vi < uvs.len() { uvs[vi] } else { Vec2::ZERO };
             let nrm = if nrms.len() == indices.len() { nrms[ci] } else if vi < nrms.len() { nrms[vi] } else { Vec3::ZERO };
@@ -714,7 +714,7 @@ fn usda(text: &str) -> Result<Imported> {
     Ok(Imported { mesh: m, mats: Vec::new(), mat_names: Vec::new(), images: Vec::new(), warns: Vec::new() })
 }
 
-// ------------------------------------------------------------------ FBX (ASCII, item 1.10)
+// ------------------------------------------------------------------ FBX (ASCII)
 
 fn extract_fbx_block_nums(src: &str, key: &str) -> Option<Vec<f64>> {
     let pos = src.find(key)?;
@@ -734,11 +734,11 @@ fn extract_fbx_block_nums(src: &str, key: &str) -> Option<Vec<f64>> {
 
 fn fbx(b: &[u8]) -> Result<Imported> {
     if b.starts_with(b"Kaydara FBX Binary") {
-        bail!("FBX binário detectado: converta para FBX ASCII ou glTF/OBJ (suporte ASCII nativo ativo)");
+        bail!("binary FBX detected: convert to ASCII FBX or glTF/OBJ (native ASCII support is enabled)");
     }
-    let text = std::str::from_utf8(b).map_err(|_| anyhow!("FBX: codificação inválida"))?;
-    let verts = extract_fbx_block_nums(text, "Vertices:").ok_or_else(|| anyhow!("FBX: bloco Vertices não encontrado"))?;
-    let polys = extract_fbx_block_nums(text, "PolygonVertexIndex:").ok_or_else(|| anyhow!("FBX: bloco PolygonVertexIndex não encontrado"))?;
+    let text = std::str::from_utf8(b).map_err(|_| anyhow!("FBX: invalid encoding"))?;
+    let verts = extract_fbx_block_nums(text, "Vertices:").ok_or_else(|| anyhow!("FBX: Vertices block not found"))?;
+    let polys = extract_fbx_block_nums(text, "PolygonVertexIndex:").ok_or_else(|| anyhow!("FBX: PolygonVertexIndex block not found"))?;
     let uvs_raw = extract_fbx_block_nums(text, "UV:");
     let uvs: Vec<Vec2> = uvs_raw
         .map(|v| v.chunks_exact(2).map(|c| Vec2::new(c[0] as f32, 1.0 - c[1] as f32)).collect())
@@ -755,7 +755,7 @@ fn fbx(b: &[u8]) -> Result<Imported> {
         let idx_i = raw.round() as i32;
         let end_face = idx_i < 0;
         let vi = if end_face { (!idx_i) as usize } else { idx_i as usize };
-        ensure!(vi < m.pos.len(), "FBX: índice de vértice {vi} fora do intervalo");
+        ensure!(vi < m.pos.len(), "FBX: vertex index {vi} out of range");
         cur_vs.push(vi as u32);
         let uv = uvs.get(corner_i).or_else(|| uvs.get(vi)).copied().unwrap_or(Vec2::ZERO);
         cur_us.push(uv);
@@ -778,7 +778,7 @@ mod usda_fbx_tests {
     use super::*;
 
     #[test]
-    fn importa_usda_e_fbx_ascii() {
+    fn imports_ascii_usda_and_fbx() {
         let u = r#"#usda 1.0
 def Mesh "Quad" {
     int[] faceVertexCounts = [4]
@@ -817,14 +817,14 @@ mod tests {
     fn sizes(m: &Mesh) -> Vec<u32> {
         m.faces.iter().map(|f| f.len).collect()
     }
-    /// A malha modelada no Blender (os arquivos em tests/import foram exportados dela pelo Blender 5.3).
+    /// The mesh modeled in Blender (the files in tests/import were exported from it by Blender 5.3).
     const ORIG: [[f32; 3]; 9] = [[0., 0., 0.], [2., 0., 0.], [2., 1., 0.], [0., 1., 0.], [0., 0., 3.], [2., 0., 3.], [2., 1., 3.], [0., 1., 3.], [1., -1., 1.5]];
 
     #[test]
-    fn obj_bate_com_o_blender() {
+    fn obj_matches_blender() {
         let im = ld("a.obj", Fmt::Obj, Up::Y);
         let m = &im.mesh;
-        // o Blender reimporta 9 vértices e 9 faces (quads, triângulos) na ordem do arquivo; Y para cima → Z
+        // Blender reimports 9 vertices and 9 faces (quads, triangles) in file order; Y up → Z
         assert_eq!(m.pos.len(), 9);
         assert_eq!(sizes(m), vec![4, 3, 3, 3, 3, 4, 4, 4, 4]);
         for (p, o) in m.pos.iter().zip(ORIG) {
@@ -832,22 +832,22 @@ mod tests {
         }
         assert_eq!(m.faces.iter().map(|f| f.mat).collect::<Vec<_>>(), vec![1, 1, 1, 1, 1, 1, 1, 1, 2]);
         assert_eq!(im.mat_names, vec!["m0", "m1"]);
-        // Principled do Blender depois de importar: m0 (0.8, 0.1, 0.1) rugosidade 0.3; m1 rugosidade 0.7 metal 1
+        // Blender's Principled after import: m0 (0.8, 0.1, 0.1) roughness 0.3; m1 roughness 0.7 metal 1
         let (a, b) = (&im.mats[0], &im.mats[1]);
         assert_eq!(a.base, [0.8, 0.1, 0.1, 1.0]);
         assert!((a.rough - 0.3).abs() < 1e-4 && a.metal == 0.0);
         assert!((b.rough - 0.7).abs() < 1e-4 && b.metal == 1.0);
-        // UV com origem em cima
+        // UV with the origin at the top
         assert_eq!(m.corner_uv[0], Vec2::new(0.0, 1.0));
         assert_eq!(m.corner_uv[2], Vec2::new(1.0, 0.0));
-        // normais do arquivo: base para baixo, topo para cima (já em Z)
+        // file normals: base down, top up (already in Z)
         assert!(m.corner_nrm[0].distance(-Vec3::Z) < 1e-4);
         assert!(m.corner_nrm[m.faces[8].start as usize].distance(Vec3::Z) < 1e-4);
         assert!(m.validate().is_ok());
     }
 
     #[test]
-    fn mtl_segue_as_regras_do_blender() {
+    fn mtl_follows_blender_rules() {
         let im = ld("u.obj", Fmt::Obj, Up::Y);
         let exp = std::fs::read_to_string(format!("{D}/u.expect")).unwrap();
         for l in exp.lines() {
@@ -855,7 +855,7 @@ mod tests {
             let k = im.mat_names.iter().position(|n| n == t[0]).unwrap();
             let g = &im.mats[k];
             let f = |i: usize| t[i].parse::<f32>().unwrap();
-            assert!((g.rough - f(1)).abs() < 1e-3, "{}: rugosidade {} ≠ {}", t[0], g.rough, f(1));
+            assert!((g.rough - f(1)).abs() < 1e-3, "{}: roughness {} ≠ {}", t[0], g.rough, f(1));
             assert_eq!(g.metal, f(2), "{}: metal", t[0]);
             assert_eq!(g.base[3], f(3), "{}: alfa", t[0]);
             assert_eq!(g.alpha_blend, f(3) < 1.0);
@@ -865,16 +865,16 @@ mod tests {
     }
 
     #[test]
-    fn grupos_s_decidem_suave() {
+    fn s_groups_decide_smoothing() {
         let im = ld("s.obj", Fmt::Obj, Up::Y);
         assert_eq!(im.mesh.faces.iter().map(|f| f.smooth).collect::<Vec<_>>(), vec![true, true, false]);
     }
 
     #[test]
-    fn ply_e_stl_batem_com_o_blender() {
+    fn ply_and_stl_match_blender() {
         for f in ["a.ply", "ab.ply"] {
             let m = ld(f, Fmt::Ply, Up::Z).mesh;
-            // o Blender não solda o PLY: 21 vértices (um por UV), 9 faces, chapadas sem normais no arquivo
+            // Blender does not weld the PLY: 21 vertices (one per UV), 9 faces, flat without normals in the file
             assert_eq!(m.pos.len(), 21, "{f}");
             assert_eq!(sizes(&m), vec![4, 4, 3, 3, 3, 3, 4, 4, 4], "{f}");
             assert_eq!(&m.pos[..8].iter().map(|p| p.to_array()).collect::<Vec<_>>(), &[[0., 0., 0.], [0., 1., 0.], [2., 1., 0.], [2., 0., 0.], [0., 0., 3.], [2., 0., 3.], [2., 1., 3.], [0., 1., 3.]]);
@@ -882,10 +882,10 @@ mod tests {
         }
         let a = ld("a.ply", Fmt::Ply, Up::Z).mesh;
         let b = ld("ab.ply", Fmt::Ply, Up::Z).mesh;
-        assert_eq!(a, b, "ascii e binário dão a mesma malha");
+        assert_eq!(a, b, "ascii and binary give the same mesh");
         for f in ["a.stl", "ab.stl"] {
             let m = ld(f, Fmt::Stl, Up::Z).mesh;
-            // soldado: 9 vértices, 14 triângulos
+            // welded: 9 vertices, 14 triangles
             assert_eq!(m.pos.len(), 9, "{f}");
             assert_eq!(m.faces.len(), 14, "{f}");
             let mut p: Vec<[f32; 3]> = m.pos.iter().map(|p| p.to_array()).collect();
@@ -894,22 +894,22 @@ mod tests {
             srt(&mut p);
             srt(&mut o);
             assert_eq!(p, o, "{f}");
-            assert_eq!(m.topo().boundary_edges(), 0, "{f}: fechado");
+            assert_eq!(m.topo().boundary_edges(), 0, "{f}: closed");
         }
     }
 
     #[test]
-    fn ply_com_normais_fica_suave() {
+    fn ply_with_normals_is_smooth() {
         let im = ld("n.ply", Fmt::Ply, Up::Z);
         assert!(im.mesh.faces[0].smooth);
         assert!(im.mesh.corner_nrm[2].distance(Vec3::new(0.6, 0.0, 0.8)) < 1e-5);
-        assert!(im.warns.iter().any(|w| w.contains("cor por vértice")));
+        assert!(im.warns.iter().any(|w| w.contains("per-vertex color")));
     }
 
     #[test]
-    fn arquivos_da_cena_dourada_batem_com_o_blender() {
-        // contagens, caixa e o vértice mais à frente (−Y) depois de importar no Blender 5.3
-        let g = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/importar");
+    fn golden_scene_files_match_blender() {
+        // counts, box and the frontmost vertex (−Y) after importing in Blender 5.3
+        let g = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/import");
         let casos: [(&str, Fmt, Up, usize, usize, [f32; 3], [f32; 3], [f32; 3]); 3] = [
             ("macaco.stl", Fmt::Stl, Up::Z, 505, 968, [-0.547, -0.341, -0.394], [0.547, 0.341, 0.394], [0.081, -0.341, 0.247]),
             ("toro.obj", Fmt::Obj, Up::Y, 392, 390, [-0.95, -0.95, -0.7], [0.95, 0.95, 0.25], [-0.25, -0.25, -0.7]),
@@ -920,11 +920,11 @@ mod tests {
             assert_eq!((m.pos.len(), m.faces.len()), (nv, nf), "{f}");
             let a = m.pos.iter().fold(Vec3::splat(f32::MAX), |a, p| a.min(*p));
             let b = m.pos.iter().fold(Vec3::splat(f32::MIN), |a, p| a.max(*p));
-            assert!(a.distance(Vec3::from(lo)) < 2e-3 && b.distance(Vec3::from(hi)) < 2e-3, "{f}: caixa {a} {b}");
+            assert!(a.distance(Vec3::from(lo)) < 2e-3 && b.distance(Vec3::from(hi)) < 2e-3, "{f}: box {a} {b}");
         }
         let m = load(&format!("{g}/macaco.stl"), Fmt::Stl, Up::Z).unwrap().mesh;
-        let nariz = m.pos.iter().copied().min_by(|a, b| a.y.partial_cmp(&b.y).unwrap()).unwrap();
-        assert!(nariz.y < -0.34 && nariz.z > 0.2, "o macaco olha para −Y, em pé: {nariz}");
+        let nose = m.pos.iter().copied().min_by(|a, b| a.y.partial_cmp(&b.y).unwrap()).unwrap();
+        assert!(nose.y < -0.34 && nose.z > 0.2, "the monkey looks towards −Y, upright: {nose}");
     }
 
     fn tmp(name: &str, b: &[u8]) -> String {
@@ -936,27 +936,27 @@ mod tests {
     }
 
     #[test]
-    fn obj_aceita_variacoes() {
-        // CRLF, continuação, índices negativos, v//vn, sem vt, n-ágono, vértice com cor
+    fn obj_accepts_variants() {
+        // CRLF, continuation, negative indices, v//vn, no vt, n-gon, vertex with color
         let s = "v 0 0 0 1 0 0\r\nv 1 0 0\r\nv 1 1 0\r\nv 0.5 1.5 0\r\nv 0 1 \\\n 0\r\nvn 0 1 0\r\nf -5//1 -4//1 -3//1 -2//1 -1//1\r\nf 1 2 3\r\n";
         let im = load(&tmp("v.obj", s.as_bytes()), Fmt::Obj, Up::Y).unwrap();
         assert_eq!(sizes(&im.mesh), vec![5, 3]);
         assert_eq!(im.mesh.pos[4], Vec3::new(0.0, 0.0, 1.0));
-        // algum vn no arquivo: tudo suave com as normais do arquivo; canto sem vn fica com a normal da face
-        // (face cujos cantos têm todos a normal da face volta a ser chapada: dá a mesma imagem)
+        // some vn in the file: everything smooth with the file normals; a corner without vn keeps the face normal
+        // (a face whose corners all have the face normal becomes flat again: it gives the same image)
         assert!(im.mesh.faces[0].smooth);
-        assert!(im.mesh.corner_nrm[0].distance(Vec3::Z) < 1e-5, "vn 0 1 0 com Y para cima vira +Z");
-        assert!(im.mesh.corner_nrm[5].distance(Vec3::NEG_Y) < 1e-5, "face no plano XY do arquivo → normal −Y");
+        assert!(im.mesh.corner_nrm[0].distance(Vec3::Z) < 1e-5, "vn 0 1 0 with Y up becomes +Z");
+        assert!(im.mesh.corner_nrm[5].distance(Vec3::NEG_Y) < 1e-5, "face on the file's XY plane → normal −Y");
         assert_eq!(im.mesh.faces[0].mat, 0);
     }
 
     #[test]
-    fn arquivo_ruim_e_erro_sem_panico() {
+    fn bad_file_is_an_error_without_panic() {
         let bad: [(&str, &[u8], Fmt); 9] = [
             ("i.obj", b"v 0 0 0\nv 1 0 0\nf 1 2 3\n", Fmt::Obj),
             ("z.obj", b"v 0 0 0\nf 0 1 1\n", Fmt::Obj),
             ("n.obj", b"v 0 0 x\n", Fmt::Obj),
-            ("e.obj", b"# nada\n", Fmt::Obj),
+            ("e.obj", b"# nothing\n", Fmt::Obj),
             ("c.ply", b"ply\nformat binary_little_endian 1.0\nelement vertex 1000000000\nproperty float x\nproperty float y\nproperty float z\nend_header\n\0\0\0\0", Fmt::Ply),
             ("t.ply", b"ply\nformat ascii 1.0\nelement vertex 2\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n3 0 1 7\n", Fmt::Ply),
             ("h.ply", b"plyx\n", Fmt::Ply),
@@ -964,50 +964,50 @@ mod tests {
             ("a.stl", b"solid x\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0\nendloop\nendfacet\n", Fmt::Stl),
         ];
         for (n, b, f) in bad {
-            assert!(load(&tmp(n, b), f, Up::Z).is_err(), "{n} deveria falhar");
+            assert!(load(&tmp(n, b), f, Up::Z).is_err(), "{n} should fail");
         }
-        assert!(load("/nao/existe.obj", Fmt::Obj, Up::Y).is_err());
+        assert!(load("/does/not/exist.obj", Fmt::Obj, Up::Y).is_err());
         assert!(load(&tmp("nan.obj", b"v nan 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"), Fmt::Obj, Up::Y).is_err());
         assert!(load(&tmp("inf.ply", b"ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\ninf 0 0\n1 0 0\n0 1 0\n3 0 1 2\n"), Fmt::Ply, Up::Z).is_err());
         let e = format!("{:#}", load(&tmp("i2.obj", b"v 0 0 0\nv 1 0 0\nf 1 2 3\n"), Fmt::Obj, Up::Y).err().unwrap());
-        assert!(e.contains("linha 3"), "{e}");
+        assert!(e.contains("line 3"), "{e}");
     }
 
     #[test]
-    fn mtl_e_textura_faltando_viram_aviso() {
+    fn missing_mtl_and_texture_become_warnings() {
         let d = std::env::temp_dir().join(format!("lampiao_import_m{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("m.mtl"), "newmtl x\nKd 1 0 0\nmap_Kd -s 2 2 1 nao existe.png\nmap_Ks k.png\n").unwrap();
-        std::fs::write(d.join("m.obj"), "mtllib m.mtl falta.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl x\nf 1 2 3\nusemtl y\nf 1 3 2\n").unwrap();
+        std::fs::write(d.join("m.mtl"), "newmtl x\nKd 1 0 0\nmap_Kd -s 2 2 1 does not exist.png\nmap_Ks k.png\n").unwrap();
+        std::fs::write(d.join("m.obj"), "mtllib m.mtl missing.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl x\nf 1 2 3\nusemtl y\nf 1 3 2\n").unwrap();
         let im = load(d.join("m.obj").to_str().unwrap(), Fmt::Obj, Up::Y).unwrap();
         let w = im.warns.join("|");
-        assert!(w.contains("falta.mtl") && w.contains("nao existe.png") && w.contains("map_Ks") && w.contains("\"y\""), "{w}");
-        assert_eq!(im.mats[0].base, [1.0, 0.0, 0.0, 1.0], "sem a textura, o Kd fica");
-        assert_eq!(im.mats[1].base, [0.8, 0.8, 0.8, 1.0], "nome fora do MTL: material padrão do Blender");
+        assert!(w.contains("missing.mtl") && w.contains("does not exist.png") && w.contains("map_Ks") && w.contains("\"y\""), "{w}");
+        assert_eq!(im.mats[0].base, [1.0, 0.0, 0.0, 1.0], "without the texture, Kd stays");
+        assert_eq!(im.mats[1].base, [0.8, 0.8, 0.8, 1.0], "name not in the MTL: Blender's default material");
     }
 
     #[test]
-    fn mtllib_com_espaco_e_textura_na_pasta_do_mtl() {
+    fn mtllib_with_space_and_texture_in_the_mtl_folder() {
         let d = std::env::temp_dir().join(format!("lampiao_import_t{}", std::process::id()));
         std::fs::create_dir_all(d.join("mat/tex")).unwrap();
         image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255])).save(d.join("mat/tex/c.png")).unwrap();
-        // como o Blender: a linha inteira do mtllib é o nome; a textura é relativa ao MTL; `\` vira `/`
+        // like Blender: the whole mtllib line is the name; the texture is relative to the MTL; `\` becomes `/`
         std::fs::write(d.join("mat/meu mat.mtl"), "newmtl x\nmap_Kd tex\\c.png\n").unwrap();
         std::fs::write(d.join("o.obj"), "mtllib mat/meu mat.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nusemtl x\nf 1/1 2/1 3/1\n").unwrap();
         let im = load(d.join("o.obj").to_str().unwrap(), Fmt::Obj, Up::Y).unwrap();
         assert!(im.warns.is_empty(), "{:?}", im.warns);
         assert_eq!(im.mats[0].base_tex, Some(0));
         assert_eq!(&im.images[0].rgba[..4], &[10, 20, 30, 255]);
-        assert_eq!(im.mats[0].base, [1.0, 1.0, 1.0, 1.0], "a imagem substitui o Kd");
+        assert_eq!(im.mats[0].base, [1.0, 1.0, 1.0, 1.0], "the image replaces Kd");
     }
 
     #[test]
-    fn materiais_sobrevivem_aos_modificadores() {
-        let g = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/importar/toro.obj");
+    fn materials_survive_the_modifiers() {
+        let g = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/import/toro.obj");
         let mut m = load(g, Fmt::Obj, Up::Y).unwrap().mesh;
         let sub: crate::modifiers::Modifier = serde_json::from_str(r#"{"type": "subdivision", "levels": 1}"#).unwrap();
         crate::modifiers::apply(&mut m, &[sub]).unwrap();
-        // toro (material 1, 384 quads) e caixa (material 2, 6 quads): cada quad vira 4
+        // torus (material 1, 384 quads) and box (material 2, 6 quads): each quad becomes 4
         assert_eq!(m.mat_slots(), vec![1, 2]);
         let n = |k: u32| m.faces.iter().filter(|f| f.mat == k).count();
         assert_eq!((n(1), n(2)), (384 * 4, 6 * 4));
@@ -1016,7 +1016,7 @@ mod tests {
     }
 
     #[test]
-    fn opcoes_do_map() {
+    fn map_options() {
         assert_eq!(map_file(&["-bm", "0.5", "a b.png"]), Some("a b.png".into()));
         assert_eq!(map_file(&["-s", "1", "2", "x.png"]), Some("x.png".into()));
         assert_eq!(map_file(&["-o", "1", "2", "3", "-mm", "0", "1", "y", "z.png"]), Some("y z.png".into()));

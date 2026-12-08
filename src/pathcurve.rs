@@ -1,5 +1,5 @@
-//! Objetos de curva (item 2.4 do PLANO): Bézier cúbica / polilinha com parametrização por comprimento de arco,
-//! tangente, tilt e raio. Base para `follow_path`/`clamp_to` (2.2) e curvas em Geometry Nodes (5.4).
+//! Curve objects: cubic Bézier / polyline with arc-length parametrization,
+//! tangent, tilt and radius. Base for `follow_path`/`clamp_to` and curves in Geometry Nodes.
 
 use glam::{Quat, Vec3};
 use serde::Deserialize;
@@ -45,14 +45,14 @@ pub struct PathCurve {
     pub pts: Vec<BezPt>,
     pub cyclic: bool,
     pub resolution: usize,
-    /// pontos pré-amostrados ao longo da curva + comprimento acumulado
+    /// points pre-sampled along the curve + accumulated length
     samples: Vec<(f32, Vec3, Vec3, f32, f32)>,
     total_len: f32,
 }
 
 impl PathCurve {
     pub fn from_input(raw: &[CurvePtIn], cyclic: bool, resolution: u32) -> anyhow::Result<Self> {
-        anyhow::ensure!(raw.len() >= 2, "curva precisa de pelo menos 2 pontos");
+        anyhow::ensure!(raw.len() >= 2, "a curve needs at least 2 points");
         let n = raw.len();
         let cos: Vec<Vec3> = raw
             .iter()
@@ -106,7 +106,7 @@ impl PathCurve {
         self.total_len
     }
 
-    /// Avalia a curva por fração uniforme de comprimento de arco `u` em `[0, 1]` (cicla se `cyclic`).
+    /// Evaluates the curve at a uniform arc-length fraction `u` in `[0, 1]` (wraps if `cyclic`).
     pub fn sample_factor(&self, u: f32) -> CurveSample {
         let u = if self.cyclic { u.rem_euclid(1.0) } else { u.clamp(0.0, 1.0) };
         let target = u * self.total_len;
@@ -132,7 +132,7 @@ impl PathCurve {
         CurveSample { pos, tangent, normal, tilt, radius }
     }
 
-    /// Ponto mais próximo na curva ao ponto `p` (espaço local da curva).
+    /// Closest point on the curve to `p` (curve local space).
     pub fn closest_point(&self, p: Vec3) -> CurveSample {
         let mut best_d2 = f32::MAX;
         let mut best_u = 0.0f32;
@@ -166,7 +166,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn curva_linear_tem_comprimento_e_parametrizacao_uniforme() {
+    fn linear_curve_has_length_and_uniform_parametrization() {
         let c = PathCurve::from_input(
             &[
                 CurvePtIn::Full { co: [0.0, 0.0, 0.0], left: Some([0.0, 0.0, 0.0]), right: Some([1.0, 0.0, 0.0]), tilt: 0.0, radius: 1.0 },
@@ -184,7 +184,7 @@ mod tests {
     }
 
     #[test]
-    fn curva_ciclica_e_ponto_mais_proximo() {
+    fn cyclic_curve_and_closest_point() {
         let c = PathCurve::from_input(
             &[
                 CurvePtIn::Simple([1.0, 0.0, 0.0]),

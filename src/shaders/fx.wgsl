@@ -1,9 +1,9 @@
-// ---------------------------------------------------------------- efeitos de câmera: acúmulo (borrão de movimento), profundidade de campo, contorno
+// ---------------------------------------------------------------- camera effects: accumulation (motion blur), depth of field, outline
 struct Fx {
-    prm: vec4f,   // x peso do acúmulo, y near da câmera, z largura do contorno (px), w limiar do contorno (0 = sem contorno)
-    dof: vec4f,   // x distância de foco, y escala do CoC (px·m), z CoC máximo (px), w liga (1/0)
-    ink: vec4f,   // cor do contorno
-    res: vec4f,   // largura, altura, 1/largura, 1/altura
+    prm: vec4f,   // x accumulation weight, y camera near, z outline width (px), w outline threshold (0 = no outline)
+    dof: vec4f,   // x focus distance, y CoC scale (px·m), z max CoC (px), w enabled (1/0)
+    ink: vec4f,   // outline color
+    res: vec4f,   // width, height, 1/width, 1/height
 };
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var dep: texture_depth_2d;
@@ -25,7 +25,7 @@ fn fs_acc(i: FsOut) -> @location(0) vec4f {
     return vec4f(textureSampleLevel(src, smp, i.uv, 0.0).rgb * fx.prm.x, 1.0);
 }
 
-// profundidade linear (m) a partir do Z invertido infinito
+// linear depth (m) from infinite reversed Z
 fn zlin(pc: vec2i) -> f32 {
     let dims = vec2i(textureDimensions(dep));
     let d = textureLoad(dep, clamp(pc, vec2i(0), dims - 1), 0);
@@ -55,7 +55,7 @@ fn fs_fx(i: FsOut) -> @location(0) vec4f {
                 let q = pc + vec2i(round(vec2f(cos(a), sin(a)) * r));
                 let zs = zlin(q);
                 var cs = coc(zs);
-                if (zs > zc) { cs = min(cs, cc); }   // fundo não vaza sobre a frente
+                if (zs > zc) { cs = min(cs, cc); }   // background does not bleed over the foreground
                 let w = clamp(cs * 0.5 - r + 1.0, 0.0, 1.0);
                 acc += textureLoad(src, clamp(q, vec2i(0), vec2i(fx.res.xy) - 1), 0).rgb * w;
                 wsum += w;
@@ -63,7 +63,7 @@ fn fs_fx(i: FsOut) -> @location(0) vec4f {
             col = acc / wsum;
         }
     }
-    if (fx.prm.w > 0.0) {   // contorno de tinta: descontinuidade de profundidade
+    if (fx.prm.w > 0.0) {   // ink outline: depth discontinuity
         let o = i32(max(fx.prm.z, 1.0));
         var e = 0.0;
         for (var k = 0; k < 4; k++) {

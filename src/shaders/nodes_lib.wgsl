@@ -1,26 +1,26 @@
-// ---------------------------------------------------------------- nós de material (biblioteca comum ao raster e ao path)
-// Sem derivadas de tela nem amostragem implícita: roda também no compute do path tracer. O código de cada grafo é gerado
-// em src/nodes.rs e chama estas funções; cada motor fornece n_img (amostra uma textura do material).
+// ---------------------------------------------------------------- material nodes (library shared by raster and path)
+// No screen derivatives or implicit sampling: it also runs in the path tracer's compute. Each graph's code is generated
+// in src/nodes.rs and calls these functions; each engine provides n_img (samples a material texture).
 struct NCtx {
-    gen: vec3f,    // coordenada "generated" (caixa do objeto 0..1)
-    obj: vec3f,    // posição no objeto
+    gen: vec3f,    // "generated" coordinate (object box 0..1)
+    obj: vec3f,    // position in the object
     uv: vec2f,
-    wpos: vec3f,   // posição no mundo
-    n: vec3f,      // normal de sombreamento (mundo, virada para a câmera)
-    ng: vec3f,     // normal geométrica (true normal)
-    v: vec3f,      // direção para o observador
-    t: f32,        // tempo (s)
-    mi: u32,       // índice do material
-    duvx: vec2f,   // derivadas de tela do UV (só raster; 0 no path)
+    wpos: vec3f,   // position in the world
+    n: vec3f,      // shading normal (world, facing the camera)
+    ng: vec3f,     // geometric normal (true normal)
+    v: vec3f,      // direction to the viewer
+    t: f32,        // time (s)
+    mi: u32,       // material index
+    duvx: vec2f,   // screen derivatives of the UV (raster only; 0 in path)
     duvy: vec2f,
-    obj_loc: vec3f, // posição do objeto no mundo
-    obj_id: f32,    // índice do objeto
-    backfacing: f32, // 0 frente, 1 verso
+    obj_loc: vec3f, // object position in the world
+    obj_id: f32,    // object index
+    backfacing: f32, // 0 front, 1 back
     ray_flags: u32,  // bits: 1 cam, 2 shadow, 4 diffuse, 8 glossy, 16 singular
-    ray_len: f32,    // distância percorrida pelo raio
-    ray_depth: f32,  // profundidade de rebatimentos
-    t_dir: vec3f,    // tangente da superfície (espaço do mundo)
-    b_dir: vec3f,    // bitangente da superfície (espaço do mundo)
+    ray_len: f32,    // distance traveled by the ray
+    ray_depth: f32,  // bounce depth
+    t_dir: vec3f,    // surface tangent (world space)
+    b_dir: vec3f,    // surface bitangent (world space)
 };
 struct NR { a: vec4f, b: vec4f };
 struct NOut {
@@ -40,7 +40,7 @@ fn nr3(c: vec3f, x: f32) -> NR { return NR(vec4f(c, x), vec4f(0.0)); }
 fn nl_lum(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
 fn nl_avg(v: vec3f) -> f32 { return (v.x + v.y + v.z) / 3.0; }
 
-// hash inteiro (pcg3d, Jarzynski & Olano): estável em coordenadas grandes, igual em qualquer GPU
+// integer hash (pcg3d, Jarzynski & Olano): stable at large coordinates, the same on any GPU
 fn nl_pcg3(v0: vec3u) -> vec3u {
     var v = v0 * 1664525u + 1013904223u;
     v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
@@ -50,9 +50,9 @@ fn nl_pcg3(v0: vec3u) -> vec3u {
 }
 fn nl_cell(p: vec3f) -> vec3u { return bitcast<vec3u>(vec3i(floor(p))); }
 fn nl_h01(c: vec3u) -> vec3f { return vec3f(nl_pcg3(c) >> vec3u(8u)) / 16777216.0; }
-fn nl_hf(f: vec3f) -> vec3f { return nl_h01(bitcast<vec3u>(f)); }   // hash de um vetor qualquer (ruído branco)
+fn nl_hf(f: vec3f) -> vec3f { return nl_h01(bitcast<vec3u>(f)); }   // hash of any vector (white noise)
 
-// ruído de gradiente 3D (Perlin), saída ~[-1, 1]
+// 3D gradient noise (Perlin), output ~[-1, 1]
 fn nl_grad(c: vec3u, f: vec3f) -> f32 {
     let g = nl_h01(c) * 2.0 - 1.0;
     return dot(normalize(g + vec3f(1e-6)), f);
@@ -71,7 +71,7 @@ fn nl_perlin(p: vec3f) -> f32 {
     let n111 = nl_grad(i + o.xxx, f - vec3f(1., 1., 1.));
     return 1.4 * mix(mix(mix(n000, n100, u.x), mix(n010, n110, u.x), u.y), mix(mix(n001, n101, u.x), mix(n011, n111, u.x), u.y), u.z);
 }
-// fbm como o Noise Texture do Blender: detalhe fracionário, rugosidade = ganho por oitava; saída ~0..1 centrada em 0,5
+// fbm like Blender's Noise Texture: fractional detail, roughness = gain per octave; output ~0..1 centered at 0.5
 fn nl_fbm(p: vec3f, detail: f32, rough: f32, lac: f32) -> f32 {
     let d = clamp(detail, 0.0, 15.0);
     let n = i32(floor(d));
@@ -101,7 +101,7 @@ fn nl_white(p: vec3f) -> NR {
     return nr3(h, h.x);
 }
 
-// Voronoi (F1, F2, distância à borda); métrica 0 euclidiana, 1 manhattan, 2 chebyshev
+// Voronoi (F1, F2, distance to edge); metric 0 euclidean, 1 manhattan, 2 chebyshev
 fn nl_vdist(d: vec3f, metric: u32) -> f32 {
     if (metric == 1u) { return abs(d.x) + abs(d.y) + abs(d.z); }
     if (metric == 2u) { return max(abs(d.x), max(abs(d.y), abs(d.z))); }
@@ -121,7 +121,7 @@ fn nl_voronoi(p0: vec3f, scale: f32, rnd: f32, metric: u32, feature: u32) -> NR 
         if (d < d1) { d2 = d1; c2 = c1; o2 = o1; d1 = d; c1 = o; o1 = pt; }
         else if (d < d2) { d2 = d; c2 = o; o2 = pt; }
     } } }
-    if (feature == 2u) {   // distância à borda (Blender: Distance to Edge)
+    if (feature == 2u) {   // distance to edge (Blender: Distance to Edge)
         var md = 1e9;
         for (var z = -1; z <= 1; z++) { for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
             let o = vec3i(x, y, z);
@@ -140,7 +140,7 @@ fn nl_voronoi(p0: vec3f, scale: f32, rnd: f32, metric: u32, feature: u32) -> NR 
     return NR(vec4f(nl_h01(bitcast<vec3u>(ci + c1)), d1), vec4f((cell + o1) / scale, 0.0));
 }
 
-// Wave: tipo 0 faixas, 1 anéis; direção 0 x, 1 y, 2 z, 3 diagonal/esférica; perfil 0 seno, 1 serra, 2 triângulo
+// Wave: type 0 bands, 1 rings; direction 0 x, 1 y, 2 z, 3 diagonal/spherical; profile 0 sine, 1 saw, 2 triangle
 fn nl_wave(p0: vec3f, scale: f32, distortion: f32, detail: f32, dscale: f32, drough: f32, phase: f32, kind: u32, dir: u32, profile: u32) -> NR {
     let p = (p0 * scale + 0.000001) * 0.999999;
     var n = 0.0;
@@ -168,7 +168,7 @@ fn nl_checker(p0: vec3f, c1: vec3f, c2: vec3f, scale: f32) -> NR {
     return nr3(c2, 0.0);
 }
 
-// Gradient: 0 linear, 1 quadrático, 2 suave (easing), 3 diagonal, 4 esférico, 5 esfera quadrática, 6 radial
+// Gradient: 0 linear, 1 quadratic, 2 smooth (easing), 3 diagonal, 4 spherical, 5 quadratic sphere, 6 radial
 fn nl_gradient(p: vec3f, kind: u32) -> NR {
     var f = 0.0;
     switch kind {
@@ -184,7 +184,7 @@ fn nl_gradient(p: vec3f, kind: u32) -> NR {
     return nr3(vec3f(f), f);
 }
 
-// Brick (Blender): tijolos alternados com argamassa
+// Brick (Blender): alternating bricks with mortar
 fn nl_brick(p0: vec3f, c1: vec3f, c2: vec3f, mortar: vec3f, scale: f32, msize: f32, msmooth: f32, bias: f32,
             bw0: f32, rh: f32, offset: f32, offq: f32, squash: f32, sqq: f32) -> NR {
     let p = p0 * scale;
@@ -341,15 +341,15 @@ fn nl_mapping(v: vec3f, loc: vec3f, rot: vec3f, scl: vec3f, kind: u32) -> vec3f 
     let rx = mat3x3f(1.0, 0.0, 0.0, 0.0, cx, sx, 0.0, -sx, cx);
     let ry = mat3x3f(cy, 0.0, -sy, 0.0, 1.0, 0.0, sy, 0.0, cy);
     let rz = mat3x3f(cz, sz, 0.0, -sz, cz, 0.0, 0.0, 0.0, 1.0);
-    let r = rz * ry * rx;   // Euler XYZ do Blender
+    let r = rz * ry * rx;   // Blender's XYZ Euler
     switch kind {
-        case 1u: { return (transpose(r) * (v - loc)) / select(scl, vec3f(1e-6), scl == vec3f(0.0)); }   // texture (inversa)
+        case 1u: { return (transpose(r) * (v - loc)) / select(scl, vec3f(1e-6), scl == vec3f(0.0)); }   // texture (inverse)
         case 2u: { return r * (v * scl); }                                                                    // vector
         case 3u: { return normalize(r * (v / select(scl, vec3f(1e-6), scl == vec3f(0.0)))); }               // normal
         default: { return r * (v * scl) + loc; }                                                              // point
     }
 }
-// Map Range: 0 linear, 1 degraus, 2 smoothstep, 3 smootherstep
+// Map Range: 0 linear, 1 stepped, 2 smoothstep, 3 smootherstep
 fn nl_map_range(x: f32, fmin: f32, fmax: f32, tmin: f32, tmax: f32, steps: f32, kind: u32, clampit: bool) -> f32 {
     let d = fmax - fmin;
     if (d == 0.0) { return tmin; }
@@ -384,13 +384,13 @@ fn nl_layer_weight(blend0: f32, c: NCtx) -> NR {
     return NR(vec4f(fr, 1.0 - fc, 0.0, 0.0), vec4f(0.0));
 }
 
-// hash determinístico 0..1 por índice do objeto (Object Info -> Random)
+// deterministic 0..1 hash per object index (Object Info -> Random)
 fn nl_obj_rand(id: f32) -> f32 {
     let h = nl_pcg3(vec3u(u32(max(id, 0.0)) + 1u, 17u, 131u));
     return f32(h.x >> 8u) / 16777216.0;
 }
 
-// Magic Texture (turbulência trigonométrica em camadas)
+// Magic Texture (layered trigonometric turbulence)
 fn nl_magic(p0: vec3f, scale: f32, dist: f32, depth: i32) -> NR {
     let p = p0 * scale;
     var x = sin((p.x + p.y + p.z) * 5.0);
@@ -435,7 +435,7 @@ fn nl_magic(p0: vec3f, scale: f32, dist: f32, depth: i32) -> NR {
     return nr3(c, nl_avg(c));
 }
 
-// Normal Map em espaço tangente (rgb 0..1 → normal no mundo)
+// Tangent-space Normal Map (rgb 0..1 → world normal)
 fn nl_normal_map(strength: f32, col: vec3f, c: NCtx) -> vec3f {
     let s = max(strength, 0.0);
     if (s <= 0.0) { return c.n; }
@@ -446,7 +446,7 @@ fn nl_normal_map(strength: f32, col: vec3f, c: NCtx) -> vec3f {
     return c.n;
 }
 
-// Ambient Occlusion (chama n_ao do motor: geométrico no path, aproximado no raster)
+// Ambient Occlusion (calls the engine's n_ao: geometric in path, approximate in raster)
 fn nl_ao(col: vec3f, dist: f32, c: NCtx) -> NR {
     let a = n_ao(c, max(dist, 1e-4));
     return nr3(col * a, a);

@@ -1,7 +1,7 @@
-//! Sistema de partículas determinístico (item 4.1 do PLANO):
-//! emissão em volume/superfície, velocidade + aleatoriedade, forças (gravidade, vento, turbulência,
-//! vórtice, arrasto), colisão com piso, tempo de vida, cache binário (`lampiao bake-sim`) e renderização
-//! instanciada nos dois motores (`raster` e `path`).
+//! Deterministic particle system:
+//! volume/surface emission, velocity + randomness, forces (gravity, wind, turbulence,
+//! vortex, drag), floor collision, lifetime, binary cache (`lampiao bake-sim`) and instanced
+//! rendering in both engines (`raster` and `path`).
 
 use glam::{Mat4, Quat, Vec3};
 use serde::Deserialize;
@@ -48,19 +48,19 @@ pub struct ParticleSpec {
     pub bounce: f32,
     #[serde(default = "d_size")]
     pub size: f32,
-    /// protótipo opcional (índice de objeto anterior); sem ele usa uma esfera de raio `size`
+    /// optional prototype (index of an earlier object); without it, a sphere of radius `size`
     #[serde(default)]
     pub of: Option<usize>,
     #[serde(default)]
     pub mat: Option<String>,
     #[serde(default)]
     pub seed: u32,
-    /// arquivo de cache binário gravado por `lampiao bake-sim` (opcional)
+    /// binary cache file written by `lampiao bake-sim` (optional)
     #[serde(default)]
     pub cache: Option<String>,
 }
 
-/// Estado de todas as partículas vivas em cada quadro `f` (posição, escala, rotação).
+/// State of every live particle at each frame `f` (position, scale, rotation).
 #[derive(Clone, Debug, Default)]
 pub struct ParticleCache {
     pub frames: HashMap<i64, Vec<[f32; 4]>>, // [x, y, z, scale]
@@ -85,7 +85,7 @@ fn turb(p: Vec3, t: f32) -> Vec3 {
     )
 }
 
-/// Simula determinísticamente as partículas do objeto para todos os quadros pedidos.
+/// Deterministically simulates the object's particles for every requested frame.
 pub fn simulate(spec: &ParticleSpec, fps: f32, world_gravity: f32, frame_times: &[(i64, f32)]) -> ParticleCache {
     let mut sorted = frame_times.to_vec();
     sorted.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -206,7 +206,7 @@ pub fn save_cache(path: &Path, c: &ParticleCache) -> anyhow::Result<()> {
 
 pub fn load_cache(path: &Path) -> anyhow::Result<ParticleCache> {
     let b = std::fs::read(path)?;
-    anyhow::ensure!(b.len() >= 8 && &b[0..4] == b"LPTC", "cache de partículas inválido: {}", path.display());
+    anyhow::ensure!(b.len() >= 8 && &b[0..4] == b"LPTC", "invalid particle cache: {}", path.display());
     let nf = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as usize;
     let mut off = 8usize;
     let mut frames = HashMap::with_capacity(nf);
@@ -249,7 +249,7 @@ pub fn run_bake_sim(scene_path: &str, frames_path: &str, out_dir: &str) -> anyho
     Ok(())
 }
 
-/// Constrói matriz de instância para uma partícula `[x, y, z, scale]` relativa ao objeto.
+/// Builds the instance matrix for a particle `[x, y, z, scale]` relative to the object.
 pub fn instance_mat(world_obj: Mat4, p: [f32; 4]) -> Mat4 {
     world_obj * Mat4::from_scale_rotation_translation(Vec3::splat(p[3]), Quat::IDENTITY, Vec3::new(p[0], p[1], p[2]))
 }
@@ -259,7 +259,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn particulas_sobem_caem_e_quicam_deterministico() {
+    fn particles_rise_fall_and_bounce_deterministically() {
         let spec: ParticleSpec = serde_json::from_str(r#"{
             "count": 40, "start": 0.0, "end": 0.5, "lifetime": 2.0,
             "vel": [0.0, 0.0, 4.0], "vel_rand": 0.5, "wind": [1.0, 0.0, 0.0],
@@ -268,9 +268,9 @@ mod tests {
         let fts: Vec<(i64, f32)> = (0..=24).map(|f| (f, f as f32 / 24.0)).collect();
         let a = simulate(&spec, 24.0, 1.0, &fts);
         let b = simulate(&spec, 24.0, 1.0, &fts);
-        assert_eq!(a.frames[&12], b.frames[&12], "simulação precisa ser determinística");
+        assert_eq!(a.frames[&12], b.frames[&12], "the simulation must be deterministic");
         assert!(a.frames[&12].len() >= 30);
-        // vento em +X empurra a nuvem para +X e chão mantém z >= 0
+        // wind along +X pushes the cloud towards +X and the floor keeps z >= 0
         let avg_x: f32 = a.frames[&24].iter().map(|p| p[0]).sum::<f32>() / a.frames[&24].len() as f32;
         assert!(avg_x > 0.1, "avg_x={avg_x}");
         assert!(a.frames[&24].iter().all(|p| p[2] >= -1e-4));

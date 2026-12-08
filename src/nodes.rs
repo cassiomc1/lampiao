@@ -1,5 +1,5 @@
-//! Nós de material: o grafo (`nodes` + `out`) de cada material vira uma função WGSL, compilada no carregamento e
-//! chamada pelos dois motores (raster e path). As funções dos nós estão em `shaders/nodes_lib.wgsl`.
+//! Material nodes: each material's graph (`nodes` + `out`) becomes a WGSL function, compiled at load and
+//! called by both engines (raster and path). The node functions live in `shaders/nodes_lib.wgsl`.
 
 use crate::scene::Material;
 use anyhow::{anyhow, bail, Context};
@@ -7,10 +7,10 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 
-/// Biblioteca WGSL dos nós (comum aos dois motores).
+/// WGSL node library (shared by both engines).
 pub const LIB: &str = include_str!("shaders/nodes_lib.wgsl");
 
-/// Saídas do material que um grafo pode ligar: (nome, tipo, bandeira, campo de NOut).
+/// Material outputs a graph can link: (name, type, flag, NOut field).
 const OUTS: &[(&str, T, u32, &str)] = &[
     ("base", T::C, 1, "base"),
     ("alpha", T::F, 2, "alpha"),
@@ -28,16 +28,16 @@ pub const F_TRANSM: u32 = 64;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum T {
-    F, // número
-    V, // vetor (vira número pela média)
-    C, // cor (vira número pela luminância)
+    F, // number
+    V, // vector (becomes a number by its mean)
+    C, // color (becomes a number by its luminance)
 }
 
 #[derive(Clone, Copy)]
 enum Def {
     F(f32),
     V([f32; 3]),
-    /// expressão do contexto (tipo vetor), ex.: coordenada "generated"
+    /// context expression (vector type), e.g. the "generated" coordinate
     Ctx(&'static str),
 }
 
@@ -45,7 +45,7 @@ struct Spec {
     ty: &'static str,
     ins: &'static [(&'static str, T, Def)],
     params: &'static [&'static str],
-    /// (nome, tipo, expressão; `$` = variável do nó). A primeira é a saída padrão.
+    /// (name, type, expression; `$` = the node's variable). The first one is the default output.
     outs: &'static [(&'static str, T, &'static str)],
 }
 
@@ -123,7 +123,7 @@ const SPECS: &[Spec] = &[
         outs: &[("color", T::C, "$.a.xyz"), ("ao", T::F, "$.a.w")] },
 ];
 
-/// Apelidos de entrada (combine aceita r/g/b).
+/// Input aliases (combine accepts r/g/b).
 fn alias<'a>(ty: &str, k: &'a str) -> &'a str {
     match (ty, k) {
         ("combine", "r") => "x",
@@ -160,7 +160,7 @@ const MIX_MODES: &[&str] = &[
     "soft_light", "linear_light", "exclusion",
 ];
 
-/// Um grafo compilado: id (1..) que vai no material e as saídas que ele liga (bandeiras F_*).
+/// A compiled graph: id (1..) stored in the material and the outputs it links (F_* flags).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Graph {
     pub id: u32,
@@ -168,41 +168,41 @@ pub struct Graph {
 }
 
 pub struct Compiled {
-    /// WGSL de todos os grafos + `node_graph`/`node_height` (sempre presentes, mesmo sem grafo)
+    /// WGSL of all graphs + `node_graph`/`node_height` (always present, even without a graph)
     pub wgsl: String,
     pub graphs: HashMap<String, Graph>,
-    /// entradas animadas, na ordem das posições de `ngp` (o buffer de parâmetros dos grafos)
+    /// animated inputs, in the order of their `ngp` slots (the graphs' parameter buffer)
     pub params: Vec<Param>,
 }
 
-/// Entradas de nó animadas (por curva em `anim` ou por `mat.<m>.nodes` em frames.jsonl): (material, nó, entrada).
-/// Só elas leem o buffer `ngp`; as demais continuam constantes no código gerado.
+/// Animated node inputs (by an `anim` curve or by `mat.<m>.nodes` in frames.jsonl): (material, node, input).
+/// Only these read the `ngp` buffer; the others stay constant in the generated code.
 pub type Anim = std::collections::BTreeSet<(String, String, String)>;
 
-/// Uma entrada animada: onde está e o valor da cena (antes de qualquer quadro).
+/// An animated input: where it is and the scene value (before any frame).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Param {
     pub mat: String,
     pub node: String,
     pub input: String,
-    /// 1 = número, 3 = vetor/cor
+    /// 1 = number, 3 = vector/color
     pub dim: usize,
     pub init: [f32; 4],
 }
 
-/// Nº de componentes de uma entrada de nó (1 número, 3 vetor/cor), para curvas e quadros que a animam.
+/// Number of components of a node input (1 number, 3 vector/color), for curves and frames that animate it.
 pub fn input_dim(m: &Material, node: &str, input: &str) -> anyhow::Result<usize> {
-    let n = m.nodes.as_ref().and_then(|ns| ns.get(node)).ok_or_else(|| anyhow!("nó \"{node}\" não existe no material"))?;
-    let ty = n.get("type").and_then(|t| t.as_str()).ok_or_else(|| anyhow!("nó \"{node}\" sem \"type\""))?;
-    let spec = SPECS.iter().find(|s| s.ty == ty).ok_or_else(|| anyhow!("nó \"{node}\": tipo \"{ty}\" desconhecido"))?;
+    let n = m.nodes.as_ref().and_then(|ns| ns.get(node)).ok_or_else(|| anyhow!("node \"{node}\" does not exist in the material"))?;
+    let ty = n.get("type").and_then(|t| t.as_str()).ok_or_else(|| anyhow!("node \"{node}\" without \"type\""))?;
+    let spec = SPECS.iter().find(|s| s.ty == ty).ok_or_else(|| anyhow!("node \"{node}\": unknown type \"{ty}\""))?;
     let k = alias(ty, input);
     let (_, t, _) = spec.ins.iter().find(|i| i.0 == k).ok_or_else(|| {
-        anyhow!("nó \"{node}\" ({ty}): \"{input}\" não é uma entrada animável (entradas {:?})", spec.ins.iter().map(|i| i.0).collect::<Vec<_>>())
+        anyhow!("node \"{node}\" ({ty}): \"{input}\" is not an animatable input (inputs {:?})", spec.ins.iter().map(|i| i.0).collect::<Vec<_>>())
     })?;
     Ok(if *t == T::F { 1 } else { 3 })
 }
 
-/// Código vazio: nenhum material com grafo (probe, testes).
+/// Empty code: no material with a graph (probe, tests).
 pub fn empty() -> String {
     gen_dispatch(&[])
 }
@@ -222,15 +222,15 @@ fn gen_dispatch(ids: &[(u32, bool)]) -> String {
     s
 }
 
-/// Compila os grafos dos materiais (na ordem dada; ids 1, 2, …). `anim`: entradas que mudam com o tempo.
+/// Compiles the material graphs (in the given order; ids 1, 2, …). `anim`: inputs that change over time.
 pub fn compile(mats: &[(&String, &Material)], anim: &Anim) -> anyhow::Result<Compiled> {
     let mut wgsl = String::new();
     let mut graphs = HashMap::new();
     let mut ids = Vec::new();
     let mut params = Vec::new();
     for (mat, node, input) in anim {
-        let m = mats.iter().find(|(n, _)| *n == mat).ok_or_else(|| anyhow!("entrada animada {mat}.nodes.{node}.{input}: material \"{mat}\" não existe"))?;
-        input_dim(m.1, node, input).with_context(|| format!("material \"{mat}\": entrada animada nodes.{node}.{input}"))?;
+        let m = mats.iter().find(|(n, _)| *n == mat).ok_or_else(|| anyhow!("animated input {mat}.nodes.{node}.{input}: material \"{mat}\" does not exist"))?;
+        input_dim(m.1, node, input).with_context(|| format!("material \"{mat}\": animated input nodes.{node}.{input}"))?;
     }
     for (name, m) in mats {
         if m.nodes.is_none() && m.out.is_none() {
@@ -257,12 +257,12 @@ struct Ctx<'a> {
     nodes: Vec<Node<'a>>,
     ix: HashMap<&'a str, usize>,
     mat: &'a Material,
-    /// (nó, entrada) animada → posição em `ngp`
+    /// animated (node, input) → slot in `ngp`
     slots: HashMap<(usize, &'static str), usize>,
 }
 
 fn lit(x: f64) -> anyhow::Result<String> {
-    anyhow::ensure!(x.is_finite(), "número inválido");
+    anyhow::ensure!(x.is_finite(), "invalid number");
     Ok(format!("{:?}", x as f32))
 }
 
@@ -276,13 +276,13 @@ fn conv(e: String, from: T, to: T) -> String {
 }
 
 fn vec_lit(a: &[Value]) -> anyhow::Result<String> {
-    anyhow::ensure!(a.len() == 3 || a.len() == 4, "vetor/cor precisa de 3 números (ou 4, o alfa é ignorado)");
-    let xs: Vec<String> = a[..3].iter().map(|x| x.as_f64().ok_or_else(|| anyhow!("vetor com item não numérico")).and_then(lit)).collect::<anyhow::Result<_>>()?;
+    anyhow::ensure!(a.len() == 3 || a.len() == 4, "vector/color needs 3 numbers (or 4, alpha is ignored)");
+    let xs: Vec<String> = a[..3].iter().map(|x| x.as_f64().ok_or_else(|| anyhow!("vector with a non-numeric item")).and_then(lit)).collect::<anyhow::Result<_>>()?;
     Ok(format!("vec3f({}, {}, {})", xs[0], xs[1], xs[2]))
 }
 
 impl<'a> Ctx<'a> {
-    /// Nó e saída de um link "nó" ou "nó.saída".
+    /// Node and output of a "node" or "node.output" link.
     fn link(&self, s: &str) -> anyhow::Result<(usize, usize)> {
         let (n, o) = if self.ix.contains_key(s) {
             (s, None)
@@ -291,12 +291,12 @@ impl<'a> Ctx<'a> {
         } else {
             (s, None)
         };
-        let k = *self.ix.get(n).ok_or_else(|| anyhow!("link para nó inexistente \"{n}\""))?;
+        let k = *self.ix.get(n).ok_or_else(|| anyhow!("link to a nonexistent node \"{n}\""))?;
         let sp = self.nodes[k].spec;
         let oi = match o {
             None => 0,
             Some(o) => sp.outs.iter().position(|x| x.0 == o).ok_or_else(|| {
-                anyhow!("nó \"{n}\" ({}) não tem a saída \"{o}\" (tem {:?})", sp.ty, sp.outs.iter().map(|x| x.0).collect::<Vec<_>>())
+                anyhow!("node \"{n}\" ({}) has no output \"{o}\" (it has {:?})", sp.ty, sp.outs.iter().map(|x| x.0).collect::<Vec<_>>())
             })?,
         };
         Ok((k, oi))
@@ -307,7 +307,7 @@ impl<'a> Ctx<'a> {
         (e.replace('$', &format!("n{k}")), t)
     }
 
-    /// Expressão (já convertida para `want`) de um valor de entrada.
+    /// Expression (already converted to `want`) of an input value.
     fn value(&self, v: &Value, want: T) -> anyhow::Result<String> {
         match v {
             Value::Number(x) => {
@@ -315,7 +315,7 @@ impl<'a> Ctx<'a> {
                 Ok(conv(e, T::F, want))
             }
             Value::Array(a) => {
-                anyhow::ensure!(want != T::F, "esperava um número, veio uma lista");
+                anyhow::ensure!(want != T::F, "expected a number, got a list");
                 vec_lit(a)
             }
             Value::String(s) => {
@@ -323,11 +323,11 @@ impl<'a> Ctx<'a> {
                 let (e, t) = self.out_expr(k, oi);
                 Ok(conv(e, t, want))
             }
-            _ => bail!("valor inválido {v} (use número, [r, g, b] ou \"nó.saída\")"),
+            _ => bail!("invalid value {v} (use a number, [r, g, b] or \"node.output\")"),
         }
     }
 
-    /// Nós dos quais a expressão depende (links).
+    /// Nodes the expression depends on (links).
     fn deps(&self, k: usize) -> anyhow::Result<Vec<usize>> {
         let mut d = Vec::new();
         let n = &self.nodes[k];
@@ -335,21 +335,21 @@ impl<'a> Ctx<'a> {
             let key = alias(n.spec.ty, key);
             if n.spec.ins.iter().any(|i| i.0 == key) {
                 if let Value::String(s) = val {
-                    d.push(self.link(s).with_context(|| format!("nó \"{}\", entrada \"{key}\"", n.name))?.0);
+                    d.push(self.link(s).with_context(|| format!("node \"{}\", input \"{key}\"", n.name))?.0);
                 }
             }
         }
         Ok(d)
     }
 
-    /// Ordem topológica (dependências antes) dos nós alcançáveis a partir de `roots`.
+    /// Topological order (dependencies first) of the nodes reachable from `roots`.
     fn order(&self, roots: &[usize]) -> anyhow::Result<Vec<usize>> {
-        let mut st = vec![0u8; self.nodes.len()]; // 0 não visto, 1 na pilha, 2 pronto
+        let mut st = vec![0u8; self.nodes.len()]; // 0 unseen, 1 on the stack, 2 done
         let mut out = Vec::new();
         fn visit(c: &Ctx, k: usize, st: &mut Vec<u8>, out: &mut Vec<usize>) -> anyhow::Result<()> {
             match st[k] {
                 2 => return Ok(()),
-                1 => bail!("ciclo no grafo passando pelo nó \"{}\"", c.nodes[k].name),
+                1 => bail!("cycle in the graph through node \"{}\"", c.nodes[k].name),
                 _ => {}
             }
             st[k] = 1;
@@ -368,20 +368,20 @@ impl<'a> Ctx<'a> {
 
     fn enm(&self, n: &Node, key: &str, names: &[&str], aliases: &[(&str, &str)], def: u32) -> anyhow::Result<u32> {
         let Some(v) = n.obj.get(key) else { return Ok(def) };
-        let s = v.as_str().ok_or_else(|| anyhow!("nó \"{}\": \"{key}\" precisa ser texto", n.name))?;
+        let s = v.as_str().ok_or_else(|| anyhow!("node \"{}\": \"{key}\" must be a string", n.name))?;
         let s = aliases.iter().find(|a| a.0 == s).map(|a| a.1).unwrap_or(s);
-        names.iter().position(|x| *x == s).map(|i| i as u32).ok_or_else(|| anyhow!("nó \"{}\": \"{key}\": \"{s}\" (use {:?})", n.name, names))
+        names.iter().position(|x| *x == s).map(|i| i as u32).ok_or_else(|| anyhow!("node \"{}\": \"{key}\": \"{s}\" (use {:?})", n.name, names))
     }
 
     fn flag(&self, n: &Node, key: &str, def: bool) -> anyhow::Result<bool> {
         match n.obj.get(key) {
             None => Ok(def),
             Some(Value::Bool(b)) => Ok(*b),
-            Some(_) => bail!("nó \"{}\": \"{key}\" precisa ser true/false", n.name),
+            Some(_) => bail!("node \"{}\": \"{key}\" must be true/false", n.name),
         }
     }
 
-    /// Linha `let nK = …;` do nó (e funções auxiliares, como a da rampa, em `aux`).
+    /// The node's `let nK = …;` line (and helper functions, like the ramp's, in `aux`).
     fn emit(&self, k: usize, aux: &mut String) -> anyhow::Result<Option<String>> {
         let n = &self.nodes[k];
         let sp = n.spec;
@@ -395,7 +395,7 @@ impl<'a> Ctx<'a> {
                 continue;
             }
             a.push(match given {
-                Some(v) => self.value(v, *t).with_context(|| format!("nó \"{}\", entrada \"{iname}\"", n.name))?,
+                Some(v) => self.value(v, *t).with_context(|| format!("node \"{}\", input \"{iname}\"", n.name))?,
                 None => match def {
                     Def::F(x) => conv(format!("{:?}", x), T::F, *t),
                     Def::V(x) => format!("vec3f({:?}, {:?}, {:?})", x[0], x[1], x[2]),
@@ -430,13 +430,13 @@ impl<'a> Ctx<'a> {
                 let slot = self.enm(n, "tex", &["albedo", "emit", "bump"], &[], 0)?;
                 let m = self.mat;
                 let have = [m.albedo_tex.is_some(), m.emit_tex.is_some(), m.bump_tex.is_some()][slot as usize];
-                anyhow::ensure!(have, "nó \"{}\": tex \"{}\" mas o material não tem {}_tex", n.name, ["albedo", "emit", "bump"][slot as usize], ["albedo", "emit", "bump"][slot as usize]);
+                anyhow::ensure!(have, "node \"{}\": tex \"{}\" but the material has no {}_tex", n.name, ["albedo", "emit", "bump"][slot as usize], ["albedo", "emit", "bump"][slot as usize]);
                 format!("NR(n_img({slot}u, ({}).xy, {}u, c), vec4f(0.0))", a[0], linked[0] as u32)
             }
             "ramp" => {
                 let interp = self.enm(n, "interp", &["linear", "constant", "ease"], &[], 0)?;
                 let fname = format!("nr_{}_{k}", self.id);
-                aux.push_str(&ramp_fn(&fname, n.obj.get("stops"), interp).with_context(|| format!("nó \"{}\"", n.name))?);
+                aux.push_str(&ramp_fn(&fname, n.obj.get("stops"), interp).with_context(|| format!("node \"{}\"", n.name))?);
                 format!("{fname}({})", a[0])
             }
             "math" => {
@@ -478,32 +478,32 @@ impl<'a> Ctx<'a> {
             "magic" => {
                 let d = match n.obj.get("depth") {
                     None => 2i32,
-                    Some(v) => v.as_i64().ok_or_else(|| anyhow!("nó \"{}\": \"depth\" precisa ser inteiro", n.name))?.clamp(0, 10) as i32,
+                    Some(v) => v.as_i64().ok_or_else(|| anyhow!("node \"{}\": \"depth\" must be an integer", n.name))?.clamp(0, 10) as i32,
                 };
                 format!("nl_magic({}, {}, {}, {d})", a[0], a[1], a[2])
             }
             "normal_map" => format!("nl_normal_map({}, {}, c)", a[0], a[1]),
             "ao" => format!("nl_ao({}, {}, c)", a[0], a[1]),
-            t => bail!("tipo de nó sem código: {t}"),
+            t => bail!("node type without code: {t}"),
         };
         Ok(Some(format!("    let n{k} = {e};\n")))
     }
 }
 
-/// Função WGSL da rampa de cores: paradas [[pos, [r,g,b]], [pos, [r,g,b,a]], …], interpolação 0 linear, 1 constante, 2 suave.
+/// WGSL function of the color ramp: stops [[pos, [r,g,b]], [pos, [r,g,b,a]], …], interpolation 0 linear, 1 constant, 2 smooth.
 fn ramp_fn(name: &str, stops: Option<&Value>, interp: u32) -> anyhow::Result<String> {
-    let st = stops.and_then(|v| v.as_array()).ok_or_else(|| anyhow!("rampa precisa de \"stops\": [[pos, [r, g, b]], …]"))?;
-    anyhow::ensure!(!st.is_empty(), "rampa sem paradas");
+    let st = stops.and_then(|v| v.as_array()).ok_or_else(|| anyhow!("ramp needs \"stops\": [[pos, [r, g, b]], …]"))?;
+    anyhow::ensure!(!st.is_empty(), "ramp without stops");
     let mut ps: Vec<(f32, [f32; 4])> = Vec::new();
     for s in st {
-        let a = s.as_array().filter(|a| a.len() == 2).ok_or_else(|| anyhow!("parada da rampa: [pos, [r, g, b]] ou [pos, [r, g, b, a]]"))?;
-        let p = a[0].as_f64().ok_or_else(|| anyhow!("posição da parada precisa ser número"))? as f32;
-        let c = a[1].as_array().filter(|c| c.len() == 3 || c.len() == 4).ok_or_else(|| anyhow!("cor da parada: [r, g, b] ou [r, g, b, a]"))?;
+        let a = s.as_array().filter(|a| a.len() == 2).ok_or_else(|| anyhow!("ramp stop: [pos, [r, g, b]] or [pos, [r, g, b, a]]"))?;
+        let p = a[0].as_f64().ok_or_else(|| anyhow!("stop position must be a number"))? as f32;
+        let c = a[1].as_array().filter(|c| c.len() == 3 || c.len() == 4).ok_or_else(|| anyhow!("stop color: [r, g, b] or [r, g, b, a]"))?;
         let mut col = [0.0, 0.0, 0.0, 1.0];
         for (i, x) in c.iter().enumerate() {
-            col[i] = x.as_f64().ok_or_else(|| anyhow!("cor da parada com item não numérico"))? as f32;
+            col[i] = x.as_f64().ok_or_else(|| anyhow!("stop color with a non-numeric item"))? as f32;
         }
-        anyhow::ensure!(p.is_finite() && col.iter().all(|x| x.is_finite()), "parada com número inválido");
+        anyhow::ensure!(p.is_finite() && col.iter().all(|x| x.is_finite()), "stop with an invalid number");
         ps.push((p, col));
     }
     ps.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -529,20 +529,20 @@ fn ramp_fn(name: &str, stops: Option<&Value>, interp: u32) -> anyhow::Result<Str
 fn compile_one(id: u32, mname: &str, m: &Material, anim: &Anim, params: &mut Vec<Param>) -> anyhow::Result<(String, u32)> {
     let empty = BTreeMap::new();
     let nodes_in = m.nodes.as_ref().unwrap_or(&empty);
-    let outs = m.out.as_ref().ok_or_else(|| anyhow!("\"nodes\" sem \"out\": diga quais saídas o grafo liga (base, rough, emit, height…)"))?;
+    let outs = m.out.as_ref().ok_or_else(|| anyhow!("\"nodes\" without \"out\": say which outputs the graph links (base, rough, emit, height…)"))?;
     let mut nodes = Vec::new();
     let mut ix = HashMap::new();
     for (name, v) in nodes_in {
-        let obj = v.as_object().ok_or_else(|| anyhow!("nó \"{name}\" precisa ser um objeto {{\"type\": …}}"))?;
-        let ty = obj.get("type").and_then(|t| t.as_str()).ok_or_else(|| anyhow!("nó \"{name}\" sem \"type\""))?;
+        let obj = v.as_object().ok_or_else(|| anyhow!("node \"{name}\" must be an object {{\"type\": …}}"))?;
+        let ty = obj.get("type").and_then(|t| t.as_str()).ok_or_else(|| anyhow!("node \"{name}\" without \"type\""))?;
         let spec = SPECS.iter().find(|s| s.ty == ty).ok_or_else(|| {
-            anyhow!("nó \"{name}\": tipo \"{ty}\" desconhecido (use {:?})", SPECS.iter().map(|s| s.ty).collect::<Vec<_>>())
+            anyhow!("node \"{name}\": unknown type \"{ty}\" (use {:?})", SPECS.iter().map(|s| s.ty).collect::<Vec<_>>())
         })?;
         for key in obj.keys() {
             let k = alias(ty, key);
             anyhow::ensure!(
                 k == "type" || spec.ins.iter().any(|i| i.0 == k) || spec.params.contains(&k),
-                "nó \"{name}\" ({ty}): campo \"{key}\" desconhecido (entradas {:?}, opções {:?})",
+                "node \"{name}\" ({ty}): unknown field \"{key}\" (inputs {:?}, options {:?})",
                 spec.ins.iter().map(|i| i.0).collect::<Vec<_>>(),
                 spec.params
             );
@@ -550,30 +550,30 @@ fn compile_one(id: u32, mname: &str, m: &Material, anim: &Anim, params: &mut Vec
         ix.insert(name.as_str(), nodes.len());
         nodes.push(Node { name, spec, obj });
     }
-    // entradas animadas: uma posição em `ngp` cada, com o valor da cena como inicial
+    // animated inputs: one slot in `ngp` each, with the scene value as the initial one
     let mut slots = HashMap::new();
     for (mat, node, input) in anim.iter().filter(|a| a.0 == mname) {
         let _ = mat;
-        let k = *ix.get(node.as_str()).ok_or_else(|| anyhow!("entrada animada: nó \"{node}\" não existe"))?;
+        let k = *ix.get(node.as_str()).ok_or_else(|| anyhow!("animated input: node \"{node}\" does not exist"))?;
         let n: &Node = &nodes[k];
         let key = alias(n.spec.ty, input);
-        let (iname, t, def) = n.spec.ins.iter().find(|i| i.0 == key).ok_or_else(|| anyhow!("nó \"{node}\": \"{input}\" não é uma entrada animável"))?;
+        let (iname, t, def) = n.spec.ins.iter().find(|i| i.0 == key).ok_or_else(|| anyhow!("node \"{node}\": \"{input}\" is not an animatable input"))?;
         let given = n.obj.iter().find(|(kk, _)| alias(n.spec.ty, kk) == *iname).map(|x| x.1);
-        let num = |v: &Value| v.as_f64().filter(|x| x.is_finite()).map(|x| x as f32).ok_or_else(|| anyhow!("nó \"{node}\", entrada \"{input}\": número inválido"));
+        let num = |v: &Value| v.as_f64().filter(|x| x.is_finite()).map(|x| x as f32).ok_or_else(|| anyhow!("node \"{node}\", input \"{input}\": invalid number"));
         let init = match (given, def) {
             (Some(Value::Number(_)), _) => { let x = num(given.unwrap())?; [x, x, x, 0.0] }
             (Some(Value::Array(a)), _) if a.len() >= 3 && *t != T::F => [num(&a[0])?, num(&a[1])?, num(&a[2])?, 0.0],
-            (Some(Value::String(_)), _) => bail!("nó \"{node}\", entrada \"{input}\": ligada a outro nó, não pode ser animada"),
-            (Some(v), _) => bail!("nó \"{node}\", entrada \"{input}\": valor inválido {v}"),
+            (Some(Value::String(_)), _) => bail!("node \"{node}\", input \"{input}\": linked to another node, cannot be animated"),
+            (Some(v), _) => bail!("node \"{node}\", input \"{input}\": invalid value {v}"),
             (None, Def::F(x)) => [*x, *x, *x, 0.0],
             (None, Def::V(x)) => [x[0], x[1], x[2], 0.0],
-            (None, Def::Ctx(_)) => bail!("nó \"{node}\", entrada \"{input}\": sem valor na cena (o padrão vem da superfície); dê um valor para poder animá-la"),
+            (None, Def::Ctx(_)) => bail!("node \"{node}\", input \"{input}\": no value in the scene (the default comes from the surface); give it a value to animate it"),
         };
         slots.insert((k, *iname), params.len());
         params.push(Param { mat: mname.to_string(), node: node.clone(), input: iname.to_string(), dim: if *t == T::F { 1 } else { 3 }, init });
     }
     let cx = Ctx { id, nodes, ix, mat: m, slots };
-    // valida todos os nós (inclusive os que nenhuma saída usa) e os links
+    // validate all nodes (including those no output uses) and the links
     for k in 0..cx.nodes.len() {
         cx.deps(k)?;
     }
@@ -581,7 +581,7 @@ fn compile_one(id: u32, mname: &str, m: &Material, anim: &Anim, params: &mut Vec
     let mut roots = Vec::new();
     let mut h_roots = Vec::new();
     for (oname, ov) in outs {
-        let (_, _, flag, _) = OUTS.iter().find(|o| o.0 == oname).ok_or_else(|| anyhow!("saída \"{oname}\" desconhecida (use {:?})", OUTS.iter().map(|o| o.0).collect::<Vec<_>>()))?;
+        let (_, _, flag, _) = OUTS.iter().find(|o| o.0 == oname).ok_or_else(|| anyhow!("unknown output \"{oname}\" (use {:?})", OUTS.iter().map(|o| o.0).collect::<Vec<_>>()))?;
         sets |= flag;
         if let Value::String(s) = ov {
             let k = cx.link(s).with_context(|| format!("out.{oname}"))?.0;
@@ -637,7 +637,7 @@ mod tests {
     }
 
     #[test]
-    fn entradas_animadas_leem_ngp() {
+    fn animated_inputs_read_ngp() {
         let m = mat(r#"{"nodes": {"n": {"type": "noise", "scale": 3}, "c": {"type": "rgb", "color": [1, 0.5, 0]},
             "v": {"type": "value"}, "mx": {"type": "mix", "fac": "n", "a": "c", "b": [0, 0, 1]}},
             "out": {"base": "mx", "rough": "v"}}"#);
@@ -645,27 +645,27 @@ mod tests {
         let anim: Anim = [("m", "n", "scale"), ("m", "c", "color"), ("m", "v", "value")].iter().map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())).collect();
         let c = compile(&[(&name, &m)], &anim).unwrap();
         validate(&c.wgsl);
-        // ordem do conjunto: (c, color), (n, scale), (v, value)
+        // order of the set: (c, color), (n, scale), (v, value)
         assert_eq!(c.params.iter().map(|p| (p.node.as_str(), p.dim, p.init)).collect::<Vec<_>>(), vec![("c", 3, [1.0, 0.5, 0.0, 0.0]), ("n", 1, [3.0, 3.0, 3.0, 0.0]), ("v", 1, [0.5, 0.5, 0.5, 0.0])]);
         assert!(c.wgsl.contains("ngp[0u].xyz") && c.wgsl.contains("ngp[1u].x") && c.wgsl.contains("ngp[2u].x"));
-        // sem animação, nenhuma leitura de ngp (o código fica igual ao de antes)
+        // without animation, no ngp reads (the code stays the same as before)
         assert!(!compile(&[(&name, &m)], &Anim::new()).unwrap().wgsl.contains("ngp"));
-        let err = |n: &str, i: &str| format!("{:#}", compile(&[(&name, &m)], &[("m".to_string(), n.to_string(), i.to_string())].into_iter().collect()).err().expect("devia falhar"));
-        assert!(err("mx", "fac").contains("ligada"));
-        assert!(err("zz", "fac").contains("não existe"));
-        assert!(err("n", "vector").contains("sem valor"));
-        assert!(err("n", "metric").contains("não é uma entrada"));
+        let err = |n: &str, i: &str| format!("{:#}", compile(&[(&name, &m)], &[("m".to_string(), n.to_string(), i.to_string())].into_iter().collect()).err().expect("should fail"));
+        assert!(err("mx", "fac").contains("linked"));
+        assert!(err("zz", "fac").contains("does not exist"));
+        assert!(err("n", "vector").contains("no value"));
+        assert!(err("n", "metric").contains("is not an animatable input"));
         assert_eq!(input_dim(&m, "c", "color").unwrap(), 3);
         assert_eq!(input_dim(&m, "n", "detail").unwrap(), 1);
     }
 
     #[test]
-    fn grafo_vazio_valida() {
+    fn empty_graph_validates() {
         validate(&empty());
     }
 
     #[test]
-    fn todos_os_nos_compilam() {
+    fn all_nodes_compile() {
         let m = mat(r#"{"albedo_tex": "a.png", "nodes": {
             "co": {"type": "coord"}, "t": {"type": "time"}, "v": {"type": "value", "value": 2},
             "c": {"type": "rgb", "color": [1, 0, 0]},
@@ -693,11 +693,11 @@ mod tests {
     }
 
     #[test]
-    fn erros_claros() {
+    fn clear_errors() {
         let names = [String::from("x")];
-        let err = |j: &str| format!("{:#}", compile(&[(&names[0], &mat(j))], &Anim::new()).err().expect("devia falhar"));
-        assert!(err(r#"{"nodes": {"a": {"type": "math", "a": "b"}, "b": {"type": "math", "a": "a"}}, "out": {"rough": "a"}}"#).contains("ciclo"));
-        assert!(err(r#"{"nodes": {"a": {"type": "nois"}}, "out": {"rough": "a"}}"#).contains("desconhecido"));
+        let err = |j: &str| format!("{:#}", compile(&[(&names[0], &mat(j))], &Anim::new()).err().expect("should fail"));
+        assert!(err(r#"{"nodes": {"a": {"type": "math", "a": "b"}, "b": {"type": "math", "a": "a"}}, "out": {"rough": "a"}}"#).contains("cycle"));
+        assert!(err(r#"{"nodes": {"a": {"type": "nois"}}, "out": {"rough": "a"}}"#).contains("unknown"));
         assert!(err(r#"{"nodes": {"a": {"type": "noise", "scal": 3}}, "out": {"rough": "a"}}"#).contains("\"scal\""));
         assert!(err(r#"{"nodes": {"a": {"type": "noise"}}, "out": {"rough": "a.colour"}}"#).contains("colour"));
         assert!(err(r#"{"nodes": {"a": {"type": "noise"}}, "out": {"rough": "z"}}"#).contains("\"z\""));
@@ -708,7 +708,7 @@ mod tests {
     }
 
     #[test]
-    fn conversoes_e_padroes() {
+    fn conversions_and_defaults() {
         let names = [String::from("x")];
         let m = mat(r#"{"nodes": {"p": {"type": "coord"}, "n": {"type": "noise"}}, "out": {"rough": "p.position", "base": "n.fac", "metal": "n.color", "emit": 2}}"#);
         let c = compile(&[(&names[0], &m)], &Anim::new()).unwrap();
@@ -722,7 +722,7 @@ mod tests {
     }
 
     #[test]
-    fn nos_extras_3_7_validam() {
+    fn extra_nodes_3_7_validate() {
         let names = [String::from("x")];
         let m = mat(r#"{"nodes": {
             "oi": {"type": "object_info"},

@@ -1,4 +1,4 @@
-//! Geometria: primitivas iguais às do Blender, importação GLB (Y-up → Z-up como o importador do Blender), capim e texto.
+//! Geometry: primitives identical to Blender's, GLB import (Y-up → Z-up like Blender's importer), grass and text.
 use glam::{Mat4, Vec2, Vec3};
 
 #[repr(C)]
@@ -7,9 +7,9 @@ pub struct Vertex {
     pub pos: [f32; 3],
     pub nrm: [f32; 3],
     pub uv: [f32; 2],
-    /// coordenada "Generated" do Blender (0..1 na caixa do objeto)
+    /// Blender's "Generated" coordinate (0..1 in the object's box)
     pub gen: [f32; 3],
-    /// coordenada "Object" (espaço local do objeto, antes de qualquer fusão estática)
+    /// "Object" coordinate (object local space, before any static merge)
     pub opos: [f32; 3],
 }
 
@@ -33,7 +33,7 @@ impl MeshData {
         let d = (hi - lo).max(Vec3::splat(1e-6));
         for v in &mut self.v {
             v.gen = ((Vec3::from(v.pos) - lo) / d).into();
-            v.uv[1] = 1.0 - v.uv[1]; // UV do Blender (origem embaixo) → textura (origem em cima)
+            v.uv[1] = 1.0 - v.uv[1]; // Blender UV (origin at the bottom) → texture (origin at the top)
         }
         self
     }
@@ -102,7 +102,7 @@ pub fn make_plane(s: [f32; 2]) -> MeshData {
     md.finish_gen()
 }
 
-/// primitive_cone_add do Blender: raio r embaixo (z=-h/2), r2 em cima, com tampas.
+/// Blender's primitive_cone_add: radius r at the bottom (z=-h/2), r2 at the top, with caps.
 pub fn make_cyl(r: f32, r2: f32, h: f32, v: u32) -> MeshData {
     let v = v.max(3);
     let mut md = MeshData::default();
@@ -162,9 +162,9 @@ pub fn make_sphere(r: f32, segs: u32) -> MeshData {
     md.finish_gen()
 }
 
-/// Quad-sphere (primitiva da Blender 5.3): as seis faces do cubo (−1..1) subdivididas em `segs×segs` e projetadas
-/// na esfera de raio `r`. Toda a topologia é quadrilátero (dois triângulos por quad) e os polos não têm leque de
-/// triângulos — a malha preferida de modelagem por subdivisão.
+/// Quad sphere (Blender 5.3 primitive): the six faces of the cube (−1..1) subdivided into `segs×segs` and projected
+/// onto the sphere of radius `r`. The topology is all quads (two triangles per quad) and the poles have no triangle
+/// fans — the preferred mesh for subdivision modeling.
 pub fn make_quad_sphere(r: f32, segs: u32) -> MeshData {
     let segs = segs.max(1) as usize;
     let mut md = MeshData::default();
@@ -198,7 +198,7 @@ pub fn make_quad_sphere(r: f32, segs: u32) -> MeshData {
     md.finish_gen()
 }
 
-/// Rocha procedural SDF com rede de fraturas planas (joint-set fractures + erosão fbm, inspirado em `loverocks`).
+/// Procedural SDF rock with a network of planar fractures (joint-set fractures + fbm erosion, inspired by `loverocks`).
 pub fn make_rock(radius: f32, seed: u32, detail: u32, fractures: u32) -> MeshData {
     let segs = (16 + detail.clamp(1, 5) * 8).min(64);
     let mut md = make_sphere(radius.max(0.02), segs);
@@ -261,12 +261,12 @@ pub fn make_rock(radius: f32, seed: u32, detail: u32, fractures: u32) -> MeshDat
     md.finish_gen()
 }
 
-/// Gota de chuva (cilindro fino de 4 lados) — instanciada.
+/// Raindrop (thin 4-sided cylinder) — instanced.
 pub fn make_drop(r: f32, len: f32) -> MeshData {
     make_cyl(r, r, len, 4)
 }
 
-/// Capim: lâminas finas espalhadas no plano (equivale ao "hair" de partículas do Blender).
+/// Grass: thin blades scattered on the plane (equivalent to Blender's particle "hair").
 pub fn make_grass(size: [f32; 2], count: u32, length: f32, radius: f32, seed: u32) -> MeshData {
     let mut rng = Rng(0x9E3779B9 ^ seed.wrapping_mul(2654435761) ^ 0xABCD);
     let mut md = MeshData::default();
@@ -276,7 +276,7 @@ pub fn make_grass(size: [f32; 2], count: u32, length: f32, radius: f32, seed: u3
         let len = length * (1.0 - 0.35 * rng.f());
         let a = rng.f() * std::f32::consts::TAU;
         let lean = Vec3::new((rng.f() - 0.5) * 0.5, (rng.f() - 0.5) * 0.5, 1.0).normalize();
-        let side = Vec3::new(a.cos(), a.sin(), 0.0) * radius * 0.25; // o raio do hair do Blender é bem mais fino
+        let side = Vec3::new(a.cos(), a.sin(), 0.0) * radius * 0.25; // Blender's hair radius is much thinner
         let root = Vec3::new(x, y, 0.0);
         let mid = root + lean * len * 0.55 + Vec3::new((rng.f() - 0.5) * 0.04, (rng.f() - 0.5) * 0.04, 0.0);
         let tip = mid + (lean + Vec3::new((rng.f() - 0.5) * 0.6, (rng.f() - 0.5) * 0.6, 0.0)).normalize() * len * 0.45;
@@ -293,7 +293,7 @@ pub fn make_grass(size: [f32; 2], count: u32, length: f32, radius: f32, seed: u3
     md.finish_gen()
 }
 
-/// Fios de cabelo/pelo multi-segmento (item 3.11): ribbon afinando da raiz à ponta com `curl` e `droop`.
+/// Multi-segment hair/fur strands: a ribbon tapering from root to tip with `curl` and `droop`.
 pub fn make_hair(size: [f32; 2], count: u32, length: f32, radius: f32, segments: u32, curl: f32, droop: f32, seed: u32) -> MeshData {
     let mut rng = Rng(0x517CC1B7 ^ seed.wrapping_mul(2654435761) ^ 0xBEEF);
     let segs = segments.clamp(2, 16);
@@ -358,17 +358,17 @@ pub struct GlbMat {
     pub normal_tex: Option<usize>,
     pub mr_tex: Option<usize>,
     pub alpha_blend: bool,
-    /// alphaMode MASK: recorte (alpha_test do lampião, corte 0.5)
+    /// alphaMode MASK: cutout (Lampião alpha_test, cutoff 0.5)
     pub alpha_mask: bool,
-    /// textura pixel-art com filtro GL_NEAREST (ex.: Blockbench / lampiao voxel)
+    /// pixel-art texture with GL_NEAREST filtering (e.g. Blockbench / lampiao voxel)
     pub nearest: bool,
 }
 pub struct Glb {
-    /// (malha já em Z-up, índice do material)
+    /// (mesh already Z-up, material index)
     pub prims: Vec<(MeshData, Option<usize>)>,
     pub mats: Vec<GlbMat>,
     pub images: Vec<GlbImage>,
-    /// esqueleto/animações (só se o arquivo tiver)
+    /// skeleton/animations (only if the file has them)
     pub rig: Option<crate::anim::Rig>,
 }
 
@@ -420,7 +420,7 @@ pub fn load_glb(path: &str) -> anyhow::Result<Glb> {
                 base: p.base_color_factor(),
                 rough: p.roughness_factor(),
                 metal: p.metallic_factor(),
-                // KHR_materials_emissive_strength multiplica (emissão acima de 1)
+                // KHR_materials_emissive_strength multiplies (emission above 1)
                 emit: m.emissive_factor().map(|c| c * m.emissive_strength().unwrap_or(1.0)),
                 base_tex: p.base_color_texture().map(|t| t.texture().source().index()),
                 normal_tex: m.normal_texture().map(|t| t.texture().source().index()),
@@ -489,7 +489,7 @@ pub fn load_glb(path: &str) -> anyhow::Result<Glb> {
         }
     }
     let mut rig = crate::anim::load(&doc, &bufs, root);
-    // Generated: caixa do modelo inteiro (a máscara da chama usa a altura do modelo)
+    // Generated: box of the whole model (the flame mask uses the model height)
     let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     for (md, _) in &prims {
         let (a, b) = md.bounds();
@@ -532,12 +532,12 @@ fn flat_normals(md: &mut MeshData) {
     }
 }
 
-// ------------------------------------------------------------------ texto (letras rasterizadas numa textura sobre um plano)
+// ------------------------------------------------------------------ text (letters rasterized into a texture on a plane)
 pub struct TextImage {
     pub w: u32,
     pub h: u32,
     pub rgba: Vec<u8>,
-    /// tamanho do plano em metros e deslocamento do centro
+    /// plane size in meters and center offset
     pub size: [f32; 2],
     pub offset: [f32; 2],
 }
@@ -559,7 +559,7 @@ pub fn render_text(body: &str, size_m: f32, font: Option<&str>, align_x: &str, a
     let data = cands
         .iter()
         .find_map(|p| std::fs::read(p).ok())
-        .ok_or_else(|| anyhow::anyhow!("nenhuma fonte encontrada (passe \"font\")"))?;
+        .ok_or_else(|| anyhow::anyhow!("no font found (pass \"font\")"))?;
     let f = FontVec::try_from_vec(data)?;
     let px = 160.0f32;
     let sf = f.as_scaled(PxScale::from(px));
@@ -596,7 +596,7 @@ pub fn render_text(body: &str, size_m: f32, font: Option<&str>, align_x: &str, a
     for (k, v) in a.iter().enumerate() {
         rgba[k * 4 + 3] = (v * 255.0) as u8;
     }
-    // Blender: `size` = altura da fonte (em m) ~ distância ascent-descent ao tamanho px
+    // Blender: `size` = font height (in m) ~ ascent-descent distance at the px size
     let m_per_px = size_m / (sf.ascent() - sf.descent());
     let (wm, hm) = (w as f32 * m_per_px, h as f32 * m_per_px);
     let ox = match align_x {
@@ -604,7 +604,7 @@ pub fn render_text(body: &str, size_m: f32, font: Option<&str>, align_x: &str, a
         "RIGHT" => -wm * 0.5 + pad * m_per_px,
         _ => 0.0,
     };
-    let base_from_center = (pad + sf.ascent()) * m_per_px - hm * 0.5; // baseline abaixo do centro
+    let base_from_center = (pad + sf.ascent()) * m_per_px - hm * 0.5; // baseline below the center
     let oy = match align_y {
         "CENTER" => 0.0,
         "TOP" => -hm * 0.5 + pad * m_per_px,
@@ -613,14 +613,14 @@ pub fn render_text(body: &str, size_m: f32, font: Option<&str>, align_x: &str, a
     Ok(TextImage { w, h, rgba, size: [wm, hm], offset: [ox, oy] })
 }
 
-/// Malha bruta exportada pela ponte do Blender (ver Prim::Raw).
+/// Raw mesh exported by the Blender bridge (see Prim::Raw).
 pub fn load_raw(path: &str) -> anyhow::Result<MeshData> {
     let b = std::fs::read(path)?;
-    anyhow::ensure!(b.len() >= 8, "arquivo curto");
+    anyhow::ensure!(b.len() >= 8, "file too short");
     let u = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
     let f = |o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
     let (nv, ni) = (u(0) as usize, u(4) as usize);
-    anyhow::ensure!(b.len() >= 8 + nv * 32 + ni * 4, "tamanho não bate");
+    anyhow::ensure!(b.len() >= 8 + nv * 32 + ni * 4, "size does not match");
     let mut md = MeshData::default();
     for k in 0..nv {
         let o = 8 + k * 32;
@@ -628,7 +628,7 @@ pub fn load_raw(path: &str) -> anyhow::Result<MeshData> {
     }
     let o = 8 + nv * 32;
     md.i = (0..ni).map(|k| u(o + k * 4)).collect();
-    // "generated" (caixa 0..1), como as primitivas
+    // "generated" (0..1 box), like the primitives
     let (lo, hi) = md.bounds();
     let d = (hi - lo).max(Vec3::splat(1e-6));
     for v in &mut md.v {
@@ -643,30 +643,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quad_sphere_tem_topologia_quadrada_e_raio_constante() {
+    fn quad_sphere_has_quad_topology_and_constant_radius() {
         let md = make_quad_sphere(2.0, 3);
-        // 6 faces × 3×3 quads × 2 triângulos; vértices compartilhados dentro da face
+        // 6 faces × 3×3 quads × 2 triangles; vertices shared within a face
         assert_eq!(md.i.len(), 6 * 9 * 2 * 3);
         assert_eq!(md.v.len(), 6 * 4 * 4);
         for v in &md.v {
-            assert!((Vec3::from(v.pos).length() - 2.0).abs() < 1e-4, "raio {}", Vec3::from(v.pos).length());
+            assert!((Vec3::from(v.pos).length() - 2.0).abs() < 1e-4, "radius {}", Vec3::from(v.pos).length());
             assert!((Vec3::from(v.nrm).length() - 1.0).abs() < 1e-4);
         }
-        // os 8 cantos do cubo projetado ficam em |cada eixo| = r/√3; como os vértices não são compartilhados
-        // entre faces, cada canto aparece nas 3 faces que o tocam (24 instâncias)
+        // the 8 corners of the projected cube sit at |each axis| = r/√3; since vertices are not shared
+        // between faces, each corner appears in the 3 faces that touch it (24 instances)
         let d = 2.0 / 3f32.sqrt();
         let corners = md.v.iter().filter(|v| {
             Vec3::from(v.pos).abs().distance(Vec3::splat(d)) < 1e-3
         }).count();
         assert_eq!(corners, 24);
         assert!(md.i.iter().all(|&i| (i as usize) < md.v.len()));
-        // sem leque de polos: nenhum vértice é compartilhado por mais de 4 quads (grau ≤ 4+1 por face)
+        // no pole fans: no vertex is shared by more than 4 quads (degree ≤ 4+1 per face)
         let mut deg = vec![0u32; md.v.len()];
         for tri in md.i.chunks_exact(3) {
             for &k in tri {
                 deg[k as usize] += 1;
             }
         }
-        assert!(deg.iter().all(|&d| d <= 6), "grau máximo {}", deg.iter().max().unwrap());
+        assert!(deg.iter().all(|&d| d <= 6), "max degree {}", deg.iter().max().unwrap());
     }
 }

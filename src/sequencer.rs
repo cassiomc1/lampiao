@@ -1,6 +1,6 @@
-//! Sequencer / editor de vídeo não-linear (item 6.3 do PLANO): `lampiao edit <edit.json> --out <pasta>`
-//! Suporta trilhas de clipes (cor sólida, imagem, sequência de imagens, texto TTF), cortes,
-//! transições (fade_in, fade_out, wipe), legendas SRT queimadas, mixagem de áudio WAV e saída de vídeo AVI/Y4M.
+//! Sequencer / non-linear video editor: `lampiao edit <edit.json> --out <folder>`
+//! Supports clip tracks (solid color, image, image sequence, TTF text), cuts,
+//! transitions (fade_in, fade_out, wipe), burned-in SRT subtitles, WAV audio mixing and AVI/Y4M video output.
 
 use crate::video::{AudioTrack, VideoWriter};
 use anyhow::Context;
@@ -60,7 +60,7 @@ pub enum Clip {
     Sequence {
         start: u32,
         end: u32,
-        /// padrão com `{f}` ou `%04d`, ex.: "renders/f{f:04}.png" ou "renders/f%04d.png"
+        /// pattern with `{f}` or `%04d`, e.g. "renders/f{f:04}.png" or "renders/f%04d.png"
         pattern: String,
         #[serde(default)]
         first_frame: i64,
@@ -77,7 +77,7 @@ pub enum Clip {
         body: String,
         #[serde(default = "d_white")]
         color: [f32; 3],
-        /// posição normalizada [x, y] em 0..1 (padrão [0.5, 0.85])
+        /// normalized position [x, y] in 0..1 (default [0.5, 0.85])
         #[serde(default)]
         pos: Option<[f32; 2]>,
         #[serde(default = "d_one")]
@@ -212,7 +212,7 @@ pub fn run_edit(spec_path: &str, out_dir: &str) -> anyhow::Result<()> {
                     let op = opacity * fade_weight(f, *start, *end, *fade_in, *fade_out);
                     let wx = wipe.filter(|&d| d > 0).map(|d| (((f - *start) as f32 / d as f32).clamp(0.0, 1.0) * w as f32) as usize);
                     let full = base_dir.join(path);
-                    let im = image::open(&full).with_context(|| format!("edit: imagem {}", full.display()))?.resize_exact(spec.width, spec.height, image::imageops::FilterType::Triangle).to_rgba8();
+                    let im = image::open(&full).with_context(|| format!("edit: image {}", full.display()))?.resize_exact(spec.width, spec.height, image::imageops::FilterType::Triangle).to_rgba8();
                     alpha_over(&mut canvas, im.as_raw(), w, h, op, wx);
                 }
                 Clip::Sequence { start, end, pattern, first_frame, opacity, fade_in, fade_out } if f >= *start && f <= *end => {
@@ -256,7 +256,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sequencer_monta_clipes_wipe_e_audio() {
+    fn sequencer_assembles_clips_wipe_and_audio() {
         let dir = std::env::temp_dir().join(format!("lampiao_seq_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let spec_p = dir.join("edit.json");

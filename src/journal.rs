@@ -1,13 +1,13 @@
-//! Diário das chamadas do servidor MCP (`lampiao mcp`): cada `tools/call` escreve uma linha de início antes de rodar e
-//! uma de fim depois, em JSON Lines. Se o processo cair no meio de uma chamada, o diário ainda tem a linha de início
-//! sem a de fim, e isso identifica a chamada que estava rodando. Os argumentos são resumidos, nunca copiados: chaves
-//! com cara de segredo viram "<redacted>", textos longos são cortados e código de `run_python` nunca entra.
+//! Call journal of the MCP server (`lampiao mcp`): each `tools/call` writes a start line before it runs and
+//! an end line after, in JSON Lines. If the process dies in the middle of a call, the journal still has the start line
+//! without the end line, which identifies the call that was running. Arguments are summarized, never copied: keys
+//! that look like secrets become "<redacted>", long texts are cut and `run_python` code never goes in.
 //!
-//! Onde grava: `LAMPIAO_JOURNAL` (um caminho) ou, sem ele, `~/Library/Logs/lampiao/journal.jsonl` no macOS e
-//! `$XDG_STATE_HOME/lampiao/journal.jsonl` (ou `~/.local/state`) nas outras plataformas. `LAMPIAO_JOURNAL=0` desliga.
-//! O arquivo passa de 16 MB é renomeado para `journal.1.jsonl`, substituindo o anterior.
+//! Where it writes: `LAMPIAO_JOURNAL` (a path) or, without it, `~/Library/Logs/lampiao/journal.jsonl` on macOS and
+//! `$XDG_STATE_HOME/lampiao/journal.jsonl` (or `~/.local/state`) on other platforms. `LAMPIAO_JOURNAL=0` turns it off.
+//! Once the file passes 16 MB it is renamed to `journal.1.jsonl`, replacing the previous one.
 //!
-//! Falhas de escrita nunca derrubam uma chamada: o diário é um registro, não uma condição de sucesso.
+//! Write failures never bring a call down: the journal is a record, not a success condition.
 
 use serde_json::{json, Map, Value};
 use std::io::Write;
@@ -23,7 +23,7 @@ const SECRET_WORDS: &[&str] = &["token", "password", "passwd", "secret", "apikey
 
 static LOCK: Mutex<()> = Mutex::new(());
 
-/// Caminho do diário, ou `None` quando desligado com `LAMPIAO_JOURNAL=0`.
+/// Journal path, or `None` when turned off with `LAMPIAO_JOURNAL=0`.
 pub fn path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("LAMPIAO_JOURNAL") {
         if p == "0" {
@@ -39,12 +39,12 @@ pub fn path() -> Option<PathBuf> {
     Some(base.join("lampiao/journal.jsonl"))
 }
 
-/// Segundos desde a época; a medição de duração usa o mesmo relógio de `start`/`end`.
+/// Seconds since the epoch; duration measurement uses the same clock as `start`/`end`.
 pub fn now_secs() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
-/// Um valor de argumento resumido para o diário.
+/// One argument value summarized for the journal.
 fn short(value: &Value) -> Value {
     match value {
         Value::String(s) if s.chars().count() > STR_CHARS => {
@@ -58,7 +58,7 @@ fn short(value: &Value) -> Value {
     }
 }
 
-/// Os argumentos de uma chamada, resumidos: chaves ordenadas e valores cortados.
+/// A call's arguments, summarized: sorted keys and cut values.
 pub fn summarize(tool: &str, args: &Map<String, Value>) -> Value {
     let mut keys: Vec<&String> = args.keys().collect();
     keys.sort();
@@ -70,7 +70,7 @@ pub fn summarize(tool: &str, args: &Map<String, Value>) -> Value {
             json!("<redacted>")
         } else if matches!(tool, "run_python") && (k.as_str() == "code" || k.as_str() == "script") {
             let text = v.as_str().unwrap_or("");
-            json!(format!("<{} chars, código não registrado>", text.chars().count()))
+            json!(format!("<{} chars, code not recorded>", text.chars().count()))
         } else {
             short(v)
         };
@@ -95,9 +95,9 @@ fn write_record(record: &Value) {
     }
 }
 
-/// Registra o início de uma chamada e devolve o identificador que a fim da chamada usa.
+/// Records the start of a call and returns the identifier the call's end uses.
 pub fn start(id: &Value, tool: &str, args: &Map<String, Value>) -> String {
-    // contador por processo: duas chamadas no mesmo milissegundo não podem compartilhar o token
+    // per-process counter: two calls in the same millisecond cannot share a token
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let token = format!("{}-{}-{}", std::process::id(), (now_secs() * 1000.0) as u64, seq);
@@ -108,7 +108,7 @@ pub fn start(id: &Value, tool: &str, args: &Map<String, Value>) -> String {
     token
 }
 
-/// Registra o fim de uma chamada: `ok` diz se deu certo; `error` é o começo da mensagem, quando falhou.
+/// Records the end of a call: `ok` says whether it succeeded; `error` is the start of the message when it failed.
 pub fn end(call: &str, tool: &str, ok: bool, started: f64, error: Option<&str>) {
     let mut rec = json!({
         "t": now_secs(), "ev": "end", "pid": std::process::id(), "call": call,
@@ -133,7 +133,7 @@ mod tests {
         let s = summarize("run_python", &args);
         assert_eq!(s["args"]["api_token"], "<redacted>");
         assert!(s["args"]["scene"].as_str().unwrap().contains("100 chars"));
-        assert!(s["args"]["code"].as_str().unwrap().contains("código não registrado"));
+        assert!(s["args"]["code"].as_str().unwrap().contains("code not recorded"));
         assert!(!s.to_string().contains("print(1)"));
     }
 

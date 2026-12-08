@@ -1,6 +1,6 @@
-//! Presets de materiais PBR calibrados (`preset:<nome>` / `Material.preset`, inspirado em `hypbr`) e compilador
-//! de expressões inline de shader (`Material.shader`, inspirado em `jolteon`) que gera o grafo `nodes` + `out`
-//! do Lampião (funciona igualmente em `raster` e `path`).
+//! Calibrated PBR material presets (`preset:<name>` / `Material.preset`, inspired by `hypbr`) and a compiler
+//! for inline shader expressions (`Material.shader`, inspired by `jolteon`) that builds Lampião's `nodes` + `out`
+//! graph (works the same in `raster` and `path`).
 
 use crate::scene::{Kind, Material, Scene};
 use anyhow::{anyhow, bail, Result};
@@ -25,7 +25,7 @@ pub struct PbrPreset {
     pub tile_m: f32,
 }
 
-/// 32 materiais PBR fisicamente calibrados (albedo linear sRGB->linear aproximado, IOR e rugosidade reais).
+/// 32 physically calibrated PBR materials (approximate linear sRGB->linear albedo, real IOR and roughness).
 pub const PRESETS: &[PbrPreset] = &[
     // Metais
     PbrPreset { name: "brushed_steel", category: "metal", base: [0.62, 0.64, 0.67], rough: 0.28, metal: 1.0, ior: 2.5, coat: 0.0, coat_rough: 0.03, sheen: 0.0, aniso: 0.55, transm: 0.0, sss: 0.0, sss_radius: 0.01, tile_m: 0.5 },
@@ -40,7 +40,7 @@ pub const PRESETS: &[PbrPreset] = &[
     PbrPreset { name: "oak_wood", category: "wood", base: [0.46, 0.31, 0.18], rough: 0.52, metal: 0.0, ior: 1.5, coat: 0.15, coat_rough: 0.22, sheen: 0.0, aniso: 0.0, transm: 0.0, sss: 0.0, sss_radius: 0.01, tile_m: 1.2 },
     PbrPreset { name: "walnut_wood", category: "wood", base: [0.22, 0.13, 0.08], rough: 0.42, metal: 0.0, ior: 1.5, coat: 0.25, coat_rough: 0.18, sheen: 0.0, aniso: 0.0, transm: 0.0, sss: 0.0, sss_radius: 0.01, tile_m: 1.2 },
     PbrPreset { name: "pine_wood", category: "wood", base: [0.68, 0.51, 0.31], rough: 0.60, metal: 0.0, ior: 1.5, coat: 0.05, coat_rough: 0.3, sheen: 0.0, aniso: 0.0, transm: 0.0, sss: 0.0, sss_radius: 0.01, tile_m: 1.5 },
-    // Arquitetura / Pedra
+    // Architecture / Stone
     PbrPreset { name: "concrete", category: "stone", base: [0.45, 0.44, 0.42], rough: 0.82, metal: 0.0, ior: 1.5, coat: 0.0, coat_rough: 0.03, sheen: 0.0, aniso: 0.0, transm: 0.0, sss: 0.0, sss_radius: 0.01, tile_m: 2.0 },
     PbrPreset { name: "brick_red", category: "stone", base: [0.44, 0.16, 0.11], rough: 0.85, metal: 0.0, ior: 1.5, coat: 0.0, coat_rough: 0.03, sheen: 0.0, aniso: 0.0, transm: 0.0, sss: 0.0, sss_radius: 0.01, tile_m: 1.0 },
     PbrPreset { name: "marble_white", category: "stone", base: [0.86, 0.85, 0.83], rough: 0.16, metal: 0.0, ior: 1.49, coat: 0.4, coat_rough: 0.08, sheen: 0.0, aniso: 0.0, transm: 0.0, sss: 0.12, sss_radius: 0.015, tile_m: 1.5 },
@@ -50,12 +50,12 @@ pub const PRESETS: &[PbrPreset] = &[
     PbrPreset { name: "terracotta", category: "stone", base: [0.62, 0.27, 0.16], rough: 0.72, metal: 0.0, ior: 1.52, coat: 0.0, coat_rough: 0.03, sheen: 0.0, aniso: 0.0, transm: 0.0, sss: 0.0, sss_radius: 0.01, tile_m: 0.6 },
     PbrPreset { name: "plaster_white", category: "architecture", base: [0.84, 0.83, 0.80], rough: 0.86, metal: 0.0, ior: 1.45, coat: 0.0, coat_rough: 0.03, sheen: 0.0, aniso: 0.0, transm: 0.0, sss: 0.0, sss_radius: 0.01, tile_m: 2.0 },
     PbrPreset { name: "asphalt", category: "architecture", base: [0.10, 0.10, 0.11], rough: 0.88, metal: 0.0, ior: 1.5, coat: 0.0, coat_rough: 0.03, sheen: 0.0, aniso: 0.0, transm: 0.0, sss: 0.0, sss_radius: 0.01, tile_m: 3.0 },
-    // Vidro / Água / Gelo
+    // Glass / Water / Ice
     PbrPreset { name: "glass_clear", category: "glass", base: [0.98, 0.99, 1.0], rough: 0.02, metal: 0.0, ior: 1.52, coat: 0.0, coat_rough: 0.02, sheen: 0.0, aniso: 0.0, transm: 0.96, sss: 0.0, sss_radius: 0.01, tile_m: 1.0 },
     PbrPreset { name: "glass_frosted", category: "glass", base: [0.94, 0.96, 0.98], rough: 0.28, metal: 0.0, ior: 1.52, coat: 0.0, coat_rough: 0.03, sheen: 0.0, aniso: 0.0, transm: 0.88, sss: 0.0, sss_radius: 0.01, tile_m: 1.0 },
     PbrPreset { name: "water", category: "glass", base: [0.92, 0.98, 1.0], rough: 0.02, metal: 0.0, ior: 1.333, coat: 0.0, coat_rough: 0.02, sheen: 0.0, aniso: 0.0, transm: 0.95, sss: 0.0, sss_radius: 0.01, tile_m: 2.0 },
     PbrPreset { name: "ice", category: "glass", base: [0.85, 0.94, 1.0], rough: 0.14, metal: 0.0, ior: 1.31, coat: 0.2, coat_rough: 0.05, sheen: 0.0, aniso: 0.0, transm: 0.78, sss: 0.25, sss_radius: 0.03, tile_m: 1.0 },
-    // Polímeros / Cerâmica / Orgânicos
+    // Polymers / Ceramics / Organics
     PbrPreset { name: "plastic_glossy", category: "polymer", base: [0.80, 0.18, 0.15], rough: 0.12, metal: 0.0, ior: 1.46, coat: 0.6, coat_rough: 0.05, sheen: 0.0, aniso: 0.0, transm: 0.0, sss: 0.0, sss_radius: 0.01, tile_m: 0.5 },
     PbrPreset { name: "plastic_matte", category: "polymer", base: [0.22, 0.24, 0.27], rough: 0.62, metal: 0.0, ior: 1.46, coat: 0.0, coat_rough: 0.03, sheen: 0.0, aniso: 0.0, transm: 0.0, sss: 0.0, sss_radius: 0.01, tile_m: 0.5 },
     PbrPreset { name: "rubber_black", category: "polymer", base: [0.06, 0.06, 0.065], rough: 0.78, metal: 0.0, ior: 1.52, coat: 0.0, coat_rough: 0.03, sheen: 0.0, aniso: 0.0, transm: 0.0, sss: 0.0, sss_radius: 0.01, tile_m: 0.5 },
@@ -112,9 +112,9 @@ pub fn list_presets_json() -> Value {
     json!({"count": items.len(), "presets": items})
 }
 
-/// Expande `preset:<nome>` em objetos, `Material.preset` e `Material.shader` (shorthand inline -> `nodes` + `out`).
+/// Expands `preset:<name>` in objects, `Material.preset` and `Material.shader` (inline shorthand -> `nodes` + `out`).
 pub fn expand_scene(sc: &mut Scene) -> Result<()> {
-    // 1. Auto-cria materiais referenciados como "preset:<nome>" nos objetos
+    // 1. Auto-create materials referenced as "preset:<name>" by objects
     let mut needed: Vec<String> = Vec::new();
     for o in &sc.objects {
         let mat_opt = match &o.kind {
@@ -133,19 +133,19 @@ pub fn expand_scene(sc: &mut Scene) -> Result<()> {
     }
     for mname in needed {
         let p = find_preset(&mname)
-            .ok_or_else(|| anyhow!("preset de material desconhecido \"{mname}\" (use `lampiao presets` para listar)"))?;
+            .ok_or_else(|| anyhow!("unknown material preset \"{mname}\" (use `lampiao presets` to list them)"))?;
         sc.materials.insert(mname, preset_to_material(p));
     }
 
-    // 2. Aplica Material.preset e compila Material.shader
+    // 2. Apply Material.preset and compile Material.shader
     let keys: Vec<String> = sc.materials.keys().cloned().collect();
     for k in keys {
         let m = sc.materials.get_mut(&k).unwrap();
         if let Some(pname) = m.preset.clone() {
             let p = find_preset(&pname)
-                .ok_or_else(|| anyhow!("material \"{k}\": preset desconhecido \"{pname}\""))?;
+                .ok_or_else(|| anyhow!("material \"{k}\": unknown preset \"{pname}\""))?;
             let pm = preset_to_material(p);
-            // Só sobrescreve campos que ficaram no padrão de Material
+            // Only overwrite fields still at the Material default
             if (m.base[0] - 0.8).abs() < 1e-6 && (m.base[1] - 0.8).abs() < 1e-6 && (m.base[2] - 0.8).abs() < 1e-6 {
                 m.base = pm.base;
             }
@@ -187,7 +187,7 @@ pub fn expand_scene(sc: &mut Scene) -> Result<()> {
     Ok(())
 }
 
-// ------------------------------------------------------------------ compilador de shader inline
+// ------------------------------------------------------------------ inline shader compiler
 
 #[derive(Clone, Debug)]
 enum Tok {
@@ -236,7 +236,7 @@ fn tokenize(src: &str) -> Result<Vec<Tok>> {
                 while i < b.len() && ((b[i] as char).is_ascii_digit() || b[i] == b'.') {
                     i += 1;
                 }
-                let v: f32 = src[s..i].parse().map_err(|_| anyhow!("shader: número inválido '{}'", &src[s..i]))?;
+                let v: f32 = src[s..i].parse().map_err(|_| anyhow!("shader: invalid number '{}'", &src[s..i]))?;
                 out.push(Tok::Num(v));
             }
             c if c.is_ascii_alphabetic() || c == '_' => {
@@ -246,7 +246,7 @@ fn tokenize(src: &str) -> Result<Vec<Tok>> {
                 }
                 out.push(Tok::Ident(src[s..i].to_string()));
             }
-            other => bail!("shader: caractere inesperado '{other}'"),
+            other => bail!("shader: unexpected character '{other}'"),
         }
     }
     out.push(Tok::Eof);
@@ -423,7 +423,7 @@ impl Compiler {
             match self.peek() {
                 Tok::Comma => { self.next(); }
                 Tok::RParen => { self.next(); break; }
-                other => bail!("shader: esperado ',' ou ')' nos argumentos, veio {other:?}"),
+                other => bail!("shader: expected ',' or ')' in the arguments, got {other:?}"),
             }
         }
         Ok((pos_args, kw_args))
@@ -435,7 +435,7 @@ impl Compiler {
             Tok::LParen => {
                 let e = self.parse_expr()?;
                 if !matches!(self.next(), Tok::RParen) {
-                    bail!("shader: esperado ')'");
+                    bail!("shader: expected ')'");
                 }
                 Ok(e)
             }
@@ -455,10 +455,10 @@ impl Compiler {
                     "uv" => { self.ensure_coord(); Ok(SVal::Ref("_coord.uv".into(), true)) }
                     "normal" => { self.ensure_coord(); Ok(SVal::Ref("_coord.normal".into(), true)) }
                     "time" | "t" => { self.ensure_time(); Ok(SVal::Ref("_time.value".into(), false)) }
-                    other => bail!("shader: identificador desconhecido '{other}'"),
+                    other => bail!("shader: unknown identifier '{other}'"),
                 }
             }
-            other => bail!("shader: token inesperado {other:?}"),
+            other => bail!("shader: unexpected token {other:?}"),
         }
     }
 
@@ -495,7 +495,7 @@ impl Compiler {
                 if let Some(s) = args.get(1) {
                     obj.insert("scale".into(), s.to_json());
                 } else {
-                    // quando `noise(pos * 6)` é passado, escala padrão 1.0 preserva a frequência do usuário
+                    // when `noise(pos * 6)` is passed, the default scale 1.0 keeps the user's frequency
                     if args.first().is_some() && !kw.contains_key("scale") {
                         obj.insert("scale".into(), json!(1.0));
                     }
@@ -508,7 +508,7 @@ impl Compiler {
                 Ok(SVal::Ref(format!("{n}.{out_sock}"), false))
             }
             "mix" => {
-                anyhow::ensure!(args.len() >= 3, "shader: mix(a, b, fac) exige 3 argumentos");
+                anyhow::ensure!(args.len() >= 3, "shader: mix(a, b, fac) needs 3 arguments");
                 let is_v = args[0].is_vec() || args[1].is_vec();
                 let n = self.fresh("mix");
                 if is_v {
@@ -518,7 +518,7 @@ impl Compiler {
                     );
                     Ok(SVal::Ref(format!("{n}.color"), true))
                 } else {
-                    // mix escalar via map_range(fac, 0, 1, a, b)
+                    // scalar mix via map_range(fac, 0, 1, a, b)
                     self.nodes.insert(
                         n.clone(),
                         json!({"type": "map_range", "value": args[2].to_json(), "from_min": 0.0, "from_max": 1.0, "to_min": args[0].to_json(), "to_max": args[1].to_json(), "clamp": false}),
@@ -550,7 +550,7 @@ impl Compiler {
                 Ok(SVal::Ref(format!("{n}.result"), false))
             }
             "sin" | "cos" | "abs" | "sqrt" | "pow" | "min" | "max" | "fract" => {
-                anyhow::ensure!(!args.is_empty(), "shader: {name}() precisa de argumento");
+                anyhow::ensure!(!args.is_empty(), "shader: {name}() needs an argument");
                 let op = match name {
                     "sin" => "sine",
                     "cos" => "cosine",
@@ -571,12 +571,12 @@ impl Compiler {
                 self.nodes.insert(n.clone(), Value::Object(obj));
                 Ok(SVal::Ref(format!("{n}.value"), false))
             }
-            other => bail!("shader: função desconhecida '{other}'"),
+            other => bail!("shader: unknown function '{other}'"),
         }
     }
 }
 
-/// Compila uma expressão compacta de shader inline em `(nodes, out)` compatível com `src/nodes.rs`.
+/// Compiles a compact inline shader expression into `(nodes, out)` compatible with `src/nodes.rs`.
 pub fn compile_shader_shorthand(
     src: &str,
     mat: &Material,
@@ -589,7 +589,7 @@ pub fn compile_shader_shorthand(
         vars: BTreeMap::new(),
         next_id: 0,
     };
-    // Inicializa variáveis com os valores escalares/base do material para permitir `base = mix(base, ...)`
+    // Initialize variables with the material's scalar/base values so `base = mix(base, ...)` works
     c.vars.insert("base".into(), SVal::Vec3(mat.base));
     c.vars.insert("rough".into(), SVal::Num(mat.rough));
     c.vars.insert("metal".into(), SVal::Num(mat.metal));
@@ -606,10 +606,10 @@ pub fn compile_shader_shorthand(
         }
         let lhs = match c.next() {
             Tok::Ident(s) => s,
-            other => bail!("shader: esperado identificador antes de '=', veio {other:?}"),
+            other => bail!("shader: expected an identifier before '=', got {other:?}"),
         };
         if !matches!(c.next(), Tok::Eq) {
-            bail!("shader: esperado '=' após '{lhs}'");
+            bail!("shader: expected '=' after '{lhs}'");
         }
         let val = c.parse_expr()?;
         c.vars.insert(lhs.clone(), val.clone());
@@ -620,7 +620,7 @@ pub fn compile_shader_shorthand(
             c.next();
         }
     }
-    anyhow::ensure!(!out.is_empty(), "shader: nenhuma saída (base, rough, metal, alpha, emit, height, transm, normal) atribuída");
+    anyhow::ensure!(!out.is_empty(), "shader: no output (base, rough, metal, alpha, emit, height, transm, normal) assigned");
     Ok((c.nodes, out))
 }
 
@@ -654,7 +654,7 @@ mod tests {
         assert!(sc.materials["ceramic"].out.as_ref().unwrap().contains_key("rough"));
         assert!(sc.materials["ceramic"].out.as_ref().unwrap().contains_key("height"));
 
-        // Valida que o compilador WGSL real do Lampião aceita o grafo gerado!
+        // Checks that Lampião's real WGSL compiler accepts the generated graph
         let mut names: Vec<&String> = sc.materials.keys().collect();
         names.sort();
         let list: Vec<(&String, &Material)> = names.into_iter().map(|k| (k, &sc.materials[k])).collect();

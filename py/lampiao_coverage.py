@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Relatório de cobertura Blender → lampião (item 7.2 do PLANO).
+"""Blender → Lampião coverage report.
 
-Uso:
-  python3 py/lampiao_coverage.py <pasta_ou_arquivo> [...]
+Usage:
+  python3 py/lampiao_coverage.py <folder_or_file> [...]
 
-Analisa scripts Blender (.py) e cenas lampião (.json), contabiliza todos os
-recursos encontrados (modificadores, nós de shader, constraints, simulações,
-câmera, luzes, pós-processamento) e imprime um relatório JSON com a cobertura.
+Scans Blender scripts (.py) and Lampião scenes (.json), counts all the
+features found (modifiers, shader nodes, constraints, simulations,
+camera, lights, post-processing) and prints a JSON coverage report.
 """
 import json
 import re

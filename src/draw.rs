@@ -1,5 +1,5 @@
-//! Desenho técnico SVG cotado em 4 vistas (`lampiao draw`, inspirado em `forma draw`) e traçador 2D puro-Rust
-//! PNG -> curvas Bézier (`lampiao trace`, inspirado em `clipen trace`).
+//! Dimensioned 4-view SVG technical drawing (`lampiao draw`, inspired by `forma draw`) and a pure-Rust 2D tracer
+//! PNG -> Bézier curves (`lampiao trace`, inspired by `clipen trace`).
 
 use crate::inspect::{eval_scene, obj_world_aabb, select_exp_objects, Aabb};
 use anyhow::{bail, Context, Result};
@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-/// Extrai arestas de silhueta/quina de uma malha em world-space para projeção ortográfica limpa.
+/// Extracts silhouette/crease edges of a world-space mesh for a clean orthographic projection.
 fn extract_feature_edges(pos: &[Vec3], tris: &[[u32; 3]], angle_deg: f32) -> Vec<(Vec3, Vec3)> {
     let cos_thr = angle_deg.to_radians().cos();
     let mut fnorms = Vec::with_capacity(tris.len());
@@ -37,7 +37,7 @@ fn extract_feature_edges(pos: &[Vec3], tris: &[[u32; 3]], angle_deg: f32) -> Vec
     edges
 }
 
-/// Gera um blueprint técnico SVG 1200×900 com 4 vistas ortográficas cotadas (`TOP`, `FRONT`, `RIGHT`, `ISO`).
+/// Builds a 1200×900 SVG technical blueprint with 4 dimensioned orthographic views (`TOP`, `FRONT`, `RIGHT`, `ISO`).
 pub fn run_draw(scene_path: &str, frames_path: Option<&str>, frame: Option<i64>, out_svg: &str, objects: &[String]) -> Result<Value> {
     let ctx = eval_scene(scene_path, frames_path, frame)?;
     let targets = select_exp_objects(&ctx.exp, objects, true)?;
@@ -62,7 +62,7 @@ pub fn run_draw(scene_path: &str, frames_path: Option<&str>, frame: Option<i64>,
     let size = bounds.size();
     let max_dim = size.x.max(size.y).max(size.z).max(1e-3);
 
-    // Projeções ortográficas (u, v) para cada quadrante (600x450 cada)
+    // Orthographic projections (u, v) for each quadrant (600x450 each)
     let panels: [(&str, f32, f32, fn(Vec3) -> (f32, f32), String, String); 4] = [
         ("TOP (XY)", 0.0, 0.0, |p| (p.x, -p.y), format!("X: {:.3} m", size.x), format!("Y: {:.3} m", size.y)),
         ("FRONT (XZ)", 600.0, 0.0, |p| (p.x, -p.z), format!("X: {:.3} m", size.x), format!("Z: {:.3} m", size.z)),
@@ -107,7 +107,7 @@ pub fn run_draw(scene_path: &str, frames_path: Option<&str>, frame: Option<i64>,
             dim_h,
             dim_v
         )?;
-        // Eixos centrais pontilhados
+        // Dotted center axes
         writeln!(
             svg,
             r##"    <line x1="{:.1}" y1="{:.1}" x2="{:.1}" y2="{:.1}" stroke="#1e293b" stroke-dasharray="4 4"/>"##,
@@ -144,7 +144,7 @@ pub fn run_draw(scene_path: &str, frames_path: Option<&str>, frame: Option<i64>,
         }
         writeln!(svg, r#""/>"#)?;
 
-        // Linhas de cota horizontais/verticais
+        // Horizontal/vertical dimension lines
         if min_u.is_finite() && max_u > min_u + 4.0 {
             let dy = (max_v + 16.0).min(oy + 412.0);
             writeln!(
@@ -182,7 +182,7 @@ pub fn run_draw(scene_path: &str, frames_path: Option<&str>, frame: Option<i64>,
     }))
 }
 
-// ------------------------------------------------------------------ Tracer 2D PNG -> Curvas Bézier (`lampiao trace`)
+// ------------------------------------------------------------------ 2D tracer PNG -> Bézier curves (`lampiao trace`)
 
 fn rdp(pts: &[[f32; 2]], eps: f32) -> Vec<[f32; 2]> {
     if pts.len() <= 2 {
@@ -213,12 +213,12 @@ fn rdp(pts: &[[f32; 2]], eps: f32) -> Vec<[f32; 2]> {
     }
 }
 
-/// Traça contornos de uma imagem PNG/JPG binária (ou por luminância/alfa) via Marching Squares + RDP
-/// e exporta um objeto `kind: "curve"` compatível com o `scene.json` do Lampião.
+/// Traces contours of a binary PNG/JPG image (or by luminance/alpha) with Marching Squares + RDP
+/// and exports a `kind: "curve"` object compatible with Lampião's `scene.json`.
 pub fn trace_image_to_curves(img_path: &str, threshold: f32, simplify_eps: f32, scale_m: f32) -> Result<Vec<Vec<[f32; 2]>>> {
-    let img = image::open(img_path).with_context(|| format!("trace: lendo {img_path}"))?.to_rgba8();
+    let img = image::open(img_path).with_context(|| format!("trace: reading {img_path}"))?.to_rgba8();
     let (w, h) = (img.width() as usize, img.height() as usize);
-    anyhow::ensure!(w >= 2 && h >= 2, "trace: imagem muito pequena");
+    anyhow::ensure!(w >= 2 && h >= 2, "trace: image too small");
 
     let mask = |x: usize, y: usize| -> bool {
         let p = img.get_pixel(x as u32, y as u32);
@@ -231,7 +231,7 @@ pub fn trace_image_to_curves(img_path: &str, threshold: f32, simplify_eps: f32, 
         }
     };
 
-    // Marching squares: gera segmentos de contorno em coordenadas de pixel
+    // Marching squares: builds contour segments in pixel coordinates
     let mut segs: Vec<([f32; 2], [f32; 2])> = Vec::new();
     for y in 0..h - 1 {
         for x in 0..w - 1 {
@@ -260,7 +260,7 @@ pub fn trace_image_to_curves(img_path: &str, threshold: f32, simplify_eps: f32, 
         }
     }
 
-    // Encadeia segmentos em polilinhas fechadas/abertas
+    // Chains segments into closed/open polylines
     let key = |p: [f32; 2]| -> (i32, i32) { ((p[0] * 2.0).round() as i32, (p[1] * 2.0).round() as i32) };
     let mut adj: HashMap<(i32, i32), Vec<(usize, [f32; 2])>> = HashMap::new();
     for (i, &(a, b)) in segs.iter().enumerate() {
@@ -290,7 +290,7 @@ pub fn trace_image_to_curves(img_path: &str, threshold: f32, simplify_eps: f32, 
             }
         }
         if chain.len() >= 4 {
-            // Se o contorno é fechado (início == fim), divide no ponto mais distante para o RDP não colapsar o loop
+            // If the contour is closed (start == end), split at the farthest point so RDP does not collapse the loop
             let simp = if (chain[0][0] - chain[chain.len() - 1][0]).hypot(chain[0][1] - chain[chain.len() - 1][1]) < 1e-3 {
                 let mut far_i = chain.len() / 2;
                 let mut far_d = -1.0f32;
@@ -324,18 +324,18 @@ pub fn trace_image_to_curves(img_path: &str, threshold: f32, simplify_eps: f32, 
 pub fn run_trace_cli(args: &[String]) -> Result<()> {
     anyhow::ensure!(
         args.len() >= 3,
-        "uso: lampiao trace <img.png> --out <curve.json> [--threshold 0.5] [--simplify 1.2] [--scale 1.0]"
+        "usage: lampiao trace <img.png> --out <curve.json> [--threshold 0.5] [--simplify 1.2] [--scale 1.0]"
     );
     let img_path = &args[2];
     let get = |k: &str| args.iter().position(|x| x == k).and_then(|i| args.get(i + 1).cloned());
-    let out_path = get("--out").ok_or_else(|| anyhow::anyhow!("trace: falta --out <curve.json>"))?;
+    let out_path = get("--out").ok_or_else(|| anyhow::anyhow!("trace: missing --out <curve.json>"))?;
     let threshold: f32 = get("--threshold").and_then(|s| s.parse().ok()).unwrap_or(0.5);
     let simplify: f32 = get("--simplify").and_then(|s| s.parse().ok()).unwrap_or(1.2);
     let scale: f32 = get("--scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
 
     let loops = trace_image_to_curves(img_path, threshold, simplify, scale)?;
     if loops.is_empty() {
-        bail!("trace: nenhum contorno encontrado em {img_path} com threshold={threshold}");
+        bail!("trace: no contour found in {img_path} with threshold={threshold}");
     }
     let objs: Vec<Value> = loops
         .iter()

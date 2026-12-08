@@ -1,4 +1,4 @@
-//! Esqueleto e animação de GLB: pose dos nós no tempo t (TRS com interpolação) e skinning na CPU.
+//! GLB skeleton and animation: node pose at time t (TRS with interpolation) and CPU skinning.
 use crate::geom::Vertex;
 use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use serde::Deserialize;
@@ -8,7 +8,7 @@ fn d_one() -> f32 { 1.0 }
 fn d_replace() -> String { "replace".into() }
 fn d_ik_len() -> usize { 2 }
 
-/// Faixa NLA (item 2.6): combina múltiplas ações por GLB com blend in/out, influência, repetição e modo aditivo.
+/// NLA strip: combines several actions per GLB with blend in/out, influence, repeat and additive mode.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct NlaStrip {
@@ -31,7 +31,7 @@ pub struct NlaStrip {
     pub blend: String,
 }
 
-/// Restrição IK de osso (item 2.5): 2-bone analítico (chain_len == 2) ou FABRIK (chain_len >= 3).
+/// Bone IK constraint: analytic 2-bone (chain_len == 2) or FABRIK (chain_len >= 3).
 #[derive(Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct IkSpec {
@@ -52,7 +52,7 @@ pub struct IkSpec {
     pub stretch: bool,
 }
 
-/// IK com alvo/pole já resolvidos para o espaço local do GLB no quadro atual.
+/// IK with target/pole already resolved into the GLB's local space at the current frame.
 #[derive(Clone, Debug)]
 pub struct IkSolved {
     pub bone: String,
@@ -63,7 +63,7 @@ pub struct IkSolved {
     pub stretch: bool,
 }
 
-/// Retarget entre esqueletos (item 2.7): transfere uma ação de outro GLB compensando a pose de repouso.
+/// Retarget between skeletons: transfers an action from another GLB compensating for the rest pose.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct RetargetSpec {
@@ -99,7 +99,7 @@ pub struct Chan {
     pub path: Path,
     pub times: Vec<f32>,
     pub vals: Vec<Vec4>,
-    /// pesos de morph por chave (Path::W)
+    /// morph weights per key (Path::W)
     pub wvals: Vec<Vec<f32>>,
     pub step: bool,
 }
@@ -117,7 +117,7 @@ pub struct Skin {
     pub ibm: Vec<Mat4>,
 }
 
-/// Primitiva no espaço do próprio nó (ou do esqueleto, se tem skin), com os pesos.
+/// Primitive in the node's own space (or the skeleton's, if it has a skin), with the weights.
 #[derive(Clone)]
 pub struct RigPrim {
     pub node: usize,
@@ -125,15 +125,15 @@ pub struct RigPrim {
     pub verts: Vec<Vertex>,
     pub joints: Vec<[u16; 4]>,
     pub weights: Vec<[f32; 4]>,
-    /// deslocamentos de posição/normal de cada morph target
+    /// position/normal offsets of each morph target
     pub morph_pos: Vec<Vec<[f32; 3]>>,
     pub morph_nrm: Vec<Vec<[f32; 3]>>,
-    /// pesos padrão da malha e nomes dos alvos (extras.targetNames, como o exportador do Blender grava)
+    /// the mesh's default weights and target names (extras.targetNames, as Blender's exporter writes them)
     pub morph_default: Vec<f32>,
     pub morph_names: Vec<String>,
 }
 
-/// Pose extra por quadro: ossos (por nome do nó) e pesos de morph (por nome ou índice).
+/// Extra per-frame pose: bones (by node name) and morph weights (by name or index).
 #[derive(Default, Clone)]
 pub struct Over {
     pub bones: std::collections::HashMap<String, (Vec3, Vec3, Option<Vec3>)>,
@@ -199,14 +199,14 @@ impl Rig {
         self.anims.iter().position(|a| a.name == name).or_else(|| self.anims.iter().position(|a| a.name.contains(name)))
     }
 
-    /// Matrizes globais de todos os nós (já com Y-up → Z-up) na animação `a` no tempo t (s, em laço).
-    /// Devolve as matrizes globais e os pesos de morph animados por nó.
+    /// Global matrices of all nodes (already Y-up → Z-up) in animation `a` at time t (s, looped).
+    /// Returns the global matrices and the animated morph weights per node.
     pub fn pose(&self, a: Option<usize>, t: f32, looped: bool, ov: &Over) -> (Vec<Mat4>, Vec<Option<Vec<f32>>>) {
         self.pose_full(a, t, looped, ov, &[], &[], &[])
     }
 
-    /// Avaliação completa da pose: ação simples ou NLA strips (`nla`, procurando em `self.anims` e `extra_anims`),
-    /// pose manual (`ov`) e cadeias IK (`iks`).
+    /// Full pose evaluation: a single action or NLA strips (`nla`, looking in `self.anims` and `extra_anims`),
+    /// manual pose (`ov`) and IK chains (`iks`).
     pub fn pose_full(
         &self,
         a: Option<usize>,
@@ -299,7 +299,7 @@ impl Rig {
                 }
             }
         }
-        // pose manual (como o Pose Mode do Blender: relativa ao repouso/animação, no espaço do próprio osso)
+        // manual pose (like Blender's Pose Mode: relative to rest/animation, in the bone's own space)
         if !ov.bones.is_empty() {
             for (i, nd) in self.nodes.iter().enumerate() {
                 if let Some((r, l, sc)) = ov.bones.get(&nd.name) {
@@ -336,7 +336,7 @@ impl Rig {
             return;
         }
         let Some(eff) = self.nodes.iter().position(|n| n.name == ik.bone) else { return };
-        // coleta a cadeia do efetor até a raiz (chain_len + 1 juntas: root .. mid .. eff)
+        // collect the chain from the effector to the root (chain_len + 1 joints: root .. mid .. eff)
         let mut chain = vec![eff];
         let mut cur = eff;
         for _ in 0..ik.chain_len {
@@ -355,7 +355,7 @@ impl Rig {
 
         let mut solved_pos = fk_pos.clone();
         if m == 3 {
-            // 2-bone analítico (lei dos cossenos + pole target)
+            // analytic 2-bone (law of cosines + pole target)
             let a = fk_pos[0];
             let b = fk_pos[1];
             let c = fk_pos[2];
@@ -372,7 +372,7 @@ impl Rig {
             };
             let cos_a = ((el1 * el1 + clamped * clamped - el2 * el2) / (2.0 * el1 * clamped)).clamp(-1.0, 1.0);
             let sin_a = (1.0 - cos_a * cos_a).max(0.0).sqrt();
-            // plano de flexão definido pelo pole target ou pela dobra atual do cotovelo/joelho
+            // bend plane defined by the pole target or by the current elbow/knee bend
             let bend_ref = ik.pole.map(|p| p - a).unwrap_or_else(|| b - a);
             let mut bend = bend_ref - dir * bend_ref.dot(dir);
             if bend.length_squared() < 1e-8 {
@@ -384,7 +384,7 @@ impl Rig {
             solved_pos[1] = a + dir * (el1 * cos_a) + bend * (el1 * sin_a);
             solved_pos[2] = a + dir * clamped;
         } else {
-            // FABRIK (cadeias de 3+ ossos)
+            // FABRIK (chains of 3+ bones)
             let root_p = fk_pos[0];
             let to_t = ik.target - root_p;
             let dist = to_t.length();
@@ -397,7 +397,7 @@ impl Rig {
                     solved_pos[k + 1] = root_p + dir * acc;
                 }
             } else {
-                // leve viés inicial na direção do pole target
+                // slight initial bias towards the pole target
                 if let Some(pole) = ik.pole {
                     for k in 1..m - 1 {
                         let d = (pole - solved_pos[k]).normalize_or_zero();
@@ -405,13 +405,13 @@ impl Rig {
                     }
                 }
                 for _ in 0..16 {
-                    // passo backward (da ponta para a raiz)
+                    // backward pass (from the tip to the root)
                     solved_pos[m - 1] = ik.target;
                     for k in (0..m - 1).rev() {
                         let d = (solved_pos[k] - solved_pos[k + 1]).normalize_or_zero();
                         solved_pos[k] = solved_pos[k + 1] + d * lens[k];
                     }
-                    // passo forward (da raiz para a ponta)
+                    // forward pass (from the root to the tip)
                     solved_pos[0] = root_p;
                     for k in 0..m - 1 {
                         let d = (solved_pos[k + 1] - solved_pos[k]).normalize_or_zero();
@@ -424,7 +424,7 @@ impl Rig {
             }
         }
 
-        // converte as posições resolvidas em rotações locais (com blend FK/IK via `inf`)
+        // convert the solved positions into local rotations (with FK/IK blend via `inf`)
         let orig_trs = trs.to_vec();
         for k in 0..m - 1 {
             let idx = chain[k];
@@ -455,7 +455,7 @@ impl Rig {
         *g = self.compute_globals(trs);
     }
 
-    /// Pesos de morph efetivos da primitiva: padrão da malha ← animação ← pose manual.
+    /// Effective morph weights of the primitive: mesh default ← animation ← manual pose.
     fn morph_w(&self, p: &RigPrim, anim: Option<&Vec<f32>>, ov: &Over) -> Vec<f32> {
         let mut w = p.morph_default.clone();
         w.resize(p.morph_pos.len(), 0.0);
@@ -473,14 +473,14 @@ impl Rig {
         w
     }
 
-    /// Vértices da primitiva `pi` na pose dada (posição, normal; UV e "generated" ficam os de repouso).
+    /// Vertices of primitive `pi` in the given pose (position, normal; UV and "generated" stay at rest).
     #[allow(dead_code)]
     pub fn skin(&self, pi: usize, g: &[Mat4], wts: &[Option<Vec<f32>>], ov: &Over) -> Vec<Vertex> {
         self.skin_mode(pi, g, wts, ov, false)
     }
 
-    /// Skinning com modo selecionável: `cor = false` (LBS clássico) ou `cor = true` (Center-of-Rotation, Le & Hodgins,
-    /// evita colapso "candy-wrapper" em torções de articulações).
+    /// Skinning with a selectable mode: `cor = false` (classic LBS) or `cor = true` (Center-of-Rotation, Le & Hodgins,
+    /// avoids "candy-wrapper" collapse on joint twists).
     pub fn skin_mode(&self, pi: usize, g: &[Mat4], wts: &[Option<Vec<f32>>], ov: &Over, cor: bool) -> Vec<Vertex> {
         let p = &self.prims[pi];
         let mut out = p.verts.clone();
@@ -504,7 +504,7 @@ impl Rig {
         }
         match p.skin.and_then(|s| self.skins.get(s)) {
             Some(sk) => {
-                // glTF: o nó da malha com skin é ignorado; vale só o esqueleto (que já inclui a raiz Y→Z)
+                // glTF: the skinned mesh node is ignored; only the skeleton counts (which already includes the Y→Z root)
                 let jm: Vec<Mat4> = sk.joints.iter().zip(&sk.ibm).map(|(&j, ibm)| g[j] * *ibm).collect();
                 let jq: Vec<Quat> = if cor {
                     jm.iter().map(|m| Quat::from_mat4(m).normalize()).collect()
@@ -542,7 +542,7 @@ impl Rig {
                         }
                         if wt > 1e-6 {
                             let q_blend = q_acc.normalize();
-                            // Centro de rotação aproximado pela média ponderada dos pivôs das juntas em repouso
+                            // Center of rotation approximated by the weighted mean of the joint pivots at rest
                             let mut cor_rest = Vec3::ZERO;
                             let mut cor_pose = Vec3::ZERO;
                             for c in 0..4 {
@@ -557,7 +557,7 @@ impl Rig {
                                 }
                             }
                             let p_cor = cor_pose + q_blend * (p0 - cor_rest);
-                            // Mistura suave para preservar escalas não-rígidas se existirem
+                            // Smooth blend to keep non-rigid scales if present
                             let _ = lbs_pos;
                             v.pos = p_cor.into();
                             v.nrm = (q_blend * n0).normalize_or_zero().into();
@@ -622,7 +622,7 @@ pub fn load(doc: &gltf::Document, bufs: &[gltf::buffer::Data], root: Mat4) -> Op
             nodes[c.index()].parent = Some(n.index());
         }
     }
-    // ordem: pais antes dos filhos
+    // order: parents before children
     let mut order = Vec::new();
     let mut done = vec![false; nodes.len()];
     fn visit(i: usize, nodes: &[NodeRest], done: &mut Vec<bool>, order: &mut Vec<usize>) {
@@ -706,7 +706,7 @@ pub fn load(doc: &gltf::Document, bufs: &[gltf::buffer::Data], root: Mat4) -> Op
     Some(Rig { nodes, order, skins, anims, prims: Vec::new(), root })
 }
 
-/// Normaliza um nome de osso humanoide (Mixamo, VRM, Rigify/Blender) para uma chave canônica.
+/// Normalizes a humanoid bone name (Mixamo, VRM, Rigify/Blender) to a canonical key.
 fn canonical_bone(name: &str) -> String {
     let mut s = name.to_ascii_lowercase();
     for p in ["mixamorig:", "mixamorig_", "def-", "org-", "mch-", "j_bip_c_", "j_bip_l_", "j_bip_r_"] {
@@ -716,7 +716,7 @@ fn canonical_bone(name: &str) -> String {
             break;
         }
     }
-    // padroniza sufixos .l / .r / _l / _r para prefixo left / right
+    // standardize .l / .r / _l / _r suffixes into a left / right prefix
     let (side, body) = if let Some(b) = s.strip_suffix(".l").or_else(|| s.strip_suffix("_l")) {
         ("l_", b)
     } else if let Some(b) = s.strip_suffix(".r").or_else(|| s.strip_suffix("_r")) {
@@ -749,9 +749,9 @@ fn canonical_bone(name: &str) -> String {
     format!("{side}{canon}")
 }
 
-/// Retarget (item 2.7): transfere a animação `src_anim` do esqueleto `src` para `dst`,
-/// mapeando ossos (mapa explícito + preset canônico Mixamo/VRM/Rigify) e compensando a diferença
-/// de orientação de repouso (`R_dst = R_src * R_src_rest^-1 * R_dst_rest`).
+/// Retarget: transfers animation `src_anim` from skeleton `src` to `dst`,
+/// mapping bones (explicit map + canonical Mixamo/VRM/Rigify preset) and compensating for the difference
+/// in rest orientation (`R_dst = R_src * R_src_rest^-1 * R_dst_rest`).
 pub fn retarget_anim(
     src: &Rig,
     src_anim: usize,
@@ -760,14 +760,14 @@ pub fn retarget_anim(
     explicit_map: &HashMap<String, String>,
 ) -> Option<Anim> {
     let an = src.anims.get(src_anim)?;
-    // mapa nome_origem -> índice_origem (exato + canônico)
+    // map source_name -> source_index (exact + canonical)
     let mut src_by_name: HashMap<String, usize> = HashMap::new();
     let mut src_by_canon: HashMap<String, usize> = HashMap::new();
     for (i, n) in src.nodes.iter().enumerate() {
         src_by_name.insert(n.name.clone(), i);
         src_by_canon.entry(canonical_bone(&n.name)).or_insert(i);
     }
-    // mapeamento dst_node -> src_node
+    // mapping dst_node -> src_node
     let mut pairs: Vec<(usize, usize)> = Vec::new();
     for (di, dn) in dst.nodes.iter().enumerate() {
         let si = explicit_map
@@ -782,7 +782,7 @@ pub fn retarget_anim(
     if pairs.is_empty() {
         return None;
     }
-    // coleta todos os tempos únicos da animação fonte
+    // collect all unique times of the source animation
     let mut times: Vec<f32> = an.chans.iter().flat_map(|c| c.times.iter().copied()).collect();
     times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     times.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
@@ -794,7 +794,7 @@ pub fn retarget_anim(
     let src_rest_r: Vec<Quat> = src_rest_g.iter().map(|m| m.to_scale_rotation_translation().1).collect();
     let dst_rest_r: Vec<Quat> = dst_rest_g.iter().map(|m| m.to_scale_rotation_translation().1).collect();
 
-    // razão de escala de translação do quadril (primeiro par raiz encontrado)
+    // hip translation scale ratio (first root pair found)
     let hip_scale = pairs
         .first()
         .map(|&(di, si)| {
@@ -812,13 +812,13 @@ pub fn retarget_anim(
     for &t in &times {
         let (sg, _) = src.pose(Some(src_anim), t, false, &empty_ov);
         let src_r: Vec<Quat> = sg.iter().map(|m| m.to_scale_rotation_translation().1).collect();
-        // calcula rotações globais destino compensadas
+        // compute the compensated destination global rotations
         let mut dst_g_r = dst_rest_r.clone();
         for &(di, si) in &pairs {
             let delta = (src_r[si] * src_rest_r[si].conjugate()).normalize();
             dst_g_r[di] = (delta * dst_rest_r[di]).normalize();
         }
-        // converte para rotações locais no esqueleto destino
+        // convert to local rotations in the destination skeleton
         for &(di, _) in &pairs {
             let pr = match dst.nodes[di].parent {
                 Some(p) => dst_g_r[p],
@@ -1040,17 +1040,17 @@ mod tests {
     }
 
     #[test]
-    fn ik_two_bone_e_fabrik_alcancam_alvo() {
-        // 2-bone analítico: root(0) -> mid(1) -> eff(2)
+    fn ik_two_bone_and_fabrik_reach_the_target() {
+        // analytic 2-bone: root(0) -> mid(1) -> eff(2)
         let rig2 = chain_rig(&["Upper", "Lower", "Foot"], &[1.0, 1.0]);
         let tgt = Vec3::new(1.0, 1.0, 0.0);
         let ik = IkSolved { bone: "Foot".into(), target: tgt, pole: Some(Vec3::new(0.0, 0.5, 1.0)), chain_len: 2, influence: 1.0, stretch: false };
         let (g, _) = rig2.pose_full(None, 0.0, false, &Over::default(), &[], &[], &[ik]);
         let eff = g[2].w_axis.truncate();
         assert!((eff - tgt).length() < 1e-3, "2-bone eff={eff:?}, tgt={tgt:?}");
-        assert!(g[1].w_axis.z > 0.1, "joelho deveria dobrar na direção do pole (+Z): {:?}", g[1].w_axis);
+        assert!(g[1].w_axis.z > 0.1, "the knee should bend towards the pole (+Z): {:?}", g[1].w_axis);
 
-        // FABRIK com 3 ossos (4 juntas)
+        // FABRIK with 3 bones (4 joints)
         let rig3 = chain_rig(&["B0", "B1", "B2", "Tip"], &[1.0, 1.0, 1.0]);
         let tgt3 = Vec3::new(1.5, 1.2, 0.4);
         let ik3 = IkSolved { bone: "Tip".into(), target: tgt3, pole: None, chain_len: 3, influence: 1.0, stretch: false };
@@ -1060,7 +1060,7 @@ mod tests {
     }
 
     #[test]
-    fn nla_mistura_strips_com_blend_e_aditivo() {
+    fn nla_mixes_strips_with_blend_and_additive() {
         let mut rig = chain_rig(&["Root", "Tip"], &[1.0]);
         rig.anims.push(Anim {
             name: "move_x".into(),
@@ -1082,7 +1082,7 @@ mod tests {
     }
 
     #[test]
-    fn retarget_transfere_animacao_entre_esqueletos_com_repouso_diferente() {
+    fn retarget_transfers_animation_between_skeletons_with_different_rest_poses() {
         let mut src = chain_rig(&["mixamorig:Hips", "mixamorig:LeftArm"], &[1.0]);
         let q90 = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
         src.anims.push(Anim {
@@ -1091,7 +1091,7 @@ mod tests {
             chans: vec![Chan { node: 1, path: Path::R, times: vec![0.0, 1.0], vals: vec![Vec4::from(Quat::IDENTITY), Vec4::from(q90)], wvals: Vec::new(), step: false }],
         });
         let mut dst = chain_rig(&["hips", "leftUpperArm"], &[1.2]);
-        dst.nodes[1].r = Quat::from_rotation_x(0.4); // repouso diferente
+        dst.nodes[1].r = Quat::from_rotation_x(0.4); // different rest pose
         let ret = retarget_anim(&src, 0, &dst, Some("auto"), &HashMap::new()).unwrap();
         let (g, _) = dst.pose_full(None, 1.0, false, &Over::default(), &[], &[ret], &[]);
         let got_r = g[1].to_scale_rotation_translation().1;

@@ -1,6 +1,6 @@
-//! Pilha de modificadores (item 1.1 do PLANO), aplicada na malha poligonal (`mesh.rs`) no carregamento, na ordem da
-//! lista, como no Blender: `"modifiers": [{"type": "mirror"}, {"type": "array", "count": 3}, …]` num objeto `mesh`.
-//! Parâmetros e padrões seguem os do Blender (ângulos em radianos, como `rot`).
+//! Modifier stack, applied to the polygon mesh (`mesh.rs`) at load, in list
+//! order, as in Blender: `"modifiers": [{"type": "mirror"}, {"type": "array", "count": 3}, …]` on a `mesh` object.
+//! Parameters and defaults follow Blender's (angles in radians, like `rot`).
 
 use crate::mesh::{ekey, EdgeData, Face, Mesh};
 use glam::{Vec2, Vec3};
@@ -43,7 +43,7 @@ fn d_liq_count() -> u32 { 80 }
 fn d_cloth_thick() -> f32 { 0.015 }
 fn d_stitch_stiff() -> f32 { 0.8 }
 
-/// Direção do `displace` (`direction` do Blender).
+/// Direction of `displace` (Blender's `direction`).
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum DispDir {
@@ -54,11 +54,11 @@ pub enum DispDir {
     Z,
 }
 
-/// Altura por vértice da saída `height` de um material (nome, entradas) → alturas. Fornecida por quem tem a GPU.
+/// Per-vertex height from a material's `height` output (name, inputs) → heights. Provided by whoever has the GPU.
 pub type HeightFn<'a> = &'a dyn Fn(&str, &[crate::heighteval::HIn]) -> anyhow::Result<Vec<f32>>;
 fn d_quality() -> u32 { 3 }
 
-/// Borda na subdivisão (`boundary_smooth` do Blender).
+/// Boundary in subdivision (Blender's `boundary_smooth`).
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum BoundarySmooth {
@@ -67,7 +67,7 @@ pub enum BoundarySmooth {
     PreserveCorners,
 }
 
-/// UV na subdivisão (`uv_smooth` do Blender): suave dentro das ilhas e linear nas bordas, ou toda linear.
+/// UV in subdivision (Blender's `uv_smooth`): smooth inside islands and linear at borders, or all linear.
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum UvSmooth {
@@ -79,7 +79,7 @@ pub enum UvSmooth {
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Modifier {
-    /// espelha no(s) eixo(s) local(is), na ordem X, Y, Z; `merge` solda o que fica a `merge_dist` do plano
+    /// mirrors on the local axis(es), in X, Y, Z order; `merge` welds what lies within `merge_dist` of the plane
     Mirror {
         #[serde(default = "d_axis")]
         axis: [bool; 3],
@@ -88,8 +88,8 @@ pub enum Modifier {
         #[serde(default = "d_mirror_dist")]
         merge_dist: f32,
     },
-    /// `count` cópias; deslocamento = `relative` × tamanho da caixa + `constant` (m); `merge` solda vértices a
-    /// `merge_dist` (no resultado todo, não só entre cópias vizinhas como o Blender)
+    /// `count` copies; offset = `relative` × box size + `constant` (m); `merge` welds vertices within
+    /// `merge_dist` (over the whole result, not only between neighbouring copies like Blender)
     Array {
         #[serde(default = "d_count")]
         count: u32,
@@ -102,8 +102,8 @@ pub enum Modifier {
         #[serde(default = "d_array_dist")]
         merge_dist: f32,
     },
-    /// casca com espessura: `offset` -1 = para dentro (padrão do Blender), 1 = para fora, 0 = centrada; `even` mantém a
-    /// espessura nos cantos; `rim` fecha as bordas abertas
+    /// shell with thickness: `offset` -1 = inwards (Blender's default), 1 = outwards, 0 = centered; `even` keeps the
+    /// thickness at corners; `rim` closes open borders
     Solidify {
         #[serde(default = "d_thick")]
         thickness: f32,
@@ -114,24 +114,24 @@ pub enum Modifier {
         #[serde(default = "d_true")]
         rim: bool,
     },
-    /// junta vértices a até `distance` (Merge by Distance)
+    /// merges vertices within `distance` (Merge by Distance)
     Weld {
         #[serde(default = "d_weld")]
         distance: f32,
     },
-    /// faces com `min_vertices` ou mais lados viram triângulos
+    /// faces with `min_vertices` or more sides become triangles
     Triangulate {
         #[serde(default = "d_min_vertices")]
         min_vertices: u32,
     },
-    /// tudo suave, com quina nas arestas cujo ângulo entre faces passa de `angle` (radianos; padrão 30°)
+    /// all smooth, sharp at edges whose angle between faces exceeds `angle` (radians; default 30°)
     SmoothByAngle {
         #[serde(default = "d_angle")]
         angle: f32,
     },
-    /// desloca cada vértice por (`height` do grafo do `material` − `midlevel`) × `strength`, na `direction`; o grafo
-    /// vê coordenadas do objeto (generated, object/position, uv, normal do vértice), tempo 0; `adaptive_levels` > 0
-    /// subdivide automaticamente antes do deslocamento (true displacement, item 3.10)
+    /// moves each vertex by (`height` of the `material` graph − `midlevel`) × `strength`, along `direction`; the graph
+    /// sees object coordinates (generated, object/position, uv, vertex normal), time 0; `adaptive_levels` > 0
+    /// subdivides automatically before displacing (true displacement)
     Displace {
         material: String,
         #[serde(default = "d_one")]
@@ -143,8 +143,8 @@ pub enum Modifier {
         #[serde(default)]
         adaptive_levels: u32,
     },
-    /// vinco (0..1, como o `crease` das arestas do Blender) nas arestas cujo ângulo entre faces passa de `angle`
-    /// (radianos; padrão 30°); extensão do lampião para marcar vincos antes da `subdivision`
+    /// crease (0..1, like Blender's edge `crease`) on edges whose angle between faces exceeds `angle`
+    /// (radians; default 30°); a Lampião extension to mark creases before `subdivision`
     Crease {
         #[serde(default = "d_one")]
         weight: f32,
@@ -153,8 +153,8 @@ pub enum Modifier {
         #[serde(default)]
         selector: Option<String>,
     },
-    /// Catmull-Clark (`simple`: só divide, sem suavizar); `limit` leva os vértices à superfície limite; vincos das
-    /// arestas (`crease`) valem com `use_creases`
+    /// Catmull-Clark (`simple`: only splits, no smoothing); `limit` moves vertices to the limit surface; edge creases
+    /// (`crease`) apply with `use_creases`
     Subdivision {
         #[serde(default = "d_levels")]
         levels: u32,
@@ -168,11 +168,11 @@ pub enum Modifier {
         boundary_smooth: BoundarySmooth,
         #[serde(default)]
         uv_smooth: UvSmooth,
-        /// nível de isolamento da avaliação no limite (vincos semi-agudos e cantos de borda), como no Blender
+        /// isolation level of the limit evaluation (semi-sharp creases and boundary corners), as in Blender
         #[serde(default = "d_quality")]
         quality: u32,
     },
-    /// chanfra arestas por ângulo diedro ou peso de bevel (`segments`, `profile`, `clamp_overlap`)
+    /// bevels edges by dihedral angle or bevel weight (`segments`, `profile`, `clamp_overlap`)
     Bevel {
         #[serde(default = "d_bevel_w")]
         width: f32,
@@ -189,12 +189,12 @@ pub enum Modifier {
         #[serde(default)]
         selector: Option<String>,
     },
-    /// reduz triângulos por QEM (Garland-Heckbert) até `ratio` (0.01..1) das faces originais
+    /// reduces triangles by QEM (Garland-Heckbert) down to `ratio` (0.01..1) of the original faces
     Decimate {
         #[serde(default = "d_mid")]
         ratio: f32,
     },
-    /// booleana CSG (`union` | `difference` | `intersect`) contra uma primitiva posicionada em espaço local
+    /// CSG boolean (`union` | `difference` | `intersect`) against a primitive placed in local space
     Boolean {
         #[serde(default = "d_bool_op")]
         op: String,
@@ -206,7 +206,7 @@ pub enum Modifier {
         #[serde(default = "d_ones3")]
         scale: [f32; 3],
     },
-    /// revolução / hélice em torno de `axis` ("x" | "y" | "z")
+    /// revolution / helix around `axis` ("x" | "y" | "z")
     Screw {
         #[serde(default = "d_tau")]
         angle: f32,
@@ -217,14 +217,14 @@ pub enum Modifier {
         #[serde(default = "d_axis_z")]
         axis: String,
     },
-    /// voxel remesh (Surface Nets sobre SDF) com tamanho de voxel `voxel_size`
+    /// voxel remesh (Surface Nets over an SDF) with voxel size `voxel_size`
     Remesh {
         #[serde(default = "d_voxel")]
         voxel_size: f32,
         #[serde(default = "d_true")]
         smooth: bool,
     },
-    /// projeta vértices sobre a superfície de uma primitiva alvo (`offset` ao longo da normal)
+    /// projects vertices onto the surface of a target primitive (`offset` along the normal)
     Shrinkwrap {
         mesh: crate::scene::Prim,
         #[serde(default)]
@@ -236,13 +236,13 @@ pub enum Modifier {
         #[serde(default)]
         offset: f32,
     },
-    /// deformação FFD trilinear (grade `res` com deslocamentos `offsets`)
+    /// trilinear FFD deformation (grid `res` with offsets `offsets`)
     Lattice {
         #[serde(default = "d_lat_res")]
         res: [u32; 3],
         offsets: Vec<[f32; 3]>,
     },
-    /// deforma a malha ao longo de uma curva Bézier/polilinha
+    /// deforms the mesh along a Bézier/polyline curve
     Curve {
         points: Vec<crate::pathcurve::CurvePtIn>,
         #[serde(default)]
@@ -250,24 +250,24 @@ pub enum Modifier {
         #[serde(default = "d_axis_x")]
         axis: String,
     },
-    /// envolve as arestas da malha em tubos quadrados de raio `radius`
+    /// wraps the mesh edges in square tubes of radius `radius`
     Skin {
         #[serde(default = "d_skin_r")]
         radius: f32,
     },
-    /// desdobra UVs automaticamente (Smart UV Project por ângulo diedro + costuras + empacotamento em [0,1]²)
+    /// unwraps UVs automatically (Smart UV Project by dihedral angle + seams + packing into [0,1]²)
     UvUnwrap {
         #[serde(default = "d_uv_angle")]
         angle: f32,
         #[serde(default = "d_uv_margin")]
         margin: f32,
     },
-    /// grafo de Geometry Nodes avaliado na CPU (Fase 5)
+    /// Geometry Nodes graph evaluated on the CPU
     Nodes {
         nodes: std::collections::BTreeMap<String, serde_json::Value>,
         out: String,
     },
-    /// simulação XPBD de tecido (item 4.2 + bending, self-collision spatial hash, atrito C¹ e stitches)
+    /// XPBD cloth simulation (+ bending, spatial-hash self-collision, C¹ friction and stitches)
     Cloth {
         #[serde(default = "d_sim_steps")]
         steps: u32,
@@ -300,7 +300,7 @@ pub enum Modifier {
         #[serde(default)]
         collider_sphere: Option<[f32; 4]>,
     },
-    /// simulação XPBD de corpo macio (item 4.3 + shape matching rotacional polar, preservação de volume e atrito C¹)
+    /// XPBD soft body simulation (+ polar rotational shape matching, volume preservation and C¹ friction)
     SoftBody {
         #[serde(default = "d_sim_steps")]
         steps: u32,
@@ -319,7 +319,7 @@ pub enum Modifier {
         #[serde(default)]
         friction: f32,
     },
-    /// simulação Euleriana 3D de fumaça/fogo -> isosuperfície (item 4.4)
+    /// 3D Eulerian smoke/fire simulation -> isosurface
     Smoke {
         #[serde(default = "d_ones3")]
         size: [f32; 3],
@@ -332,7 +332,7 @@ pub enum Modifier {
         #[serde(default = "d_smoke_thr")]
         threshold: f32,
     },
-    /// simulação SPH de líquido -> superfície Surface Nets (item 4.5)
+    /// SPH liquid simulation -> Surface Nets surface
     Liquid {
         #[serde(default = "d_ones3")]
         size: [f32; 3],
@@ -345,17 +345,17 @@ pub enum Modifier {
     },
 }
 
-/// Distância da soldagem automática antes da pilha: fecha as costuras e polos das primitivas (que diferem no último
-/// bit em f32), deixando a malha fechada como as primitivas do Blender.
+/// Automatic weld distance before the stack: closes the seams and poles of the primitives (which differ in the last
+/// f32 bit), leaving the mesh closed like Blender's primitives.
 pub const PRE_WELD: f32 = 1e-5;
 
-/// Aplica a pilha em ordem (depois de soldar a malha a `PRE_WELD`).
+/// Applies the stack in order (after welding the mesh at `PRE_WELD`).
 #[allow(dead_code)]
 pub fn apply(m: &mut Mesh, mods: &[Modifier]) -> anyhow::Result<()> {
     apply_with(m, mods, None)
 }
 
-/// Como `apply`, com o avaliador de altura do `displace`.
+/// Like `apply`, with the `displace` height evaluator.
 pub fn apply_with(m: &mut Mesh, mods: &[Modifier], height: Option<HeightFn>) -> anyhow::Result<()> {
     if !mods.is_empty() {
         merge_by_distance(m, PRE_WELD, None);
@@ -407,7 +407,7 @@ pub fn apply_with(m: &mut Mesh, mods: &[Modifier], height: Option<HeightFn>) -> 
                     }
                     displace(m, |inp| h(material, inp), *strength, *midlevel, *direction)
                 }
-                None => Err(anyhow::anyhow!("displace sem avaliador de altura")),
+                None => Err(anyhow::anyhow!("displace without a height evaluator")),
             },
             Modifier::Crease { weight, angle, selector } => {
                 crease_by_angle_sel(m, *weight, *angle, selector.as_deref())?;
@@ -522,7 +522,7 @@ pub fn apply_with(m: &mut Mesh, mods: &[Modifier], height: Option<HeightFn>) -> 
                 Ok(())
             }
         };
-        r.and_then(|_| m.validate().map_err(|e| anyhow::anyhow!(e))).map_err(|e| anyhow::anyhow!("modificador {i} ({md:?}): {e}"))?;
+        r.and_then(|_| m.validate().map_err(|e| anyhow::anyhow!(e))).map_err(|e| anyhow::anyhow!("modifier {i} ({md:?}): {e}"))?;
     }
     Ok(())
 }
@@ -535,7 +535,7 @@ fn prim_to_local_mesh(prim: &crate::scene::Prim, loc: [f32; 3], rot: [f32; 3], s
         Prim::Cyl { r, r2, h, v } => crate::geom::make_cyl(*r, r2.unwrap_or(*r), *h, *v),
         Prim::Sphere { r, segs } => crate::geom::make_sphere(*r, *segs),
         Prim::Rock { radius, seed, detail, fractures } => crate::geom::make_rock(*radius, *seed, *detail, *fractures),
-        _ => anyhow::bail!("boolean/shrinkwrap: use primitiva box, plane, cyl ou sphere"),
+        _ => anyhow::bail!("boolean/shrinkwrap: use primitive box, plane, cyl or sphere"),
     };
     let xf = glam::Mat4::from_scale_rotation_translation(
         Vec3::from(scale),
@@ -545,8 +545,8 @@ fn prim_to_local_mesh(prim: &crate::scene::Prim, loc: [f32; 3], rot: [f32; 3], s
     Ok(Mesh::from_meshdata(&md.transformed(&xf)))
 }
 
-/// Junta vértices a até `dist` (grade de hash; o primeiro de cada grupo fica). `mask`: só esses podem se juntar.
-/// Faces perdem cantos repetidos em sequência e somem se ficarem com menos de 3.
+/// Merges vertices within `dist` (hash grid; the first of each group stays). `mask`: only these may merge.
+/// Faces lose consecutive repeated corners and disappear if left with fewer than 3.
 pub fn merge_by_distance(m: &mut Mesh, dist: f32, mask: Option<&[bool]>) {
     let n = m.pos.len();
     let cell = dist.max(1e-9);
@@ -579,7 +579,7 @@ pub fn merge_by_distance(m: &mut Mesh, dist: f32, mask: Option<&[bool]>) {
             None => grid.entry((x, y, z)).or_default().push(v as u32),
         }
     }
-    // compacta
+    // compact
     let mut newi = vec![u32::MAX; n];
     let mut pos = Vec::new();
     let mut gen = Vec::new();
@@ -630,7 +630,7 @@ pub fn merge_by_distance(m: &mut Mesh, dist: f32, mask: Option<&[bool]>) {
         if cs.len() < 3 {
             continue;
         }
-        // face que ficou com os mesmos vértices de outra (as paredes internas de um array soldado): fica a primeira
+        // a face left with the same vertices as another (the inner walls of a welded array): the first one stays
         let mut set: Vec<u32> = cs.iter().map(|&c| map(old.corner_vert[c])).collect();
         set.sort_unstable();
         if !seen.insert(set) {
@@ -644,8 +644,8 @@ pub fn merge_by_distance(m: &mut Mesh, dist: f32, mask: Option<&[bool]>) {
     }
 }
 
-/// Copia `src` para dentro de `m` com os vértices transformados por `fp`, as normais por `fnrm` e, se `flip`, as faces
-/// com a ordem dos cantos invertida (mantendo o primeiro). Devolve o deslocamento dos índices dos vértices novos.
+/// Copies `src` into `m` with vertices transformed by `fp`, normals by `fnrm` and, if `flip`, faces
+/// with reversed corner order (keeping the first). Returns the index offset of the new vertices.
 fn append_copy(m: &mut Mesh, src: &Mesh, fp: impl Fn(Vec3) -> Vec3, fnrm: impl Fn(Vec3) -> Vec3, flip: bool) -> u32 {
     let base = m.pos.len() as u32;
     m.pos.extend(src.pos.iter().map(|&p| fp(p)));
@@ -711,8 +711,8 @@ fn bounds(m: &Mesh) -> (Vec3, Vec3) {
     if lo.x > hi.x { (Vec3::ZERO, Vec3::ZERO) } else { (lo, hi) }
 }
 
-/// Normal de cada vértice: média das faces em volta pesada pelo ângulo do canto; e o fator da espessura uniforme
-/// (1 / média do cosseno entre a normal do vértice e as das faces, limitado a 1..3).
+/// Normal of each vertex: mean of the surrounding faces weighted by the corner angle; and the even-thickness factor
+/// (1 / mean cosine between the vertex normal and the face normals, clamped to 1..3).
 fn vertex_normals(m: &Mesh) -> (Vec<Vec3>, Vec<f32>) {
     let mut acc = vec![Vec3::ZERO; m.pos.len()];
     let fnrm: Vec<Vec3> = (0..m.faces.len()).map(|f| m.face_normal(f)).collect();
@@ -749,7 +749,7 @@ pub fn solidify(m: &mut Mesh, thickness: f32, offset: f32, even: bool, rim: bool
     let src = m.clone();
     let n = src.pos.len() as u32;
     let sh = |v: usize, s: f32| src.pos[v] + vn[v] * thickness * s * if even { k[v] } else { 1.0 };
-    // casca de fora: os mesmos vértices, deslocados por (offset + 1) / 2; casca de dentro: (offset - 1) / 2, invertida
+    // outer shell: the same vertices, moved by (offset + 1) / 2; inner shell: (offset - 1) / 2, flipped
     *m = Mesh { groups: src.groups.iter().map(|g| crate::mesh::VertexGroup { name: g.name.clone(), w: Vec::new() }).collect(), ..Default::default() };
     let outer: Vec<Vec3> = (0..n as usize).map(|v| sh(v, (offset + 1.0) * 0.5)).collect();
     let inner: Vec<Vec3> = (0..n as usize).map(|v| sh(v, (offset - 1.0) * 0.5)).collect();
@@ -813,8 +813,8 @@ pub fn smooth_by_angle(m: &mut Mesh, angle: f32) {
     m.recompute_normals(None);
 }
 
-/// Uma amostra por vértice soldado (UV do primeiro canto do vértice, normal pesada pelo ângulo): costura de UV e
-/// faces chapadas não abrem a malha.
+/// One sample per welded vertex (UV of the vertex's first corner, angle-weighted normal): UV seams and
+/// flat faces do not open the mesh.
 pub fn displace(m: &mut Mesh, h: impl Fn(&[crate::heighteval::HIn]) -> anyhow::Result<Vec<f32>>, strength: f32, midlevel: f32, dir: DispDir) -> anyhow::Result<()> {
     let (vn, _) = vertex_normals(m);
     let mut uv = vec![None; m.pos.len()];
@@ -825,7 +825,7 @@ pub fn displace(m: &mut Mesh, h: impl Fn(&[crate::heighteval::HIn]) -> anyhow::R
         .map(|v| crate::heighteval::HIn { gen: m.gen[v], pos: m.pos[v], uv: uv[v].unwrap_or(Vec2::ZERO), n: vn[v] })
         .collect();
     let hs = h(&inp)?;
-    anyhow::ensure!(hs.len() == m.pos.len(), "displace: {} alturas para {} vértices", hs.len(), m.pos.len());
+    anyhow::ensure!(hs.len() == m.pos.len(), "displace: {} heights for {} vertices", hs.len(), m.pos.len());
     for (v, &hv) in hs.iter().enumerate() {
         let d = match dir {
             DispDir::Normal => vn[v],
@@ -833,7 +833,7 @@ pub fn displace(m: &mut Mesh, h: impl Fn(&[crate::heighteval::HIn]) -> anyhow::R
             DispDir::Y => Vec3::Y,
             DispDir::Z => Vec3::Z,
         };
-        anyhow::ensure!(hv.is_finite(), "displace: altura inválida ({hv}) no vértice {v}");
+        anyhow::ensure!(hv.is_finite(), "displace: invalid height ({hv}) at vertex {v}");
         m.pos[v] += d * ((hv - midlevel) * strength);
     }
     m.recompute_normals(None);
@@ -881,7 +881,7 @@ mod tests {
     }
 
     #[test]
-    fn json_com_padroes_do_blender() {
+    fn json_with_blender_defaults() {
         let v: Vec<Modifier> = serde_json::from_str(
             r#"[{"type":"mirror"},{"type":"array","count":3},{"type":"solidify"},{"type":"weld"},{"type":"triangulate"},{"type":"smooth_by_angle"}]"#,
         )
@@ -890,39 +890,39 @@ mod tests {
         assert_eq!(v[1], Modifier::Array { count: 3, relative: [1.0, 0.0, 0.0], constant: [0.0; 3], merge: false, merge_dist: 0.01 });
         assert_eq!(v[2], Modifier::Solidify { thickness: 0.01, offset: -1.0, even: false, rim: true });
         assert!(serde_json::from_str::<Vec<Modifier>>(r#"[{"type":"bevell"}]"#).is_err());
-        assert!(serde_json::from_str::<Vec<Modifier>>(r#"[{"type":"array","cont":5}]"#).is_err(), "campo errado não passa calado");
+        assert!(serde_json::from_str::<Vec<Modifier>>(r#"[{"type":"array","cont":5}]"#).is_err(), "a wrong field does not pass silently");
     }
 
     #[test]
-    fn weld_fecha_a_esfera() {
+    fn weld_closes_the_sphere() {
         let mut s = Mesh::from_meshdata(&geom::make_sphere(1.0, 16));
         assert!(!closed(&s));
         merge_by_distance(&mut s, 1e-4, None);
         s.validate().unwrap();
-        assert!(closed(&s), "costura e polos soldados");
-        // 16 segmentos × 7 anéis internos + 2 polos
+        assert!(closed(&s), "seam and poles welded");
+        // 16 segments × 7 inner rings + 2 poles
         assert_eq!(s.pos.len(), 16 * 7 + 2);
         let t = s.topo();
         assert_eq!(s.pos.len() as i64 - t.edges.len() as i64 + s.faces.len() as i64, 2);
     }
 
     #[test]
-    fn mirror_dobra_e_solda_no_plano() {
-        // meia caixa encostada no plano X = 0 (uma caixa de 1 m deslocada +0,5 em X), aberta em x = 0: tira a face -X
+    fn mirror_doubles_and_welds_at_the_plane() {
+        // half box touching the X = 0 plane (a 1 m box moved +0.5 in X), open at x = 0: removes the -X face
         let mut md = geom::make_box([1.0, 1.0, 1.0]).transformed(&glam::Mat4::from_translation(Vec3::X * 0.5));
-        md.i.drain(6..12); // face -X (2ª quad de make_box)
+        md.i.drain(6..12); // face -X (2nd quad of make_box)
         let mut m = Mesh::from_meshdata(&md);
         assert_eq!(m.topo().boundary_edges(), 4);
         apply(&mut m, &[Modifier::Mirror { axis: [true, false, false], merge: true, merge_dist: 0.001 }]).unwrap();
-        assert_eq!(m.pos.len(), 12, "4 vértices do plano soldados");
+        assert_eq!(m.pos.len(), 12, "4 plane vertices welded");
         assert_eq!(m.faces.len(), 10);
         assert!(closed(&m));
         let (lo, hi) = bounds(&m);
         assert_eq!((lo.x, hi.x), (-1.0, 1.0));
-        // a metade espelhada aponta para fora: normal da face em -X
+        // the mirrored half points outwards: face normal at -X
         let f = (0..m.faces.len()).map(|f| m.face_normal(f)).find(|n| n.x < -0.9).expect("face -X");
         assert!(f.x < -0.99);
-        // sem merge fica aberto (duas bordas no plano)
+        // without merge it stays open (two borders on the plane)
         let mut m2 = Mesh::from_meshdata(&md);
         mirror(&mut m2, 0, None);
         assert_eq!(m2.pos.len(), 16);
@@ -930,7 +930,7 @@ mod tests {
     }
 
     #[test]
-    fn array_relativo_e_merge() {
+    fn relative_array_and_merge() {
         let mut m = Mesh::from_meshdata(&geom::make_box([1.0, 1.0, 1.0]));
         apply(&mut m, &[Modifier::Array { count: 3, relative: [1.0, 0.0, 0.0], constant: [0.0, 0.0, 0.5], merge: false, merge_dist: 0.01 }]).unwrap();
         assert_eq!((m.pos.len(), m.faces.len()), (24, 18));
@@ -938,19 +938,19 @@ mod tests {
         assert!((hi.x - lo.x - 3.0).abs() < 1e-5 && (hi.z - lo.z - 2.0).abs() < 1e-5);
         let mut m = Mesh::from_meshdata(&geom::make_box([1.0, 1.0, 1.0]));
         apply(&mut m, &[Modifier::Array { count: 3, relative: [1.0, 0.0, 0.0], constant: [0.0; 3], merge: true, merge_dist: 0.01 }]).unwrap();
-        assert_eq!((m.pos.len(), m.faces.len()), (16, 16), "cópias encostadas dividem 4 vértices; parede interna dupla vira uma (Blender)");
+        assert_eq!((m.pos.len(), m.faces.len()), (16, 16), "touching copies share 4 vertices; a double inner wall becomes one (Blender)");
         assert!(apply(&mut m, &[Modifier::Array { count: 0, relative: [1.0, 0.0, 0.0], constant: [0.0; 3], merge: false, merge_dist: 0.01 }]).is_err());
     }
 
     #[test]
-    fn solidify_do_plano_vira_caixa_fina() {
+    fn solidify_turns_a_plane_into_a_thin_box() {
         let mut m = Mesh::from_meshdata(&geom::make_plane([2.0, 2.0]));
         apply(&mut m, &[Modifier::Solidify { thickness: 0.1, offset: -1.0, even: false, rim: true }]).unwrap();
         assert_eq!((m.pos.len(), m.faces.len()), (8, 6));
         assert!(closed(&m));
         let (lo, hi) = bounds(&m);
-        assert!((lo.z + 0.1).abs() < 1e-6 && hi.z.abs() < 1e-6, "para dentro (−Z, contra a normal) {lo} {hi}");
-        // volume com sinal (divergência): positivo = normais para fora
+        assert!((lo.z + 0.1).abs() < 1e-6 && hi.z.abs() < 1e-6, "inwards (−Z, against the normal) {lo} {hi}");
+        // signed volume (divergence): positive = normals pointing out
         let vol: f32 = (0..m.faces.len())
             .flat_map(|f| m.triangulate_face(f))
             .map(|t| {
@@ -959,28 +959,28 @@ mod tests {
             })
             .sum();
         assert!((vol - 0.4).abs() < 1e-4, "{vol}");
-        // centrado e sem aro: duas cascas soltas
+        // centered and without rim: two loose shells
         let mut m = Mesh::from_meshdata(&geom::make_plane([2.0, 2.0]));
         solidify(&mut m, 0.1, 0.0, false, false);
         let (lo, hi) = bounds(&m);
         assert!((lo.z + 0.05).abs() < 1e-6 && (hi.z - 0.05).abs() < 1e-6);
         assert_eq!(m.faces.len(), 2);
-        // espessura uniforme numa caixa: o canto anda √3 × a espessura
+        // uniform thickness on a box: the corner moves √3 × the thickness
         let mut b = Mesh::from_meshdata(&geom::make_box([1.0, 1.0, 1.0]));
         solidify(&mut b, 0.1, -1.0, true, true);
         let inner = b.pos[8..].iter().map(|p| p.x.abs()).fold(0f32, f32::max);
-        assert!((inner - 0.4).abs() < 1e-4, "parede de 0,1 nas faces {inner}");
+        assert!((inner - 0.4).abs() < 1e-4, "0.1 wall on the faces {inner}");
     }
 
-    /// Números do Blender 5 (`blender -b`, modificadores com os mesmos parâmetros, cilindro com tampa TRIFAN):
-    /// vértices, faces e caixa do resultado avaliado.
+    /// Blender 5 numbers (`blender -b`, modifiers with the same parameters, cylinder with a TRIFAN cap):
+    /// vertices, faces and box of the evaluated result.
     #[test]
-    fn bate_com_o_blender() {
+    fn matches_blender() {
         let mut half = geom::make_box([1.0, 1.0, 1.0]).transformed(&glam::Mat4::from_translation(Vec3::X * 0.5));
         half.i.drain(6..12);
         let solid = |t, o| Modifier::Solidify { thickness: t, offset: o, even: false, rim: true };
         let arr = |c: [f32; 3], merge| Modifier::Array { count: 3, relative: [1.0, 0.0, 0.0], constant: c, merge, merge_dist: 0.01 };
-        let casos: Vec<(&str, geom::MeshData, Vec<Modifier>, usize, usize, [f32; 3], [f32; 3])> = vec![
+        let cases: Vec<(&str, geom::MeshData, Vec<Modifier>, usize, usize, [f32; 3], [f32; 3])> = vec![
             ("array3_merge", geom::make_box([1.0; 3]), vec![arr([0.0; 3], true)], 16, 16, [-0.5; 3], [2.5, 0.5, 0.5]),
             ("array3_const", geom::make_box([1.0; 3]), vec![arr([0.0, 0.0, 0.5], false)], 24, 18, [-0.5; 3], [2.5, 0.5, 1.5]),
             ("plane_solid", geom::make_plane([2.0, 2.0]), vec![solid(0.1, -1.0)], 8, 6, [-1.0, -1.0, -0.1], [1.0, 1.0, 0.0]),
@@ -990,54 +990,54 @@ mod tests {
             ("halfbox_mirror", half, vec![Modifier::Mirror { axis: [true, false, false], merge: true, merge_dist: 0.001 }], 12, 10, [-1.0, -0.5, -0.5], [1.0, 0.5, 0.5]),
             ("box_tri", geom::make_box([1.0; 3]), vec![Modifier::Triangulate { min_vertices: 4 }], 8, 12, [-0.5; 3], [0.5; 3]),
         ];
-        for (nome, md, mods, nv, nf, lo, hi) in casos {
+        for (name, md, mods, nv, nf, lo, hi) in cases {
             let mut m = Mesh::from_meshdata(&md);
             apply(&mut m, &mods).unwrap();
             let (l, h) = bounds(&m);
-            assert_eq!((m.pos.len(), m.faces.len()), (nv, nf), "{nome}");
-            assert!(l.distance(Vec3::from(lo)) < 1e-3 && h.distance(Vec3::from(hi)) < 1e-3, "{nome}: {l} {h}");
+            assert_eq!((m.pos.len(), m.faces.len()), (nv, nf), "{name}");
+            assert!(l.distance(Vec3::from(lo)) < 1e-3 && h.distance(Vec3::from(hi)) < 1e-3, "{name}: {l} {h}");
         }
     }
 
-    /// `displace` com altura constante 1 (o que o Blender usa sem textura) contra o Blender 5: caixa da malha.
+    /// `displace` with constant height 1 (what Blender uses without a texture) against Blender 5: mesh box.
     #[test]
-    fn displace_bate_com_o_blender() {
+    fn displace_matches_blender() {
         let um = |_: &str, inp: &[crate::heighteval::HIn]| -> anyhow::Result<Vec<f32>> { Ok(vec![1.0; inp.len()]) };
         let d = |dir, strength, midlevel| Modifier::Displace { material: "m".into(), strength, midlevel, direction: dir, adaptive_levels: 0 };
-        let casos: Vec<(geom::MeshData, Modifier, usize, [f32; 3], [f32; 3])> = vec![
+        let cases: Vec<(geom::MeshData, Modifier, usize, [f32; 3], [f32; 3])> = vec![
             (geom::make_box([1.0; 3]), d(DispDir::Normal, 1.0, 0.5), 8, [-0.78868; 3], [0.78868; 3]),
             (geom::make_cyl(0.5, 0.5, 1.0, 12), d(DispDir::Normal, 1.0, 0.5), 26, [-0.87858, -0.87858, -1.0], [0.87858, 0.87858, 1.0]),
             (geom::make_box([1.0; 3]), d(DispDir::Z, 2.0, 0.25), 8, [-0.5, -0.5, 1.0], [0.5, 0.5, 2.0]),
         ];
-        for (md, dm, nv, lo, hi) in casos {
+        for (md, dm, nv, lo, hi) in cases {
             let mut m = Mesh::from_meshdata(&md);
             apply_with(&mut m, &[dm.clone()], Some(&um)).unwrap();
             let (l, h) = bounds(&m);
             assert_eq!(m.pos.len(), nv);
             assert!(l.distance(Vec3::from(lo)) < 1e-4 && h.distance(Vec3::from(hi)) < 1e-4, "{dm:?}: {l} {h}");
             let t = m.topo();
-            assert_eq!(t.boundary_edges(), 0, "sem rachar nas costuras de UV");
+            assert_eq!(t.boundary_edges(), 0, "no cracks at UV seams");
         }
-        // sem avaliador, material errado e altura inválida dão erro
+        // without an evaluator, a wrong material and an invalid height give errors
         let mut m = Mesh::from_meshdata(&geom::make_box([1.0; 3]));
         assert!(apply(&mut m, &[d(DispDir::Normal, 1.0, 0.5)]).is_err());
         let nan = |_: &str, inp: &[crate::heighteval::HIn]| -> anyhow::Result<Vec<f32>> { Ok(vec![f32::NAN; inp.len()]) };
         assert!(apply_with(&mut m, &[d(DispDir::Normal, 1.0, 0.5)], Some(&nan)).is_err());
-        assert!(serde_json::from_str::<Vec<Modifier>>(r#"[{"type":"displace"}]"#).is_err(), "material é obrigatório");
+        assert!(serde_json::from_str::<Vec<Modifier>>(r#"[{"type":"displace"}]"#).is_err(), "material is required");
         let v: Vec<Modifier> = serde_json::from_str(r#"[{"type":"displace","material":"m"}]"#).unwrap();
         assert_eq!(v[0], d(DispDir::Normal, 1.0, 0.5));
     }
 
     #[test]
-    fn primitivas_redondas_ficam_fechadas() {
+    fn round_primitives_stay_closed() {
         for md in [geom::make_sphere(1.0, 16), geom::make_cyl(0.5, 0.5, 1.0, 12), geom::make_cyl(0.5, 0.0, 1.0, 8)] {
             let mut m = Mesh::from_meshdata(&md);
             apply(&mut m, &[Modifier::Solidify { thickness: 0.05, offset: 1.0, even: false, rim: true }]).unwrap();
-            assert!(closed(&m), "solidify sozinho não abre aro na costura");
+            assert!(closed(&m), "solidify alone does not open a rim at the seam");
             assert_eq!(m.topo().boundary_edges(), 0);
             let mut s = Mesh::from_meshdata(&md);
             apply(&mut s, &[Modifier::SmoothByAngle { angle: 0.5 }]).unwrap();
-            // sem costura: todo canto do mesmo vértice numa região suave tem a mesma normal
+            // without seams: every corner of the same vertex in a smooth region has the same normal
             let t = s.topo();
             for (e, cs) in t.edge_corners.iter().enumerate() {
                 if cs.len() == 2 && !s.edges.get(&t.edges[e]).is_some_and(|d| d.sharp) {
@@ -1058,13 +1058,13 @@ mod tests {
         assert!(m.faces.iter().all(|f| f.len == 3));
         assert_eq!(m.faces.len(), 12);
         assert_eq!(m.to_meshdata().i.len(), before.i.len());
-        // caixa toda suave e então por ângulo: 90° > 30° → quinas, normais das faces de novo
+        // whole box smooth and then by angle: 90° > 30° → sharp edges, face normals again
         let mut b = Mesh::from_meshdata(&geom::make_box([1.0, 1.0, 1.0]));
         let orig = b.corner_nrm.clone();
         smooth_by_angle(&mut b, 30f32.to_radians());
         assert!(b.faces.iter().all(|f| f.smooth));
         assert!(orig.iter().zip(&b.corner_nrm).all(|(x, y)| x.distance(*y) < 1e-5));
-        // com 100° nada vira quina: normal na diagonal
+        // with 100° nothing becomes sharp: diagonal normal
         let mut b = Mesh::from_meshdata(&geom::make_box([1.0, 1.0, 1.0]));
         smooth_by_angle(&mut b, 100f32.to_radians());
         let c = b.corner_nrm[0];

@@ -545,8 +545,17 @@ def translate_constraints(obj, obj_index_map):
                 'up_axis': ax_map.get(getattr(c, 'up_axis', 'UP_Z'), '+z'),
                 'influence': inf,
             })
+        elif t == 'LOCKED_TRACK' and tgt is not None:
+            lock = {'LOCK_X': '+x', 'LOCK_Y': '+y', 'LOCK_Z': '+z'}.get(getattr(c, 'lock_axis', 'LOCK_Z'), '+z')
+            out.append({'type': 'locked_track', 'target': tgt, 'track_axis': ax_map.get(getattr(c, 'track_axis', 'TRACK_Y'), '+y'), 'lock_axis': lock, 'influence': inf})
         elif t == 'CHILD_OF' and tgt is not None:
-            out.append({'type': 'child_of', 'target': tgt, 'influence': inf})
+            d = {'type': 'child_of', 'target': tgt, 'influence': inf}
+            m = getattr(c, 'inverse_matrix', None)
+            if m is not None:
+                cols = [round(float(m[r][k]), 6) for k in range(4) for r in range(4)]
+                if cols != [1.0 if r == k else 0.0 for k in range(4) for r in range(4)]:
+                    d['inverse'] = cols  # ordem de coluna, como Mat4::from_cols_array
+            out.append(d)
         elif t == 'FLOOR' and tgt is not None:
             out.append({'type': 'floor', 'target': tgt, 'offset': round(float(getattr(c, 'offset', 0.0)), 5), 'influence': inf})
         elif t == 'LIMIT_DISTANCE' and tgt is not None:

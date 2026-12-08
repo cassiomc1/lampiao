@@ -387,7 +387,7 @@ and before constraints:
 
 ### object
 
-Common fields: `name`, `kind`, `parent` (index of another object), `loc`, `rot`, `scale`, `hide`, `constraints` (list of constraints evaluated after parenting in topological order: `copy_location`, `copy_rotation`, `copy_scale`, `copy_transforms`, `limit_location`, `limit_rotation`, `limit_scale`, `limit_distance`, `track_to`, `damped_track`, `follow_path`, `child_of`, `floor`, `clamp_to`, `stretch_to`).
+Common fields: `name`, `kind`, `parent` (index of another object), `loc`, `rot`, `scale`, `hide`, `constraints` (list of constraints evaluated after parenting in topological order: `copy_location`, `copy_rotation`, `copy_scale`, `copy_transforms`, `limit_location`, `limit_rotation`, `limit_scale`, `limit_distance`, `track_to`, `damped_track`, `locked_track` (`track_axis` default `+y`, `lock_axis` default `+z`: turns only around the locked local axis), `follow_path`, `child_of` (optional `inverse`: 16 floats, column-major — Blender's "Set Inverse" matrix; world = target · inverse · local), `floor`, `clamp_to`, `stretch_to`).
 The object's index in the list is the id used in `frames.jsonl`.
 
 | `kind` | fields |

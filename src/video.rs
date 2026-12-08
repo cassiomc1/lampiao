@@ -1,8 +1,8 @@
-//! Saída de vídeo sem ffmpeg (item 6.2) e mixagem de áudio WAV (item 6.4) em Rust puro:
-//! - Vídeo: container AVI MJPEG 1.0 (RIFF/AVI + índice idx1, abre direto em QuickTime/VLC/ffmpeg)
-//!   e YUV4MPEG2 (.y4m) 4:2:0.
-//! - Áudio: leitura de WAV PCM 16-bit mono/estéreo, mixagem multi-trilha com volume, pan,
-//!   fade_in/fade_out e offset de início, e escrita de WAV 48 kHz estéreo.
+//! Video output without ffmpeg and WAV audio mixing in pure Rust:
+//! - Video: AVI MJPEG 1.0 container (RIFF/AVI + idx1 index, opens directly in QuickTime/VLC/ffmpeg)
+//!   and YUV4MPEG2 (.y4m) 4:2:0.
+//! - Audio: reads 16-bit PCM mono/stereo WAV, multi-track mixing with volume, pan,
+//!   fade_in/fade_out and start offset, and writes 48 kHz stereo WAV.
 
 use anyhow::{bail, ensure};
 use serde::Deserialize;
@@ -10,7 +10,7 @@ use std::io::Write;
 use std::path::Path;
 
 // ============================================================================
-// 6.2 VÍDEO PURO RUST (MJPEG .avi e YUV4MPEG2 .y4m)
+// PURE RUST VIDEO (MJPEG .avi and YUV4MPEG2 .y4m)
 // ============================================================================
 
 pub struct VideoWriter {
@@ -131,7 +131,7 @@ impl VideoWriter {
             if let Some(mut bw) = self.y4m_file { bw.flush()?; }
             return Ok(());
         }
-        // Grava container RIFF AVI 1.0 MJPEG
+        // Write the RIFF AVI 1.0 MJPEG container
         let n = self.frames_jpeg.len() as u32;
         let usec = (1_000_000.0 / self.fps).round() as u32;
         let max_buf = self.frames_jpeg.iter().map(|f| f.len() as u32).max().unwrap_or(0);
@@ -207,7 +207,7 @@ impl VideoWriter {
 }
 
 // ============================================================================
-// 6.4 ÁUDIO MIXDOWN (WAV PCM 16-bit estéreo 48 kHz)
+// AUDIO MIXDOWN (16-bit PCM WAV, stereo, 48 kHz)
 // ============================================================================
 
 fn d_one() -> f32 { 1.0 }
@@ -215,7 +215,7 @@ fn d_one() -> f32 { 1.0 }
 #[derive(Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct AudioTrack {
-    /// arquivo WAV PCM 16-bit (ou `tone_hz` para tom senoidal procedural)
+    /// 16-bit PCM WAV file (or `tone_hz` for a procedural sine tone)
     #[serde(default)]
     pub path: Option<String>,
     #[serde(default)]
@@ -226,7 +226,7 @@ pub struct AudioTrack {
     pub duration: Option<f32>,
     #[serde(default = "d_one")]
     pub volume: f32,
-    /// -1 = esquerda, 0 = centro, +1 = direita
+    /// -1 = left, 0 = center, +1 = right
     #[serde(default)]
     pub pan: f32,
     #[serde(default)]
@@ -237,7 +237,7 @@ pub struct AudioTrack {
 
 fn read_wav_pcm16(path: &Path) -> anyhow::Result<(u32, u16, Vec<f32>)> {
     let b = std::fs::read(path)?;
-    ensure!(b.len() >= 44 && &b[0..4] == b"RIFF" && &b[8..12] == b"WAVE", "WAV inválido: {}", path.display());
+    ensure!(b.len() >= 44 && &b[0..4] == b"RIFF" && &b[8..12] == b"WAVE", "invalid WAV: {}", path.display());
     let mut off = 12usize;
     let mut sr = 48000u32;
     let mut ch = 1u16;
@@ -249,7 +249,7 @@ fn read_wav_pcm16(path: &Path) -> anyhow::Result<(u32, u16, Vec<f32>)> {
         if off + sz > b.len() { break; }
         if id == b"fmt " && sz >= 16 {
             let fmt = u16::from_le_bytes([b[off], b[off + 1]]);
-            ensure!(fmt == 1, "WAV: apenas PCM 16-bit suportado (fmt={fmt})");
+            ensure!(fmt == 1, "WAV: only 16-bit PCM is supported (fmt={fmt})");
             ch = u16::from_le_bytes([b[off + 2], b[off + 3]]).max(1);
             sr = u32::from_le_bytes(b[off + 4..off + 8].try_into().unwrap()).max(8000);
         } else if id == b"data" {
@@ -290,7 +290,7 @@ pub fn write_wav_stereo(path: &Path, sr: u32, stereo: &[[f32; 2]]) -> anyhow::Re
     Ok(())
 }
 
-/// Mixa todas as trilhas de áudio em 48 kHz estéreo e grava em `out_wav`.
+/// Mixes all audio tracks at 48 kHz stereo and writes `out_wav`.
 pub fn mix_audio(tracks: &[AudioTrack], total_sec: f32, base_dir: &Path, out_wav: &Path) -> anyhow::Result<()> {
     let sr = 48000u32;
     let n_out = ((total_sec.max(0.1) * sr as f32).ceil() as usize).min(sr as usize * 3600);
@@ -336,7 +336,7 @@ pub fn mix_audio(tracks: &[AudioTrack], total_sec: f32, base_dir: &Path, out_wav
                 mix[dst][1] += r * gr;
             }
         } else {
-            bail!("áudio: trilha precisa de \"path\" ou \"tone_hz\"");
+            bail!("audio: a track needs \"path\" or \"tone_hz\"");
         }
     }
     write_wav_stereo(out_wav, sr, &mix)
@@ -399,7 +399,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn grava_avi_mjpeg_e_mixa_audio_wav() {
+    fn writes_avi_mjpeg_and_mixes_wav_audio() {
         let dir = std::env::temp_dir().join(format!("lampiao_vid_{}", std::process::id()));
         let avi = dir.join("out.avi");
         let mut vw = VideoWriter::create(avi.to_str().unwrap(), 32, 24, 24.0, 85).unwrap();

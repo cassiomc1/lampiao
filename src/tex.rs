@@ -1,4 +1,4 @@
-//! Texturas: carrega imagens com mipmaps (CPU) e o HDRI do céu + mapa de irradiância (luz ambiente difusa).
+//! Textures: loads images with mipmaps (CPU) and the sky HDRI + irradiance map (diffuse ambient light).
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
@@ -63,7 +63,7 @@ pub fn solid(dev: &wgpu::Device, q: &wgpu::Queue, c: [u8; 4], srgb: bool) -> Tex
     upload_rgba(dev, q, 1, 1, c.to_vec(), srgb, "solid")
 }
 
-/// Cache de imagens por caminho (+ espaço de cor).
+/// Image cache by path (+ color space).
 #[derive(Default)]
 pub struct Cache {
     pub map: HashMap<(String, bool), std::rc::Rc<Tex>>,
@@ -84,7 +84,7 @@ impl Cache {
 pub struct Env {
     pub radiance: Tex,
     pub irradiance: Tex,
-    /// CDF 2D para amostragem de importância do HDRI/céu no path tracer (`[cw, ch, 0, 0]` + marginal + cond + pdf)
+    /// 2D CDF for importance sampling the HDRI/sky in the path tracer (`[cw, ch, 0, 0]` + marginal + cond + pdf)
     pub cdf: Vec<f32>,
     pub has_cdf: bool,
 }
@@ -110,8 +110,8 @@ fn up_f16(dev: &wgpu::Device, q: &wgpu::Queue, w: u32, h: u32, px: &[[f32; 3]], 
     Tex { tex, view }
 }
 
-/// Céu físico (modelo atmosférico de espalhamento único Rayleigh + Mie + ozônio + disco solar, estilo Nishita)
-/// numa textura equiretangular HDR 512×256 na convenção do lampião (+Z para cima).
+/// Physical sky (single-scattering atmosphere model: Rayleigh + Mie + ozone + sun disc, Nishita style)
+/// in a 512×256 HDR equirectangular texture in Lampião's convention (+Z up).
 pub fn nishita_sky(sky: &crate::scene::Sky) -> (u32, u32, Vec<[f32; 3]>) {
     const RE: f32 = 6_360_000.0;
     const RA: f32 = 6_420_000.0;
@@ -169,7 +169,7 @@ pub fn nishita_sky(sky: &crate::scene::Sky) -> (u32, u32, Vec<[f32; 3]>) {
         ]
     };
 
-    // irradiância solar no topo da atmosfera (calibrada para exposição natural em 1.0)
+    // solar irradiance at the top of the atmosphere (calibrated for natural exposure at 1.0)
     let sun_e = [22.0f32, 21.5, 20.5];
     let sun_r = sky.sun_size.max(1e-4) * 0.5;
     let cos_sun_rad = sun_r.cos();
@@ -205,7 +205,7 @@ pub fn nishita_sky(sky: &crate::scene::Sky) -> (u32, u32, Vec<[f32; 3]>) {
             od_v[1] += step_od[1];
             od_v[2] += step_od[2];
 
-            // sombra da Terra na direção do sol
+            // Earth's shadow in the sun's direction
             if let Some((e0, e1)) = ray_sphere(p, sun_dir, RE) {
                 if e0 > 0.0 && e1 > 0.0 { continue; }
             }
@@ -227,7 +227,7 @@ pub fn nishita_sky(sky: &crate::scene::Sky) -> (u32, u32, Vec<[f32; 3]>) {
                     let w_disc = t_aa * t_aa * (3.0 - 2.0 * t_aa);
                     for c in 0..3 {
                         let tr = (-od_v[c]).exp();
-                        // limita para evitar estouro em f16 (máx ~65504)
+                        // clamp to avoid overflowing f16 (max ~65504)
                         lum[c] = (lum[c] + sun_e[c] * tr * sun_disc_scale * 0.05 * w_disc).min(4000.0);
                     }
                 }
@@ -236,7 +236,7 @@ pub fn nishita_sky(sky: &crate::scene::Sky) -> (u32, u32, Vec<[f32; 3]>) {
         lum
     };
 
-    // radiância no zênite e no horizonte na direção do sol para colorir o hemisfério inferior (solo difuso)
+    // radiance at the zenith and at the horizon in the sun's direction to color the lower hemisphere (diffuse ground)
     let zenith = eval_sky([0.0, 0.0, 1.0]);
     let sun_lit = elev.sin().max(0.0);
     let ground_base = [
@@ -266,8 +266,8 @@ pub fn nishita_sky(sky: &crate::scene::Sky) -> (u32, u32, Vec<[f32; 3]>) {
     (w, h, px)
 }
 
-/// Constrói a CDF 2D (marginal por linha + condicional por coluna + mapa de PDF) para amostragem de importância
-/// do ambiente no path tracer. Layout flat: `[cw, ch, 0, 0]` + `marginal[ch]` + `cond[ch*cw]` + `pdf[ch*cw]`.
+/// Builds the 2D CDF (per-row marginal + per-column conditional + PDF map) for importance sampling
+/// the environment in the path tracer. Flat layout: `[cw, ch, 0, 0]` + `marginal[ch]` + `cond[ch*cw]` + `pdf[ch*cw]`.
 pub fn build_env_cdf(w: u32, h: u32, px: &[[f32; 3]]) -> (Vec<f32>, bool) {
     if w <= 2 && h <= 1 {
         return (vec![0.0; 4], false);
@@ -337,7 +337,7 @@ pub fn build_env_cdf(w: u32, h: u32, px: &[[f32; 3]]) -> (Vec<f32>, bool) {
     (out, true)
 }
 
-/// HDRI, céu físico Nishita (ou cor única) → textura de radiância + irradiância difusa + CDF 2D.
+/// HDRI, Nishita physical sky (or a single color) → radiance texture + diffuse irradiance + 2D CDF.
 pub fn load_env(dev: &wgpu::Device, q: &wgpu::Queue, hdr: Option<&str>, sky: Option<&crate::scene::Sky>, color: [f32; 3]) -> anyhow::Result<Env> {
     let (w, h, px): (u32, u32, Vec<[f32; 3]>) = match hdr {
         Some(p) if std::path::Path::new(p).exists() => {
@@ -351,7 +351,7 @@ pub fn load_env(dev: &wgpu::Device, q: &wgpu::Queue, hdr: Option<&str>, sky: Opt
         },
     };
     let (cdf, has_cdf) = build_env_cdf(w, h, &px);
-    // reduz para 128×64 (média por bloco) para a convolução
+    // downsample to 128×64 (block mean) for the convolution
     let (sw, sh) = (128u32, 64u32);
     let mut small = vec![[0f32; 3]; (sw * sh) as usize];
     for y in 0..sh {
@@ -372,7 +372,7 @@ pub fn load_env(dev: &wgpu::Device, q: &wgpu::Queue, hdr: Option<&str>, sky: Opt
             small[(y * sw + x) as usize] = [s[0] / n, s[1] / n, s[2] / n];
         }
     }
-    // direção de cada texel (convenção equiretangular do Blender) e ângulo sólido
+    // direction of each texel (Blender's equirectangular convention) and solid angle
     let dir = |x: f32, y: f32, ww: u32, hh: u32| -> ([f32; 3], f32) {
         let u = (x + 0.5) / ww as f32;
         let v = 1.0 - (y + 0.5) / hh as f32;
@@ -398,7 +398,7 @@ pub fn load_env(dev: &wgpu::Device, q: &wgpu::Queue, hdr: Option<&str>, sky: Opt
                     s[2] += l[2] * f;
                 }
             }
-            irr[(y * iw + x) as usize] = s; // irradiância E(n); o shader usa albedo/π · E
+            irr[(y * iw + x) as usize] = s; // irradiance E(n); the shader uses albedo/π · E
         }
     }
     Ok(Env { radiance: up_f16(dev, q, w, h, &px, "env"), irradiance: up_f16(dev, q, iw, ih, &irr, "irr"), cdf, has_cdf })
@@ -409,27 +409,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nishita_gera_ceu_azul_e_por_do_sol_quente() {
+    fn nishita_makes_a_blue_sky_and_a_warm_sunset() {
         let dia: crate::scene::Sky = serde_json::from_str(r#"{"sun_elevation":0.7,"sun_rotation":0.0}"#).unwrap();
         let (w, h, px) = nishita_sky(&dia);
         assert_eq!((w, h), (512, 256));
         assert!(px.iter().all(|c| c.iter().all(|v| v.is_finite() && *v >= 0.0)));
-        // zênite (linha 0) no meio-dia é azul
+        // zenith (row 0) at noon is blue
         let zen = px[0];
-        assert!(zen[2] > zen[0] * 1.4, "zênite deveria ser azul: {zen:?}");
-        // pôr do sol: sol perto do horizonte (elevação 2°), na direção do sol (u=0.5, v≈0.5) é mais vermelho que azul
+        assert!(zen[2] > zen[0] * 1.4, "the zenith should be blue: {zen:?}");
+        // sunset: sun near the horizon (2° elevation); towards the sun (u=0.5, v≈0.5) it is redder than blue
         let por: crate::scene::Sky = serde_json::from_str(r#"{"sun_elevation":0.035,"sun_rotation":0.0,"sun_disc":false}"#).unwrap();
         let (_, _, px_p) = nishita_sky(&por);
         let horiz_sun = px_p[(124 * w + w / 2) as usize];
-        assert!(horiz_sun[0] > horiz_sun[2], "horizonte no pôr do sol deveria ser quente: {horiz_sun:?}");
+        assert!(horiz_sun[0] > horiz_sun[2], "the horizon at sunset should be warm: {horiz_sun:?}");
     }
 
     #[test]
-    fn cdf_do_ambiente_soma_um_e_concentra_no_sol() {
-        // cor sólida 2×1 desliga CDF
+    fn environment_cdf_sums_to_one_and_peaks_at_the_sun() {
+        // a 2×1 solid color turns the CDF off
         let (_, on) = build_env_cdf(2, 1, &[[0.5; 3], [0.5; 3]]);
         assert!(!on);
-        // grade 16×8 com um sol brilhante na célula (8, 2)
+        // 16×8 grid with a bright sun in cell (8, 2)
         let (w, h) = (16u32, 8u32);
         let mut px = vec![[0.01f32; 3]; (w * h) as usize];
         px[(2 * w + 8) as usize] = [100.0, 100.0, 100.0];
@@ -443,7 +443,7 @@ mod tests {
         let pdf_off = 4 + h as usize + (w * h) as usize;
         let pdf = &cdf[pdf_off..pdf_off + (w * h) as usize];
         let sum: f32 = pdf.iter().sum();
-        assert!((sum - 1.0).abs() < 1e-4, "soma da PDF = {sum}");
-        assert!(pdf[(2 * w + 8) as usize] > 0.9, "sol deveria concentrar a PDF");
+        assert!((sum - 1.0).abs() < 1e-4, "PDF sum = {sum}");
+        assert!(pdf[(2 * w + 8) as usize] > 0.9, "the sun should concentrate the PDF");
     }
 }

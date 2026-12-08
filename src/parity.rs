@@ -1,13 +1,13 @@
-//! Matriz de paridade entre os motores: o que cada um faz, aproxima ou ignora. É a fonte única da tabela em
-//! `docs/FORMATO.md` (um teste confere que a tabela do documento é exatamente `table()`) e dos avisos
-//! `{"ev":"warn"}` do carregamento (que usam as chaves daqui).
+//! Engine parity matrix: what each engine does, approximates or ignores. It is the single source of the table in
+//! `docs/FORMATO.md` (a test checks that the document's table is exactly `table()`) and of the load-time
+//! `{"ev":"warn"}` warnings (which use the keys from here).
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Sup {
     Yes,
-    /// funciona, mas aproximado (nota explica)
+    /// works, but approximate (a note explains)
     Approx(&'static str),
-    /// ignorado (com aviso no carregamento)
+    /// ignored (with a warning at load)
     No,
 }
 
@@ -49,7 +49,7 @@ pub const FEATURES: &[Feat] = &[
 ];
 
 pub fn get(key: &str) -> &'static Feat {
-    FEATURES.iter().find(|f| f.key == key).unwrap_or_else(|| panic!("parity: chave desconhecida {key}"))
+    FEATURES.iter().find(|f| f.key == key).unwrap_or_else(|| panic!("parity: unknown key {key}"))
 }
 
 #[allow(dead_code)]
@@ -61,7 +61,7 @@ fn cell(s: Sup) -> String {
     }
 }
 
-/// Tabela em Markdown, como aparece no FORMATO.md.
+/// Markdown table, as it appears in FORMATO.md.
 #[allow(dead_code)]
 pub fn table() -> String {
     let mut s = String::from("| feature | raster | path |\n|---|---|---|\n");
@@ -71,7 +71,7 @@ pub fn table() -> String {
     s
 }
 
-/// Rótulo de aviso para uma chave (o texto que vai em `"what"` do evento warn).
+/// Warning label for a key (the text that goes into the warn event's `"what"`).
 pub fn label(key: &str) -> &'static str {
     get(key).what
 }
@@ -81,19 +81,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chaves_unicas() {
+    fn unique_keys() {
         for (i, f) in FEATURES.iter().enumerate() {
-            assert!(FEATURES[..i].iter().all(|g| g.key != f.key), "chave repetida {}", f.key);
+            assert!(FEATURES[..i].iter().all(|g| g.key != f.key), "repeated key {}", f.key);
         }
     }
 
-    /// O FORMATO.md traz a tabela gerada entre os marcadores; se o código mudar, o documento tem de mudar junto.
+    /// FORMATO.md carries the generated table between the markers; if the code changes, the document must change too.
     #[test]
-    fn formato_tem_a_tabela_de_paridade() {
+    fn format_doc_has_the_parity_table() {
         let doc = include_str!("../docs/FORMATO.md");
         let (a, b) = ("<!-- parity:begin -->\n", "<!-- parity:end -->");
-        let i = doc.find(a).expect("FORMATO.md sem <!-- parity:begin -->") + a.len();
-        let j = doc[i..].find(b).expect("FORMATO.md sem <!-- parity:end -->") + i;
-        assert_eq!(&doc[i..j], table(), "tabela de paridade do FORMATO.md desatualizada; cole parity::table()");
+        let i = doc.find(a).expect("FORMATO.md without <!-- parity:begin -->") + a.len();
+        let j = doc[i..].find(b).expect("FORMATO.md without <!-- parity:end -->") + i;
+        assert_eq!(&doc[i..j], table(), "FORMATO.md parity table is out of date; paste parity::table()");
     }
 }

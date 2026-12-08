@@ -1,22 +1,22 @@
-//! UV Unwrap (item 1.12) e Bake em espaço UV (item 1.13):
-//! - `uv_unwrap`: segmentação de ilhas por ângulo diedro + costuras (`seam`), projeção ortogonal
-//!   no plano principal da ilha (preservando escala 3D) e empacotamento em prateleiras em `[0, 1]²`.
-//! - `bake_cmd`: `lampiao bake <scene.json> --object <nome|idx> --pass <albedo|normal|ao|rough|emit> --size <N> --out <img.png>`
-//!   rasteriza a malha avaliada do objeto no espaço UV com dilatação de margem para evitar costuras.
+//! UV unwrap and UV-space bake:
+//! - `uv_unwrap`: island segmentation by dihedral angle + seams (`seam`), orthographic projection
+//!   onto the island's main plane (keeping 3D scale) and shelf packing into `[0, 1]²`.
+//! - `bake_cmd`: `lampiao bake <scene.json> --object <name|idx> --pass <albedo|normal|ao|rough|emit> --size <N> --out <img.png>`
+//!   rasterizes the object's evaluated mesh in UV space with margin dilation to avoid seams.
 
 use crate::mesh::Mesh;
 use anyhow::{anyhow, ensure};
 use glam::{Vec2, Vec3};
 use std::collections::{HashMap, VecDeque};
 
-/// Desdobra UVs da malha (`Smart UV Project` por ângulo diedro + costuras) com empacotamento em `[0, 1]²`.
+/// Unwraps the mesh UVs (`Smart UV Project` by dihedral angle + seams) packed into `[0, 1]²`.
 pub fn uv_unwrap(m: &mut Mesh, angle_rad: f32, margin: f32) {
     let nf = m.faces.len();
     if nf == 0 { return; }
     let margin = margin.clamp(0.0, 0.1);
     let cos_thr = angle_rad.cos();
 
-    // normais e áreas das faces
+    // face normals and areas
     let mut f_nrm = vec![Vec3::Z; nf];
     let mut f_area = vec![0.0f32; nf];
     for (fi, f) in m.faces.iter().enumerate() {
@@ -35,7 +35,7 @@ pub fn uv_unwrap(m: &mut Mesh, angle_rad: f32, margin: f32) {
         if len > 1e-8 { f_nrm[fi] = acc / len; }
     }
 
-    // adjacência de faces por aresta (respeitando costuras `seam`)
+    // face adjacency through edges (respecting `seam` seams)
     let mut edge_faces: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
     for (fi, f) in m.faces.iter().enumerate() {
         let s = f.start as usize;
@@ -59,7 +59,7 @@ pub fn uv_unwrap(m: &mut Mesh, angle_rad: f32, margin: f32) {
         }
     }
 
-    // segmentação em ilhas (BFS)
+    // island segmentation (BFS)
     let mut visited = vec![false; nf];
     struct Chart {
         #[allow(dead_code)]
@@ -110,7 +110,7 @@ pub fn uv_unwrap(m: &mut Mesh, angle_rad: f32, margin: f32) {
         charts.push(Chart { faces, uvs, w: sz.x, h: sz.y });
     }
 
-    // ordena ilhas por altura decrescente e empacota em prateleiras (shelf packing)
+    // sort islands by decreasing height and pack them into shelves (shelf packing)
     charts.sort_by(|a, b| b.h.total_cmp(&a.h));
     let total_area: f32 = charts.iter().map(|c| c.w * c.h).sum::<f32>().max(1e-6);
     let target_w = (total_area.sqrt() * 1.15).max(charts.iter().map(|c| c.w).fold(0.0f32, f32::max));
@@ -141,7 +141,7 @@ pub fn uv_unwrap(m: &mut Mesh, angle_rad: f32, margin: f32) {
 }
 
 // ============================================================================
-// 1.13 BAKE EM ESPAÇO UV (`lampiao bake`)
+// UV-SPACE BAKE (`lampiao bake`)
 // ============================================================================
 
 fn ray_tri(ro: Vec3, rd: Vec3, a: Vec3, b: Vec3, c: Vec3, t_max: f32) -> bool {
@@ -176,7 +176,7 @@ fn srgb_u8(v: f32) -> u8 {
     (s * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
-/// Assa um passe (`albedo`, `normal`, `ao`, `rough`, `emit`, `orm`) da malha de um objeto para uma textura UV PNG.
+/// Bakes a pass (`albedo`, `normal`, `ao`, `rough`, `emit`, `orm`) of an object's mesh into a UV PNG texture.
 pub fn bake_mesh(
     md: &crate::geom::MeshData,
     occluders: &[(Vec3, Vec3, Vec3)],
@@ -184,7 +184,7 @@ pub fn bake_mesh(
     pass: &str,
     size: u32,
 ) -> anyhow::Result<Vec<u8>> {
-    ensure!(matches!(pass, "albedo" | "normal" | "ao" | "rough" | "emit" | "orm"), "bake: passe \"{pass}\" inválido (use albedo, normal, ao, rough, emit ou orm)");
+    ensure!(matches!(pass, "albedo" | "normal" | "ao" | "rough" | "emit" | "orm"), "bake: invalid pass \"{pass}\" (use albedo, normal, ao, rough, emit or orm)");
     let n = size.clamp(16, 4096) as usize;
     let mut img = vec![0u8; n * n * 4];
     let mut mask = vec![false; n * n];
@@ -271,7 +271,7 @@ pub fn bake_mesh(
         }
     }
 
-    // dilatação de 4px nas bordas das ilhas UV para evitar costuras na filtragem bilinear
+    // 4px dilation at UV island borders to avoid seams under bilinear filtering
     for _ in 0..4 {
         let prev_img = img.clone();
         let prev_mask = mask.clone();
@@ -307,7 +307,7 @@ pub fn bake_mesh(
     Ok(img)
 }
 
-/// CLI `lampiao bake <scene.json> --object <nome|idx> --pass <albedo|normal|ao|rough|emit> --size <N> --out <img.png>`
+/// CLI `lampiao bake <scene.json> --object <name|idx> --pass <albedo|normal|ao|rough|emit> --size <N> --out <img.png>`
 pub fn run_bake(scene_path: &str, obj_ref: &str, pass: &str, size: u32, out_path: &str) -> anyhow::Result<()> {
     let txt = std::fs::read_to_string(scene_path)?;
     let sc: crate::scene::Scene = serde_json::from_str(&txt)?;
@@ -316,7 +316,7 @@ pub fn run_bake(scene_path: &str, obj_ref: &str, pass: &str, size: u32, out_path
         .iter()
         .position(|o| o.name == obj_ref)
         .or_else(|| obj_ref.parse::<usize>().ok().filter(|&i| i < sc.objects.len()))
-        .ok_or_else(|| anyhow!("bake: objeto \"{obj_ref}\" não encontrado"))?;
+        .ok_or_else(|| anyhow!("bake: object \"{obj_ref}\" not found"))?;
     let base_dir = std::path::Path::new(scene_path).parent().unwrap_or(std::path::Path::new("."));
     let mut w = crate::world::World::load_opts(sc.clone(), &[crate::scene::Frame { f: 1, ..Default::default() }], base_dir, true)?;
     w.frame(&crate::scene::Frame { f: 1, ..Default::default() }, false);
@@ -341,7 +341,7 @@ pub fn run_bake(scene_path: &str, obj_ref: &str, pass: &str, size: u32, out_path
             }
         }
     }
-    ensure!(!target_md.i.is_empty(), "bake: objeto \"{target_name}\" não tem malha visível");
+    ensure!(!target_md.i.is_empty(), "bake: object \"{target_name}\" has no visible mesh");
     let mat_name = match &sc.objects[oi].kind {
         crate::scene::Kind::Mesh { mat, .. } => mat.as_deref(),
         _ => None,
@@ -349,7 +349,7 @@ pub fn run_bake(scene_path: &str, obj_ref: &str, pass: &str, size: u32, out_path
     let default_mat: crate::scene::Material = serde_json::from_str("{}")?;
     let mat = mat_name.and_then(|n| sc.materials.get(n)).unwrap_or(&default_mat);
     let rgba = bake_mesh(&target_md, &occluders, mat, pass, size)?;
-    let im = image::RgbaImage::from_raw(size, size, rgba).ok_or_else(|| anyhow!("bake: buffer inválido"))?;
+    let im = image::RgbaImage::from_raw(size, size, rgba).ok_or_else(|| anyhow!("bake: invalid buffer"))?;
     if let Some(p) = std::path::Path::new(out_path).parent() {
         if !p.as_os_str().is_empty() { std::fs::create_dir_all(p)?; }
     }
@@ -363,22 +363,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn uv_unwrap_empacota_caixa_em_0_1() {
+    fn uv_unwrap_packs_a_box_into_0_1() {
         let mut m = Mesh::from_meshdata(&crate::geom::make_box([1.0, 2.0, 3.0]));
         for uv in &mut m.corner_uv { *uv = Vec2::ZERO; }
         uv_unwrap(&mut m, 66f32.to_radians(), 0.02);
         let mut lo = Vec2::splat(f32::MAX);
         let mut hi = Vec2::splat(f32::MIN);
         for &uv in &m.corner_uv {
-            assert!(uv.x >= -1e-4 && uv.x <= 1.0001 && uv.y >= -1e-4 && uv.y <= 1.0001, "uv fora: {uv:?}");
+            assert!(uv.x >= -1e-4 && uv.x <= 1.0001 && uv.y >= -1e-4 && uv.y <= 1.0001, "uv outside: {uv:?}");
             lo = lo.min(uv);
             hi = hi.max(uv);
         }
-        assert!((hi.x - lo.x) > 0.3 && (hi.y - lo.y) > 0.3, "ilhas muito pequenas: {lo:?}..{hi:?}");
+        assert!((hi.x - lo.x) > 0.3 && (hi.y - lo.y) > 0.3, "islands too small: {lo:?}..{hi:?}");
     }
 
     #[test]
-    fn bake_normal_e_ao_preenchem_textura_uv() {
+    fn bake_normal_and_ao_fill_the_uv_texture() {
         let mut m = Mesh::from_meshdata(&crate::geom::make_box([1.0, 1.0, 1.0]));
         uv_unwrap(&mut m, 66f32.to_radians(), 0.02);
         let md = m.to_meshdata();
@@ -391,8 +391,8 @@ mod tests {
         let nrm = bake_mesh(&md, &occ, &mat, "normal", 64).unwrap();
         let ao = bake_mesh(&md, &occ, &mat, "ao", 64).unwrap();
         let filled = nrm.chunks_exact(4).filter(|p| p[3] == 255).count();
-        assert!(filled > 500, "poucos texels preenchidos: {filled}");
+        assert!(filled > 500, "too few texels filled: {filled}");
         let bright_ao = ao.chunks_exact(4).filter(|p| p[3] == 255 && p[0] > 180).count();
-        assert!(bright_ao > 400, "caixa isolada deveria ter AO alto: {bright_ao}");
+        assert!(bright_ao > 400, "an isolated box should have high AO: {bright_ao}");
     }
 }

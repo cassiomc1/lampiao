@@ -1,4 +1,4 @@
-//! Preferências persistentes da GUI (`~/.config/lampiao/ui_prefs.json`).
+//! Persistent GUI preferences (`~/.config/lampiao/ui_prefs.json`).
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -18,17 +18,17 @@ impl Default for PreviewQuality {
 impl PreviewQuality {
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Fast => "Leve",
-            Self::Balanced => "Balanceado",
-            Self::Full => "Final (Cena)",
+            Self::Fast => "Light",
+            Self::Balanced => "Balanced",
+            Self::Full => "Final (Scene)",
         }
     }
 
     pub fn tooltip(&self) -> &'static str {
         match self {
-            Self::Fast => "Preview leve: sombras 512px (4 camadas), névoa 16 passos, escala 1×. Não altera o scene.json.",
-            Self::Balanced => "Preview balanceado: sombras até 1024px (8 camadas), névoa 24 passos, Retina ao parar. Não altera o scene.json.",
-            Self::Full => "Qualidade exata do scene.json em Retina nativo (mais pesado na GPU).",
+            Self::Fast => "Light preview: 512px shadows (4 layers), 16 fog steps, 1× scale. Does not change scene.json.",
+            Self::Balanced => "Balanced preview: shadows up to 1024px (8 layers), 24 fog steps, Retina when idle. Does not change scene.json.",
+            Self::Full => "Exact scene.json quality at native Retina (heavier on the GPU).",
         }
     }
 }

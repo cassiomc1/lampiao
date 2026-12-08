@@ -1,5 +1,5 @@
-//! FFI mínimo para CoreFoundation, CoreMedia, CoreVideo, VideoToolbox e AudioToolbox.
-//! Só o que o montador usa; tipos opacos viram `*const c_void`.
+//! Minimal FFI for CoreFoundation, CoreMedia, CoreVideo, VideoToolbox and AudioToolbox.
+//! Only what the assembler uses; opaque types become `*const c_void`.
 #![allow(non_upper_case_globals, non_snake_case, dead_code)]
 
 use std::ffi::c_void;
@@ -226,7 +226,7 @@ pub fn ok(st: OSStatus, what: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Dicionário CF mutável com chaves/valores CFType, liberado no Drop.
+/// Mutable CF dictionary with CFType keys/values, released on Drop.
 pub struct CfDict(pub CFMutableDictionaryRef);
 impl CfDict {
     pub fn new() -> Self {

@@ -1,7 +1,7 @@
-//! Modo de Edição de Malha (`Tab` — Fase G3): opera diretamente sobre `crate::mesh::Mesh` (SoA),
-//! com seleção de vértices (`1`), arestas (`2`) e faces (`3`), overlay wireframe e operadores interativos
-//! (`G`/`R`/`S`, `E` extrude, `I` inset, `Ctrl+B` bevel, subdividir, `M` weld, `X` delete, `U` UV unwrap)
-//! e gravação limpa em `prim: "raw"`.
+//! Mesh Edit Mode (`Tab`): works directly on `crate::mesh::Mesh` (SoA),
+//! with vertex (`1`), edge (`2`) and face (`3`) selection, a wireframe overlay and interactive operators
+//! (`G`/`R`/`S`, `E` extrude, `I` inset, `Ctrl+B` bevel, subdivide, `M` weld, `X` delete, `U` UV unwrap)
+//! and clean saving to `prim: "raw"`.
 use crate::mesh::{Face, Mesh};
 use crate::ui::theme;
 use crate::ui::viewport::OrbitCam;
@@ -17,7 +17,7 @@ pub enum SubSelMode {
     Face,
 }
 
-/// Sessão ativa de edição de malha para um objeto `kind: "mesh"`.
+/// Active mesh editing session for a `kind: "mesh"` object.
 pub struct MeshEditSession {
     pub obj_idx: usize,
     pub mesh: Mesh,
@@ -29,7 +29,7 @@ pub struct MeshEditSession {
 }
 
 impl MeshEditSession {
-    /// Abre uma sessão de edição carregando a malha base do objeto selecionado.
+    /// Opens an editing session loading the selected object's base mesh.
     pub fn from_object(obj_idx: usize, obj: &serde_json::Value, base_dir: &Path) -> anyhow::Result<Self> {
         let loc = crate::ui::state::arr3(obj.get("loc"), [0.0; 3]);
         let rot = crate::ui::state::arr3(obj.get("rot"), [0.0; 3]);
@@ -83,7 +83,7 @@ impl MeshEditSession {
         }
     }
 
-    /// Seleciona vértice ou face mais próximo do clique no viewport.
+    /// Selects the vertex or face closest to the click in the viewport.
     pub fn pick(&mut self, cam: &OrbitCam, rect: Rect, mouse: Pos2, additive: bool) {
         if !additive {
             self.sel_verts.clear();
@@ -123,7 +123,7 @@ impl MeshEditSession {
                     if !self.sel_faces.insert(fi) && additive {
                         self.sel_faces.remove(&fi);
                     }
-                    // sincroniza vértices da face selecionada
+                    // sync the selected face's vertices
                     let f = &self.mesh.faces[fi];
                     for k in 0..f.len as usize {
                         let vi = self.mesh.corner_vert[f.start as usize + k] as usize;
@@ -155,7 +155,7 @@ impl MeshEditSession {
         (v1 - v0).cross(v2 - v0).normalize_or_zero()
     }
 
-    /// Move os vértices selecionados por `delta` (em espaço local).
+    /// Moves the selected vertices by `delta` (in local space).
     pub fn translate_selected(&mut self, delta_local: Vec3) {
         if self.sel_verts.is_empty() {
             return;
@@ -169,7 +169,7 @@ impl MeshEditSession {
         self.mesh.recompute_normals(None);
     }
 
-    /// Extruda as faces selecionadas (ou todas se nenhuma selecionada) ao longo da normal (`E`).
+    /// Extrudes the selected faces (or all if none is selected) along the normal (`E`).
     pub fn extrude(&mut self, dist: f32) {
         self.push_undo();
         let targets: Vec<usize> = if self.sel_faces.is_empty() {
@@ -193,11 +193,11 @@ impl MeshEditSession {
                 self.mesh.pos.push(p);
                 new_vs.push(nv);
             }
-            // move face original para o topo extrudado
+            // move the original face to the extruded top
             for (k, &nv) in new_vs.iter().enumerate() {
                 self.mesh.corner_vert[f.start as usize + k] = nv;
             }
-            // cria paredes laterais
+            // create the side walls
             let m = old_vs.len();
             for k in 0..m {
                 let a = old_vs[k];
@@ -214,7 +214,7 @@ impl MeshEditSession {
         self.mesh.recompute_normals(None);
     }
 
-    /// Inset das faces selecionadas (`I`).
+    /// Insets the selected faces (`I`).
     pub fn inset(&mut self, factor: f32) {
         self.push_undo();
         let t = factor.clamp(0.05, 0.9);
@@ -254,7 +254,7 @@ impl MeshEditSession {
         self.mesh.recompute_normals(None);
     }
 
-    /// Bevel na malha (`Ctrl+B`), delegando para `crate::bevel::bevel`.
+    /// Bevels the mesh (`Ctrl+B`), delegating to `crate::bevel::bevel`.
     pub fn bevel(&mut self, width: f32, segments: u32) {
         self.push_undo();
         self.mesh = crate::bevel::bevel(
@@ -273,7 +273,7 @@ impl MeshEditSession {
         self.sel_faces.clear();
     }
 
-    /// Subdivide a malha (`Ctrl+R`), delegando para `crate::subdiv::subdivide`.
+    /// Subdivides the mesh (`Ctrl+R`), delegating to `crate::subdiv::subdivide`.
     pub fn subdivide(&mut self) {
         self.push_undo();
         let _ = crate::subdiv::subdivide(
@@ -292,7 +292,7 @@ impl MeshEditSession {
         self.sel_faces.clear();
     }
 
-    /// Solda vértices próximos (`M`), delegando para `crate::modifiers`.
+    /// Welds nearby vertices (`M`), delegating to `crate::modifiers`.
     pub fn weld(&mut self, dist: f32) {
         self.push_undo();
         let _ = crate::modifiers::apply(&mut self.mesh, &[crate::modifiers::Modifier::Weld { distance: dist }]);
@@ -300,7 +300,7 @@ impl MeshEditSession {
         self.sel_faces.clear();
     }
 
-    /// Remove faces selecionadas (`X`).
+    /// Removes the selected faces (`X`).
     pub fn delete_selected_faces(&mut self) {
         if self.sel_faces.is_empty() {
             return;
@@ -317,13 +317,13 @@ impl MeshEditSession {
         self.sel_verts.clear();
     }
 
-    /// UV Unwrap na malha (`U`), delegando para `crate::uv_bake::uv_unwrap`.
+    /// UV unwraps the mesh (`U`), delegating to `crate::uv_bake::uv_unwrap`.
     pub fn uv_unwrap(&mut self) {
         self.push_undo();
         crate::uv_bake::uv_unwrap(&mut self.mesh, 1.15, 0.02);
     }
 
-    /// Grava a malha editada como arquivo binário `raw` do Lampião (little-endian: u32 nv, u32 ni, verts, idx).
+    /// Saves the edited mesh as a Lampião binary `raw` file (little-endian: u32 nv, u32 ni, verts, idx).
     pub fn save_raw(&self, out_path: &Path) -> anyhow::Result<()> {
         let md = self.mesh.to_meshdata();
         if let Some(parent) = out_path.parent() {
@@ -344,7 +344,7 @@ impl MeshEditSession {
         Ok(())
     }
 
-    /// Desenha o overlay wireframe + vértices + centro de faces no viewport.
+    /// Draws the wireframe overlay + vertices + face centers in the viewport.
     pub fn draw_overlay(&self, painter: &egui::Painter, cam: &OrbitCam, rect: Rect) {
         let proj: Vec<Option<Pos2>> = self
             .mesh
@@ -384,7 +384,7 @@ impl MeshEditSession {
 }
 
 fn load_base_mesh(obj: &serde_json::Value, base_dir: &Path) -> anyhow::Result<Mesh> {
-    let m = obj.get("mesh").ok_or_else(|| anyhow::anyhow!("objeto não possui campo 'mesh'"))?;
+    let m = obj.get("mesh").ok_or_else(|| anyhow::anyhow!("object has no 'mesh' field"))?;
     let prim = m.get("prim").and_then(|v| v.as_str()).unwrap_or("box");
     match prim {
         "box" => {
@@ -410,7 +410,7 @@ fn load_base_mesh(obj: &serde_json::Value, base_dir: &Path) -> anyhow::Result<Me
             Ok(Mesh::from_meshdata(&crate::geom::make_cyl(r, r2, h, v)))
         }
         "raw" => {
-            let rel = m.get("path").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("prim raw sem path"))?;
+            let rel = m.get("path").and_then(|v| v.as_str()).ok_or_else(|| anyhow::anyhow!("raw prim without path"))?;
             let p = base_dir.join(rel);
             let md = crate::geom::load_raw(&p.to_string_lossy())?;
             Ok(Mesh::from_meshdata(&md))

@@ -34,8 +34,8 @@ fn stats(values: &[f64]) -> Value {
     json!({"count": n, "median_ms": median, "p95_ms": sorted[(n * 95).div_ceil(100) - 1], "mean_ms": sorted.iter().sum::<f64>() / n as f64})
 }
 
-// pares início/fim por estágio: 40 camadas de sombra + passes de raster/fx/pós cabem folgados;
-// o que exceder é contado em `dropped` e relatado no JSON, nunca silenciosamente ignorado
+// start/end pairs per stage: 40 shadow layers + raster/fx/post passes fit with room to spare;
+// anything beyond is counted in `dropped` and reported in the JSON, never silently ignored
 const QUERIES: u32 = 1024;
 
 pub struct GpuTimer {

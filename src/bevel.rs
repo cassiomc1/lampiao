@@ -1,5 +1,5 @@
-//! Modificador `bevel` (item 1.3 do PLANO): chanfra arestas por ângulo diedro ou peso de bevel,
-//! com múltiplos segmentos, perfil superelipse (`profile`), `clamp_overlap` e fechamento manifold dos cantos.
+//! `bevel` modifier: bevels edges by dihedral angle or bevel weight,
+//! with multiple segments, a superellipse profile (`profile`), `clamp_overlap` and manifold closing of the corners.
 
 use crate::mesh::{ekey, Face, Mesh};
 use glam::{Vec2, Vec3};
@@ -12,12 +12,12 @@ pub struct BevelOpts {
     pub angle: f32,
     pub clamp_overlap: bool,
     pub smooth: Option<bool>,
-    /// seletor semântico opcional ("top", "bottom", "sides", "vertical", "top_rim", "bottom_rim", "outer_rim")
+    /// optional semantic selector ("top", "bottom", "sides", "vertical", "top_rim", "bottom_rim", "outer_rim")
     pub selector: Option<String>,
 }
 
-/// Ponto na curva superelipse entre `a0` (t = 0) e `a1` (t = 1) com quina original em `p`.
-/// `profile`: 0.25 = chanfro reto, 0.5 = arco circular, 1.0 = quina viva, < 0.25 = côncavo.
+/// Point on the superellipse curve between `a0` (t = 0) and `a1` (t = 1) with the original corner at `p`.
+/// `profile`: 0.25 = straight chamfer, 0.5 = circular arc, 1.0 = sharp corner, < 0.25 = concave.
 fn superellipse(p: Vec3, a0: Vec3, a1: Vec3, t: f32, profile: f32) -> Vec3 {
     let th = t.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2;
     let e = -(profile.clamp(0.05, 1.0)).log2();
@@ -49,7 +49,7 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
     let ne = topo.edges.len();
     let f_nrm: Vec<Vec3> = (0..nf).map(|f| face_normal(m, f)).collect();
 
-    // 1. Seleção de arestas chanfradas (apenas arestas manifold com 2 faces)
+    // 1. Selection of beveled edges (only manifold edges with 2 faces)
     let sel_edges = opts
         .selector
         .as_deref()
@@ -89,7 +89,7 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
         return m.clone();
     }
 
-    // 2. Clamp overlap: limita a largura de cada aresta pela menor aresta vizinha nas faces adjacentes
+    // 2. Clamp overlap: limits each edge's width by the shortest neighbouring edge on the adjacent faces
     if opts.clamp_overlap {
         let mut v_min_len = vec![f32::MAX; nv];
         for &(a, b) in &topo.edges {
@@ -110,7 +110,7 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
         }
     }
 
-    // conta quantas arestas chanfradas incidem em cada vértice
+    // count how many beveled edges meet at each vertex
     let mut v_bev_deg = vec![0usize; nv];
     for e in 0..ne {
         if edge_w[e] > 0.0 {
@@ -120,7 +120,7 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
         }
     }
 
-    // 3. Novo mesh: vértices e cantos deslocados por face
+    // 3. New mesh: vertices and corners offset per face
     let mut out = Mesh::default();
     let mut push_vert = |p: Vec3, g: Vec3| -> u32 {
         let id = out.pos.len() as u32;
@@ -129,7 +129,7 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
         id
     };
 
-    // vértices não afetados por nenhuma aresta chanfrada mantêm um único vértice compartilhado
+    // vertices not touched by any beveled edge keep a single shared vertex
     let mut untouched_v: Vec<Option<u32>> = vec![None; nv];
     for v in 0..nv {
         if v_bev_deg[v] == 0 {
@@ -138,7 +138,7 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
         }
     }
 
-    // para cada canto original c, guarda o vértice deslocado correspondente na face f
+    // for each original corner c, store the corresponding offset vertex on face f
     let nc = m.corner_vert.len();
     let mut corner_new_v = vec![0u32; nc];
     let mut corner_new_uv = vec![Vec2::ZERO; nc];
@@ -147,7 +147,7 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
         let r = m.face_corners(f);
         let k = r.len();
         let fnrm = f_nrm[f];
-        // centro e bbox da face para clamp de segurança
+        // face center and bbox for a safety clamp
         let mut f_center = Vec3::ZERO;
         for i in 0..k {
             f_center += m.pos[m.corner_vert[r.start + i] as usize];
@@ -183,13 +183,13 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
             let u_prev = d_prev / l_prev;
             let u_next = d_next / l_next;
 
-            // normais para dentro da face perpendiculares às arestas
+            // inward normals of the face perpendicular to the edges
             let in_prev = fnrm.cross(-u_prev).normalize_or_zero();
             let in_next = fnrm.cross(u_next).normalize_or_zero();
 
             let offset = if w_prev > 0.0 && w_next > 0.0 {
-                // interseção das duas retas deslocadas: (offset · in_prev = w_prev) e (offset · in_next = w_next)
-                // resolvido no plano (u_prev, u_next) ou via sistema 2x2 em (in_prev, in_next)
+                // intersection of the two offset lines: (offset · in_prev = w_prev) and (offset · in_next = w_next)
+                // solved in the (u_prev, u_next) plane or via a 2x2 system in (in_prev, in_next)
                 let a = in_prev.dot(in_prev);
                 let b = in_prev.dot(in_next);
                 let d_ = in_next.dot(in_next);
@@ -202,20 +202,20 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
                     in_prev * w_prev.max(w_next)
                 }
             } else if w_prev > 0.0 {
-                // desliza ao longo da aresta não-chanfrada `u_next`
+                // slide along the non-beveled edge `u_next`
                 let s = u_next.dot(in_prev).max(0.2);
                 u_next * (w_prev / s).min(l_next * 0.48)
             } else if w_next > 0.0 {
-                // desliza ao longo da aresta não-chanfrada `u_prev`
+                // slide along the non-beveled edge `u_prev`
                 let s = u_prev.dot(in_next).max(0.2);
                 u_prev * (w_next / s).min(l_prev * 0.48)
             } else {
-                // ambas não-chanfradas, mas o vértice tem outra aresta chanfrada em outra face: fica no vértice
+                // both non-beveled, but the vertex has another beveled edge on another face: stays at the vertex
                 Vec3::ZERO
             };
 
             let new_p = p + offset;
-            // interpolação aproximada de UV e gen ao longo de u_prev e u_next
+            // approximate interpolation of UV and gen along u_prev and u_next
             let alpha_p = (offset.dot(u_prev) / l_prev).clamp(0.0, 0.49);
             let alpha_n = (offset.dot(u_next) / l_next).clamp(0.0, 0.49);
             let uv_p = m.corner_uv[c_prev];
@@ -230,12 +230,12 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
         }
     }
 
-    // helper para adicionar uma face ao mesh de saída
+    // helper to add a face to the output mesh
     let mut add_face = |verts: &[u32], uvs: &[Vec2], mat: u32, smooth: bool| {
         if verts.len() < 3 {
             return;
         }
-        // remove vértices consecutivos duplicados
+        // remove consecutive duplicate vertices
         let mut fv = Vec::with_capacity(verts.len());
         let mut fu = Vec::with_capacity(verts.len());
         for i in 0..verts.len() {
@@ -255,7 +255,7 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
         out.faces.push(Face { start, len: fv.len() as u32, mat, smooth });
     };
 
-    // adiciona todas as faces originais (encolhidas)
+    // add all the original faces (shrunk)
     for f in 0..nf {
         let r = m.face_corners(f);
         let fv: Vec<u32> = r.clone().map(|c| corner_new_v[c]).collect();
@@ -263,13 +263,13 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
         add_face(&fv, &fu, m.faces[f].mat, m.faces[f].smooth);
     }
 
-    // 4. Cadeias de perfil por (aresta chanfrada, extremidade):
-    // Para cada aresta chanfrada e = (u, v) com meias-arestas c0 (em f0) e c1 (em f1):
-    // Na ponta `u`, a cadeia vai do canto em f0 para o canto em f1 (segs + 1 vértices).
-    // Guardamos por (vertice_orig, edge_idx) -> (canto_f0, canto_f1, chain_verts, chain_uvs)
-    // onde a cadeia vai da face à esquerda da aresta saindo de `v` para a face à direita.
+    // 4. Profile chains per (beveled edge, end):
+    // For each beveled edge e = (u, v) with half-edges c0 (on f0) and c1 (on f1):
+    // At end `u`, the chain goes from the corner on f0 to the corner on f1 (segs + 1 vertices).
+    // We store by (orig_vertex, edge_idx) -> (corner_f0, corner_f1, chain_verts, chain_uvs)
+    // where the chain goes from the face on the left of the edge leaving `v` to the face on the right.
     let bev_smooth = opts.smooth.unwrap_or(segs > 1);
-    // mapa: (v_orig, corner_out_from_v) -> cadeia de vértices saindo de corner_new_v[c_out] até o canto na face gêmea
+    // map: (v_orig, corner_out_from_v) -> chain of vertices leaving corner_new_v[c_out] up to the corner on the twin face
     let mut half_chain: HashMap<(usize, usize), (Vec<u32>, Vec<Vec2>, u32)> = HashMap::new();
 
     for e in 0..ne {
@@ -286,10 +286,10 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
         let c0_next = if c0 + 1 == r0.end { r0.start } else { c0 + 1 };
         let c1_next = if c1 + 1 == r1.end { r1.start } else { c1 + 1 };
 
-        // c0 vai de u -> v em f0; c1 vai de v -> u em f1 (em malha orientada consistentemente)
+        // c0 goes u -> v on f0; c1 goes v -> u on f1 (on a consistently oriented mesh)
         let u = m.corner_vert[c0] as usize;
         let v = m.corner_vert[c0_next] as usize;
-        // garante correspondência dos cantos em f1
+        // make sure the corners on f1 correspond
         let (c1_u, c1_v) = if m.corner_vert[c1] as usize == v && m.corner_vert[c1_next] as usize == u {
             (c1_next, c1)
         } else {
@@ -328,8 +328,8 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
         let (cv_v, cv_uv) = build_chain(v, c0_next, c1_v, &mut out.pos, &mut out.gen);
 
         let mat = m.faces[f0].mat;
-        // quads ao longo da aresta: c0 ia u -> v na face f0, então no chanfro a aresta junto a f0 vai v -> u
-        // (orientação oposta à de f0 para manter manifold orientado!)
+        // quads along the edge: c0 went u -> v on face f0, so in the bevel the edge next to f0 goes v -> u
+        // (opposite orientation to f0's to keep an oriented manifold!)
         for s in 0..segs {
             add_face(
                 &[cv_v[s], cu_v[s], cu_v[s + 1], cv_v[s + 1]],
@@ -339,7 +339,7 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
             );
         }
 
-        // guarda as cadeias direcionadas para o fechamento dos cantos nos vértices u e v
+        // store the directed chains to close the corners at vertices u and v
         half_chain.insert((u, c0), (cu_v.clone(), cu_uv.clone(), mat));
         let mut cv_rev = cv_v.clone();
         cv_rev.reverse();
@@ -348,8 +348,8 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
         half_chain.insert((v, c1_v), (cv_rev, cv_uv_rev, mat));
     }
 
-    // 5. Fechamento dos vértices (cantos onde >= 2 arestas chanfradas se encontram, ou 1 aresta chanfrada)
-    // Agrupa os cantos incidentes a cada vértice original
+    // 5. Vertex closing (corners where >= 2 beveled edges meet, or 1 beveled edge)
+    // Group the corners incident to each original vertex
     let mut v_corners: Vec<Vec<usize>> = vec![Vec::new(); nv];
     for c in 0..nc {
         v_corners[m.corner_vert[c] as usize].push(c);
@@ -359,16 +359,16 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
         if v_bev_deg[v] == 0 {
             continue;
         }
-        // Constrói o mapa de transições ao redor de `v` seguindo o leque de faces:
-        // Em cada face f com canto c em v: a aresta que sai de v é `e_out = corner_edge[c]`,
-        // e a aresta que entra em v é `e_in = corner_edge[c_prev]`.
-        // Atravessando a face f no sentido horário ao redor de v (olhando de fora), vamos da meia-aresta
-        // de saída `c` para a face vizinha através de `e_in` (twin de `c_prev`, cujo próximo canto é `c_next_face` em v).
+        // Build the transition map around `v` following the fan of faces:
+        // On each face f with corner c at v: the edge leaving v is `e_out = corner_edge[c]`,
+        // and the edge entering v is `e_in = corner_edge[c_prev]`.
+        // Crossing face f clockwise around v (seen from outside), we go from the outgoing half-edge
+        // `c` to the neighbouring face through `e_in` (twin of `c_prev`, whose next corner is `c_next_face` at v).
         let inc = &v_corners[v];
         if inc.is_empty() {
             continue;
         }
-        // Mapeia canto `c` (em `v`) → próximo canto `c2` (em `v`) atravessando a aresta que sai de `c` (e_out = corner_edge[c])
+        // Map corner `c` (at `v`) → next corner `c2` (at `v`) crossing the edge leaving `c` (e_out = corner_edge[c])
         let mut step_across_out: HashMap<usize, usize> = HashMap::new();
         for &c in inc {
             if let Some(tw) = topo.twin(c as u32) {
@@ -381,7 +381,7 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
             }
         }
 
-        // Caminha no ciclo ao redor de `v` começando no primeiro canto incidente
+        // Walk the cycle around `v` starting at the first incident corner
         let mut visited = vec![false; inc.len()];
         let idx_of = |c: usize| inc.iter().position(|&x| x == c);
         for start_i in 0..inc.len() {
@@ -404,7 +404,7 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
                 let f_cur = topo.corner_face[cur] as usize;
                 mat = m.faces[f_cur].mat;
                 if let Some((ch_v, ch_uv, _)) = half_chain.get(&(v, cur)) {
-                    // adiciona todos exceto o último (que será o início do próximo canto)
+                    // add all except the last (which will be the start of the next corner)
                     for j in 0..ch_v.len().saturating_sub(1) {
                         loop_v.push(ch_v[j]);
                         loop_uv.push(ch_uv[j]);
@@ -419,14 +419,14 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
             if !closed || loop_v.len() < 3 {
                 continue;
             }
-            // calcula normal média das faces incidentes a `v` para garantir orientação para fora
+            // compute the mean normal of the faces incident to `v` to make sure the orientation points outwards
             let mut avg_n = Vec3::ZERO;
             for &c in inc {
                 avg_n += f_nrm[topo.corner_face[c] as usize];
             }
             avg_n = avg_n.normalize_or_zero();
 
-            // verifica orientação do loop
+            // check the loop orientation
             let mut poly_n = Vec3::ZERO;
             for i in 0..loop_v.len() {
                 let a = out.pos[loop_v[i] as usize];
@@ -441,7 +441,7 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
             if segs == 1 || loop_v.len() <= 4 {
                 add_face(&loop_v, &loop_uv, mat, bev_smooth);
             } else {
-                // Fecha o canto multi-segmento suavemente com vértice central na superelipse + leque de triângulos
+                // Close the multi-segment corner smoothly with a center vertex on the superellipse + a triangle fan
                 let mut sum_p = Vec3::ZERO;
                 let mut sum_g = Vec3::ZERO;
                 let mut sum_uv = Vec2::ZERO;
@@ -452,7 +452,7 @@ pub fn bevel(m: &Mesh, opts: &BevelOpts) -> Mesh {
                 }
                 let inv_n = 1.0 / loop_v.len() as f32;
                 let centroid = sum_p * inv_n;
-                // puxa o centro em direção ao vértice original segundo `profile` (arredondamento esférico do canto)
+                // pull the center towards the original vertex according to `profile` (spherical rounding of the corner)
                 let pull = (opts.profile.clamp(0.05, 1.0) - 0.25).clamp(-0.2, 0.75) * 0.55;
                 let center_p = centroid.lerp(m.pos[v], pull);
                 let cid = out.pos.len() as u32;
@@ -483,35 +483,35 @@ mod tests {
     }
 
     #[test]
-    fn bevel_cubo_1_seg_e_fechado_e_manifold() {
+    fn bevel_cube_1_seg_is_closed_and_manifold() {
         let m = cube_mesh();
         let b = bevel(&m, &BevelOpts { width: 0.2, segments: 1, profile: 0.5, angle: 0.5, clamp_overlap: true, smooth: None, selector: None });
-        // cubo chanfrado 1 seg: 6 faces originais + 12 arestas + 8 cantos = 26 faces, 24 vértices
+        // beveled cube 1 seg: 6 original faces + 12 edges + 8 corners = 26 faces, 24 vertices
         assert_eq!(b.faces.len(), 26);
         assert_eq!(b.pos.len(), 24);
         let t = b.topo();
-        assert_eq!(t.boundary_edges(), 0, "não pode ter arestas abertas");
-        assert_eq!(t.nonmanifold_edges(), 0, "não pode ter arestas não-manifold");
-        // característica de Euler V - E + F = 2
+        assert_eq!(t.boundary_edges(), 0, "must not have open edges");
+        assert_eq!(t.nonmanifold_edges(), 0, "must not have non-manifold edges");
+        // Euler characteristic V - E + F = 2
         assert_eq!(b.pos.len() as i32 - t.edges.len() as i32 + b.faces.len() as i32, 2);
     }
 
     #[test]
-    fn bevel_cubo_3_segs_arredondado_e_fechado() {
+    fn bevel_cube_3_segs_is_rounded_and_closed() {
         let m = cube_mesh();
         let b = bevel(&m, &BevelOpts { width: 0.25, segments: 3, profile: 0.5, angle: 0.5, clamp_overlap: true, smooth: None, selector: None });
         let t = b.topo();
-        assert_eq!(t.boundary_edges(), 0, "não pode ter arestas abertas");
-        assert_eq!(t.nonmanifold_edges(), 0, "não pode ter arestas não-manifold");
+        assert_eq!(t.boundary_edges(), 0, "must not have open edges");
+        assert_eq!(t.nonmanifold_edges(), 0, "must not have non-manifold edges");
         assert_eq!(b.pos.len() as i32 - t.edges.len() as i32 + b.faces.len() as i32, 2);
-        // bounds preservados (dentro de [-1, 1]³)
+        // bounds preserved (inside [-1, 1]³)
         for p in &b.pos {
-            assert!(p.x.abs() <= 1.001 && p.y.abs() <= 1.001 && p.z.abs() <= 1.001, "fora da caixa: {p}");
+            assert!(p.x.abs() <= 1.001 && p.y.abs() <= 1.001 && p.z.abs() <= 1.001, "outside the box: {p}");
         }
     }
 
     #[test]
-    fn bevel_clamp_overlap_evita_inversao() {
+    fn bevel_clamp_overlap_avoids_inversion() {
         let m = cube_mesh();
         let b = bevel(&m, &BevelOpts { width: 5.0, segments: 2, profile: 0.5, angle: 0.5, clamp_overlap: true, smooth: None, selector: None });
         let t = b.topo();

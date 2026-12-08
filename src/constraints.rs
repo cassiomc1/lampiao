@@ -1,4 +1,4 @@
-//! Restrições (Constraints, item 2.2 do PLANO) avaliadas por quadro em ordem topológica após parenting.
+//! Constraints evaluated per frame in topological order after parenting.
 
 use crate::pathcurve::PathCurve;
 use glam::{EulerRot, Mat3, Mat4, Quat, Vec3};
@@ -91,7 +91,7 @@ pub enum Constraint {
         #[serde(default = "d_one")]
         influence: f32,
     },
-    /// gira só em torno de `lock_axis` (local) para que `track_axis` aponte o mais perto possível do alvo
+    /// turns only around `lock_axis` (local) so that `track_axis` points as close as possible to the target
     LockedTrack {
         target: usize,
         #[serde(default = "d_lt_track")]
@@ -103,7 +103,7 @@ pub enum Constraint {
     },
     FollowPath {
         target: usize,
-        /// posição ao longo da curva (0..1); sobrescrita por `path_offset` quando animado
+        /// position along the curve (0..1); overridden by `path_offset` when animated
         #[serde(default)]
         offset: f32,
         #[serde(default)]
@@ -117,8 +117,8 @@ pub enum Constraint {
     },
     ChildOf {
         target: usize,
-        /// matriz inversa ("Set Inverse" do Blender), 16 floats em ordem de coluna: o mundo vira
-        /// `alvo · inversa · local`. Sem ela, a inversa é a identidade.
+        /// inverse matrix (Blender's "Set Inverse"), 16 floats in column order: the world becomes
+        /// `target · inverse · local`. Without it, the inverse is the identity.
         #[serde(default)]
         inverse: Option<[f32; 16]>,
         #[serde(default = "d_one")]
@@ -168,30 +168,30 @@ impl Constraint {
     }
 }
 
-/// Ordem topológica combinando `parent` + `constraints[*].target`. Erro claro se houver ciclo ou alvo inválido.
+/// Topological order combining `parent` + `constraints[*].target`. Clear error on a cycle or an invalid target.
 pub fn dep_order(n: usize, parents: &[Option<usize>], constraints: &[&[Constraint]]) -> anyhow::Result<Vec<usize>> {
     let mut deps: Vec<Vec<usize>> = vec![Vec::new(); n];
     for i in 0..n {
         if let Some(p) = parents[i] {
-            anyhow::ensure!(p < n, "objeto {i}: parent {p} fora do intervalo (0..{n})");
+            anyhow::ensure!(p < n, "object {i}: parent {p} out of range (0..{n})");
             deps[i].push(p);
         }
         for c in constraints[i] {
             if let Some(t) = c.target() {
-                anyhow::ensure!(t < n, "objeto {i}: constraint target {t} fora do intervalo (0..{n})");
+                anyhow::ensure!(t < n, "object {i}: constraint target {t} out of range (0..{n})");
                 if !deps[i].contains(&t) {
                     deps[i].push(t);
                 }
             }
         }
     }
-    let mut state = vec![0u8; n]; // 0 = não visitado, 1 = visitando, 2 = pronto
+    let mut state = vec![0u8; n]; // 0 = unvisited, 1 = visiting, 2 = done
     let mut order = Vec::with_capacity(n);
     fn dfs(u: usize, deps: &[Vec<usize>], state: &mut [u8], order: &mut Vec<usize>) -> anyhow::Result<()> {
         state[u] = 1;
         for &d in &deps[u] {
             if state[d] == 1 {
-                anyhow::bail!("ciclo de dependência entre objetos {u} e {d} (parent/constraints)");
+                anyhow::bail!("dependency cycle between objects {u} and {d} (parent/constraints)");
             }
             if state[d] == 0 {
                 dfs(d, deps, state, order)?;
@@ -229,7 +229,7 @@ fn basis_from_track(dir: Vec3, track: &str, up_name: &str) -> Quat {
     let world_up = if fwd.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
     let right = fwd.cross(world_up).normalize_or_zero();
     let up = right.cross(fwd).normalize_or_zero();
-    // mapeia os eixos locais (track -> fwd, up -> up) para a matriz de rotação
+    // maps the local axes (track -> fwd, up -> up) to the rotation matrix
     let t_ax = axis_vec(track);
     let mut u_ax = axis_vec(up_name);
     if t_ax.dot(u_ax).abs() > 0.9 {
@@ -247,7 +247,7 @@ fn clamp_opt(v: f32, mn: Option<f32>, mx: Option<f32>) -> f32 {
     mx.map(|b| v.min(b)).unwrap_or(v)
 }
 
-/// Aplica a lista de constraints de um objeto sobre sua matriz `world[i]` (já após parenting).
+/// Applies an object's constraint list to its matrix `world[i]` (already after parenting).
 pub fn apply_constraints(
     m: Mat4,
     cs: &[Constraint],
@@ -345,12 +345,12 @@ pub fn apply_constraints(
                 let inf = influence.clamp(0.0, 1.0);
                 let (_, _, tt) = world[*target].to_scale_rotation_translation();
                 let lock = (rot * axis_vec(lock_axis)).normalize_or_zero();
-                // alvo e eixo de mira projetados no plano perpendicular ao eixo travado
+                // target and track axis projected onto the plane perpendicular to the locked axis
                 let flat = |v: Vec3| (v - lock * v.dot(lock)).normalize_or_zero();
                 let want = flat(tt - tr);
                 let have = flat(rot * axis_vec(track_axis));
                 if lock.length_squared() > 1e-8 && want.length_squared() > 1e-8 && have.length_squared() > 1e-8 {
-                    // ângulo assinado em torno do eixo travado (estável também a 180°)
+                    // signed angle around the locked axis (also stable at 180°)
                     let ang = lock.dot(have.cross(want)).atan2(have.dot(want));
                     let nr = (Quat::from_axis_angle(lock, ang) * rot).normalize();
                     cur = Mat4::from_scale_rotation_translation(sc, rot.slerp(nr, inf), tr);
@@ -428,14 +428,14 @@ mod tests {
     use crate::pathcurve::CurvePtIn;
 
     #[test]
-    fn ciclo_de_constraints_da_erro() {
+    fn constraint_cycle_is_an_error() {
         let c0 = vec![Constraint::CopyLocation { target: 1, axes: [true; 3], offset: false, influence: 1.0 }];
         let c1 = vec![Constraint::CopyLocation { target: 0, axes: [true; 3], offset: false, influence: 1.0 }];
         assert!(dep_order(2, &[None, None], &[&c0, &c1]).is_err());
     }
 
     #[test]
-    fn follow_path_e_track_to_funcionam() {
+    fn follow_path_and_track_to_work() {
         let curve = PathCurve::from_input(&[CurvePtIn::Simple([0.0, 0.0, 0.0]), CurvePtIn::Simple([4.0, 0.0, 0.0])], false, 16).unwrap();
         let curves = vec![Some(curve), None];
         let world = vec![Mat4::from_translation(Vec3::new(0.0, 2.0, 0.0)), Mat4::IDENTITY];
@@ -444,34 +444,34 @@ mod tests {
         let (_, _, pos) = m.to_scale_rotation_translation();
         assert!((pos - Vec3::new(2.0, 2.0, 0.0)).length() < 1e-2, "pos={pos}");
 
-        // Floor impede de cair abaixo de z = 0.5
+        // Floor keeps it from falling below z = 0.5
         let fl = vec![Constraint::Floor { target: 0, offset: 0.5, axis: "+z".into(), influence: 1.0 }];
         let m2 = apply_constraints(Mat4::from_translation(Vec3::new(0.0, 0.0, -3.0)), &fl, &world, &curves, None);
         assert!((m2.w_axis.z - 0.5).abs() < 1e-5);
     }
 
     #[test]
-    fn locked_track_gira_so_no_eixo_travado() {
-        // alvo acima e à frente: com Z travado, +Y passa a apontar para (1, 0) no plano XY e Z não se move
+    fn locked_track_rotates_only_on_the_locked_axis() {
+        // target above and ahead: with Z locked, +Y comes to point at (1, 0) in the XY plane and Z does not move
         let world = vec![Mat4::from_translation(Vec3::new(3.0, 0.0, 5.0))];
         let lt = vec![Constraint::LockedTrack { target: 0, track_axis: "+y".into(), lock_axis: "+z".into(), influence: 1.0 }];
         let m = apply_constraints(Mat4::IDENTITY, &lt, &world, &[], None);
         let (_, r, _) = m.to_scale_rotation_translation();
         assert!((r * Vec3::Y - Vec3::X).length() < 1e-5, "y={}", r * Vec3::Y);
         assert!((r * Vec3::Z - Vec3::Z).length() < 1e-5);
-        // alvo exatamente atrás (180°): ainda gira em torno de Z, nunca tomba
+        // target straight behind (180°): still turns around Z, never tips over
         let world = vec![Mat4::from_translation(Vec3::new(0.0, -2.0, 1.0))];
         let m = apply_constraints(Mat4::IDENTITY, &lt, &world, &[], None);
         let (_, r, _) = m.to_scale_rotation_translation();
         assert!((r * Vec3::Y + Vec3::Y).length() < 1e-5 && (r * Vec3::Z - Vec3::Z).length() < 1e-5);
-        // alvo sobre o eixo travado: nada a fazer
+        // target on the locked axis: nothing to do
         let world = vec![Mat4::from_translation(Vec3::new(0.0, 0.0, 4.0))];
         assert_eq!(apply_constraints(Mat4::IDENTITY, &lt, &world, &[], None), Mat4::IDENTITY);
     }
 
     #[test]
-    fn child_of_com_inversa_cancela_o_alvo_no_set_inverse() {
-        // "Set Inverse" no quadro em que o alvo está em T: o filho fica onde estava; depois segue o deslocamento do alvo
+    fn child_of_with_inverse_cancels_the_target_at_set_inverse() {
+        // "Set Inverse" at the frame where the target is at T: the child stays where it was; then it follows the target's offset
         let t0 = Mat4::from_scale_rotation_translation(Vec3::ONE, Quat::from_rotation_z(0.7), Vec3::new(2.0, 1.0, 0.0));
         let inv = t0.inverse().to_cols_array();
         let local = Mat4::from_translation(Vec3::new(0.0, 0.0, 3.0));
@@ -481,7 +481,7 @@ mod tests {
         let t1 = Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0)) * t0;
         let m = apply_constraints(local, &co, &[t1], &[], None);
         assert!((m.w_axis.truncate() - Vec3::new(1.0, 0.0, 3.0)).length() < 1e-5);
-        // sem inversa: comportamento anterior (alvo · local)
+        // without inverse: previous behavior (target · local)
         let co = vec![Constraint::ChildOf { target: 0, inverse: None, influence: 1.0 }];
         let m = apply_constraints(local, &co, &[t0], &[], None);
         assert!((m.w_axis.truncate() - Vec3::new(2.0, 1.0, 3.0)).length() < 1e-5);

@@ -1,8 +1,8 @@
-//! Verificação espacial de níveis e arquitetura (`lampiao check-level`, inspirado em `caulker`):
-//! - Voxelização da cena em grade 3D
-//! - Detecção de vazamentos (leak flood-fill 3D com caminho testemunha até a borda)
-//! - Navmesh voxel + folga de cápsula do jogador + alcançabilidade A* entre pontos/objetos
-//! - Linha de visão (LOS) e razão de cobertura (cover ratio)
+//! Spatial level and architecture checks (`lampiao check-level`, inspired by `caulker`):
+//! - Scene voxelization into a 3D grid
+//! - Leak detection (3D flood fill with a witness path to the border)
+//! - Voxel navmesh + player capsule clearance + A* reachability between points/objects
+//! - Line of sight (LOS) and cover ratio
 
 use crate::inspect::{eval_scene, obj_world_aabb, Aabb};
 use anyhow::{bail, Result};
@@ -71,7 +71,7 @@ impl VoxelGrid {
         Self { min: mn, cell, nx, ny, nz, solid }
     }
 
-    /// Verifica se o espaço interno vaza até a borda externa da grade (BFS 3D) e devolve caminho testemunha.
+    /// Checks whether the interior leaks to the grid's outer border (3D BFS) and returns a witness path.
     pub fn check_leak(&self, seed: Vec3) -> Option<Vec<[f32; 3]>> {
         let start = self.world_to_voxel(seed)?;
         if self.solid[self.idx(start.0, start.1, start.2)] {
@@ -86,7 +86,7 @@ impl VoxelGrid {
 
         while let Some((x, y, z)) = q.pop_front() {
             if x == 0 || y == 0 || z == 0 || x + 1 == self.nx || y + 1 == self.ny || z + 1 == self.nz {
-                // Reconstrói caminho testemunha
+                // Rebuild the witness path
                 let mut path = Vec::new();
                 let mut cur = self.idx(x, y, z);
                 loop {
@@ -120,7 +120,7 @@ impl VoxelGrid {
         None
     }
 
-    /// Voxel caminhável: tem chão sólido abaixo e `headroom` voxels livres acima.
+    /// Walkable voxel: solid floor below and `headroom` free voxels above.
     pub fn walkable(&self, x: usize, y: usize, z: usize, headroom: usize) -> bool {
         if z == 0 || z + headroom > self.nz {
             return false;
@@ -136,7 +136,7 @@ impl VoxelGrid {
         true
     }
 
-    /// A* 3D sobre voxels caminháveis (permite degraus de até 1 voxel).
+    /// 3D A* over walkable voxels (allows steps of up to 1 voxel).
     pub fn astar_reach(&self, a: Vec3, b: Vec3, player_height: f32) -> Option<Vec<[f32; 3]>> {
         let headroom = ((player_height / self.cell).ceil() as usize).max(1);
         let snap = |p: Vec3| -> Option<(usize, usize, usize)> {
@@ -220,7 +220,7 @@ impl VoxelGrid {
         None
     }
 
-    /// Verifica linha de visão (LOS) entre dois pontos (true = livre, false = bloqueada por cobertura).
+    /// Checks line of sight (LOS) between two points (true = clear, false = blocked by cover).
     pub fn has_line_of_sight(&self, a: Vec3, b: Vec3) -> bool {
         let d = b - a;
         let dist = d.length();
@@ -276,7 +276,7 @@ fn point_tri_dist_sq(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> f32 {
 pub fn run_check_level_cli(args: &[String]) -> Result<()> {
     anyhow::ensure!(
         args.len() >= 3,
-        "uso: lampiao check-level <scene.json> [--voxel 0.25] [--player-height 1.8] [--seed x,y,z] [--reach objA:objB]"
+        "usage: lampiao check-level <scene.json> [--voxel 0.25] [--player-height 1.8] [--seed x,y,z] [--reach objA:objB]"
     );
     let scene_path = &args[2];
     let get = |k: &str| args.iter().position(|x| x == k).and_then(|i| args.get(i + 1).cloned());
@@ -305,7 +305,7 @@ pub fn run_check_level_cli(args: &[String]) -> Result<()> {
         }
     }
     if !bounds.is_valid() {
-        bail!("check-level: cena sem geometria");
+        bail!("check-level: scene has no geometry");
     }
 
     let grid = VoxelGrid::from_triangles(&tris, bounds, cell);
@@ -360,7 +360,7 @@ mod tests {
 
     #[test]
     fn sealed_box_has_no_leak_and_open_floor_is_walkable() {
-        // Caixa fechada oca: 6 paredes ao redor de [-2..2]
+        // Hollow closed box: 6 walls around [-2..2]
         let mut tris = Vec::new();
         let add_quad = |tris: &mut Vec<[Vec3; 3]>, a: Vec3, b: Vec3, c: Vec3, d: Vec3| {
             tris.push([a, b, c]);

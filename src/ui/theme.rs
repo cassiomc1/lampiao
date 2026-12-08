@@ -1,4 +1,4 @@
-//! Tema escuro minimalista refinado "Lampião Dark" para a interface gráfica.
+//! Refined minimalist dark theme "Lampião Dark" for the GUI.
 use egui::{Color32, FontId, Margin, Rounding, Shadow, Stroke, Style, TextStyle, Visuals};
 
 pub const BG_VIEWPORT: Color32 = Color32::from_rgb(0x11, 0x11, 0x14);
@@ -18,7 +18,7 @@ pub const ERR_RED: Color32 = Color32::from_rgb(0xE0, 0x52, 0x52);
 #[allow(dead_code)]
 pub const OK_GREEN: Color32 = Color32::from_rgb(0x58, 0xC4, 0x72);
 
-/// Aplica o tema escuro minimalista refinado no contexto egui.
+/// Applies the refined minimalist dark theme to the egui context.
 pub fn apply(ctx: &egui::Context) {
     let mut style = Style::default();
     let mut v = Visuals::dark();

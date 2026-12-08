@@ -1,5 +1,5 @@
-//! Drivers (itens 2.3 e 2.8 do PLANO): expressões matemáticas seguras compiladas no carregamento
-//! que leem transformações/materiais/tempo e escrevem em objetos, ossos, shape keys (morph) e materiais.
+//! Drivers: safe math expressions compiled at load
+//! that read transforms/materials/time and write to objects, bones, shape keys (morph) and materials.
 
 use crate::scene::Scene;
 use anyhow::{anyhow, bail, ensure, Context};
@@ -9,11 +9,11 @@ use std::collections::HashMap;
 #[derive(Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct DriverSpec {
-    /// alvo escrito pelo driver (ex.: "objects.bola.loc.z", "objects.rosto.morph.sorriso", "materials.luz.emit_k")
+    /// target written by the driver (e.g. "objects.ball.loc.z", "objects.face.morph.smile", "materials.lamp.emit_k")
     pub path: String,
-    /// expressão matemática segura (sem I/O)
+    /// safe math expression (no I/O)
     pub expr: String,
-    /// variáveis lidas pela expressão: nome -> caminho de propriedade
+    /// variables read by the expression: name -> property path
     #[serde(default)]
     pub vars: HashMap<String, String>,
 }
@@ -86,7 +86,7 @@ pub fn parse_prop(sc: &Scene, path: &str, writable: bool) -> anyhow::Result<Prop
             _ => {}
         }
     }
-    let (head, rest) = path.split_once('.').ok_or_else(|| anyhow!("driver: caminho inválido \"{path}\""))?;
+    let (head, rest) = path.split_once('.').ok_or_else(|| anyhow!("driver: invalid path \"{path}\""))?;
     match head {
         "objects" => {
             let (oi, field) = sc
@@ -100,7 +100,7 @@ pub fn parse_prop(sc: &Scene, path: &str, writable: bool) -> anyhow::Result<Prop
                     let i: usize = n.parse().ok()?;
                     (i < sc.objects.len()).then_some((i, f))
                 })
-                .ok_or_else(|| anyhow!("driver: objeto não encontrado em \"{path}\""))?;
+                .ok_or_else(|| anyhow!("driver: object not found in \"{path}\""))?;
             if let Some(a) = field.strip_prefix("loc.").and_then(axis_idx) {
                 return Ok(Prop::ObjLoc(oi, a));
             }
@@ -111,7 +111,7 @@ pub fn parse_prop(sc: &Scene, path: &str, writable: bool) -> anyhow::Result<Prop
                 return Ok(Prop::ObjScale(oi, a));
             }
             if let Some(k) = field.strip_prefix("morph.") {
-                ensure!(!k.is_empty(), "driver: morph vazio em \"{path}\"");
+                ensure!(!k.is_empty(), "driver: empty morph in \"{path}\"");
                 return Ok(Prop::ObjMorph(oi, k.to_string()));
             }
             if let Some(b) = field.strip_prefix("bones.") {
@@ -131,28 +131,28 @@ pub fn parse_prop(sc: &Scene, path: &str, writable: bool) -> anyhow::Result<Prop
                 "emit_k" => Ok(Prop::ObjEmitK(oi)),
                 "path_offset" => Ok(Prop::ObjPathOffset(oi)),
                 "hide" => Ok(Prop::ObjHide(oi)),
-                _ => bail!("driver: propriedade de objeto desconhecida \"{field}\" em \"{path}\""),
+                _ => bail!("driver: unknown object property \"{field}\" in \"{path}\""),
             }
         }
         "materials" => {
             if let Some((name, rest_m)) = rest.rsplit_once('.') {
                 if let Some(a) = axis_idx(rest_m) {
                     if let Some(mname) = name.strip_suffix(".base") {
-                        ensure!(sc.materials.contains_key(mname), "driver: material \"{mname}\" não existe");
+                        ensure!(sc.materials.contains_key(mname), "driver: material \"{mname}\" does not exist");
                         return Ok(Prop::MatBase(mname.to_string(), a));
                     }
                 }
-                ensure!(sc.materials.contains_key(name), "driver: material \"{name}\" não existe");
+                ensure!(sc.materials.contains_key(name), "driver: material \"{name}\" does not exist");
                 match rest_m {
                     "rough" => return Ok(Prop::MatRough(name.to_string())),
                     "alpha" => return Ok(Prop::MatAlpha(name.to_string())),
                     "emit_k" => return Ok(Prop::MatEmitK(name.to_string())),
-                    _ => bail!("driver: propriedade de material desconhecida \"{rest_m}\" em \"{path}\""),
+                    _ => bail!("driver: unknown material property \"{rest_m}\" in \"{path}\""),
                 }
             }
-            bail!("driver: caminho de material inválido \"{path}\"")
+            bail!("driver: invalid material path \"{path}\"")
         }
-        _ => bail!("driver: prefixo desconhecido \"{head}\" em \"{path}\""),
+        _ => bail!("driver: unknown prefix \"{head}\" in \"{path}\""),
     }
 }
 
@@ -204,7 +204,7 @@ fn lex(src: &str) -> anyhow::Result<Vec<Tok>> {
                 if i < b.len() && (b[i] == b'+' || b[i] == b'-') { i += 1; }
                 while i < b.len() && (b[i] as char).is_ascii_digit() { i += 1; }
             }
-            let v: f64 = src[s..i].parse().map_err(|_| anyhow!("número inválido \"{}\"", &src[s..i]))?;
+            let v: f64 = src[s..i].parse().map_err(|_| anyhow!("invalid number \"{}\"", &src[s..i]))?;
             out.push(Tok::Num(v));
             continue;
         }
@@ -236,7 +236,7 @@ fn lex(src: &str) -> anyhow::Result<Vec<Tok>> {
             (':', _) => { i += 1; Tok::Colon }
             ('<', _) => { i += 1; Tok::Lt }
             ('>', _) => { i += 1; Tok::Gt }
-            _ => bail!("caractere inesperado '{c}' na expressão \"{src}\""),
+            _ => bail!("unexpected character '{c}' in the expression \"{src}\""),
         };
         out.push(tok);
     }
@@ -260,7 +260,7 @@ impl Parser {
         if self.peek() == Some(&Tok::Question) {
             self.next();
             let a = self.parse_ternary()?;
-            ensure!(self.next() == Some(Tok::Colon), "esperava ':' no operador ternário");
+            ensure!(self.next() == Some(Tok::Colon), "expected ':' in the ternary operator");
             let b = self.parse_ternary()?;
             Ok(Expr::Ternary(Box::new(c), Box::new(a), Box::new(b)))
         } else {
@@ -345,7 +345,7 @@ impl Parser {
                             }
                         }
                     }
-                    ensure!(self.next() == Some(Tok::RParen), "esperava ')' após argumentos de {name}");
+                    ensure!(self.next() == Some(Tok::RParen), "expected ')' after the arguments of {name}");
                     Ok(Expr::Call(name, args))
                 } else {
                     Ok(Expr::Var(name))
@@ -353,20 +353,20 @@ impl Parser {
             }
             Some(Tok::LParen) => {
                 let e = self.parse_ternary()?;
-                ensure!(self.next() == Some(Tok::RParen), "esperava ')'");
+                ensure!(self.next() == Some(Tok::RParen), "expected ')'");
                 Ok(e)
             }
-            t => bail!("token inesperado {t:?}"),
+            t => bail!("unexpected token {t:?}"),
         }
     }
 }
 
 pub fn parse_expr(src: &str) -> anyhow::Result<Expr> {
     let toks = lex(src)?;
-    ensure!(!toks.is_empty(), "expressão vazia");
+    ensure!(!toks.is_empty(), "empty expression");
     let mut p = Parser { toks, pos: 0 };
     let e = p.parse_ternary()?;
-    ensure!(p.pos == p.toks.len(), "tokens extras após fim da expressão");
+    ensure!(p.pos == p.toks.len(), "extra tokens after the end of the expression");
     Ok(e)
 }
 
@@ -445,7 +445,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn expressoes_matematicas_e_ternario() {
+    fn math_expressions_and_ternary() {
         let e = parse_expr("clamp(sin(pi * 0.5) * 2.0 + a, 0.0, 2.5)").unwrap();
         let mut env = HashMap::new();
         env.insert("a", 1.0);
@@ -459,22 +459,22 @@ mod tests {
     }
 
     #[test]
-    fn compila_driver_de_objeto_material_e_morph() {
+    fn compiles_object_material_and_morph_drivers() {
         let sc: Scene = serde_json::from_str(r#"{
             "width": 64, "height": 64,
             "materials": {"m": {"base": [1, 0, 0]}},
             "objects": [
                 {"name": "ctrl", "kind": "empty"},
-                {"name": "rosto", "kind": "empty"}
+                {"name": "face", "kind": "empty"}
             ],
             "drivers": [
-                {"path": "objects.rosto.morph.sorriso", "expr": "clamp(a * 2, 0, 1)", "vars": {"a": "objects.ctrl.loc.z"}},
+                {"path": "objects.face.morph.smile", "expr": "clamp(a * 2, 0, 1)", "vars": {"a": "objects.ctrl.loc.z"}},
                 {"path": "materials.m.emit_k", "expr": "sin(t) * 0.5 + 0.5"}
             ]
         }"#).unwrap();
         let ds = compile(&sc).unwrap();
         assert_eq!(ds.len(), 2);
-        assert_eq!(ds[0].target, Prop::ObjMorph(1, "sorriso".into()));
+        assert_eq!(ds[0].target, Prop::ObjMorph(1, "smile".into()));
         assert_eq!(ds[1].target, Prop::MatEmitK("m".into()));
     }
 }

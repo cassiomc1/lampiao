@@ -1,5 +1,5 @@
-//! Formato de entrada (pensado para agentes): `scene.json` (estático) + `frames.jsonl` (um quadro por linha, só o que muda).
-//! Unidades e eixos iguais aos do Blender: metros, Z para cima, ângulos em radianos (Euler XYZ), lente em mm (sensor 36 mm).
+//! Input format (designed for agents): `scene.json` (static) + `frames.jsonl` (one frame per line, only what changes).
+//! Units and axes same as Blender: meters, Z up, angles in radians (Euler XYZ), lens in mm (36 mm sensor).
 use serde::Deserialize;
 use std::collections::HashMap;
 
@@ -29,21 +29,21 @@ pub struct Scene {
     #[allow(dead_code)]
     #[serde(default)]
     pub version: u32,
-    /// largura para a qual os valores em px do compositor foram escritos, quando a renderização usa
-    /// outra (o `look` troca `width` pelo tamanho do tile); `None` = `width`. Não vem do JSON.
+    /// width the compositor px values were written for, when the render uses
+    /// another one (`look` replaces `width` with the tile size); `None` = `width`. Not read from JSON.
     #[serde(skip)]
     pub comp_ref_width: Option<u32>,
     pub width: u32,
     pub height: u32,
-    /// superamostragem (1 ou 2): renderiza em ss× e reduz — antisserrilhado
+    /// supersampling (1 or 2): renders at ss× and downsamples — antialiasing
     #[serde(default = "d_ss")]
     pub ss: u32,
     #[serde(default = "d_fps")]
     pub fps: f32,
     #[serde(default = "d_quality")]
     pub quality: u8,
-    /// formato dos quadros: "jpg" (padrão), "png" (8 bits com alfa), "png16" (16 bits de exibição),
-    /// "exr" (float linear de cena, meia precisão, com os passes de `post.aov` como camadas) ou "exr32" (float 32)
+    /// frame format: "jpg" (default), "png" (8 bits with alpha), "png16" (16-bit display),
+    /// "exr" (scene-linear float, half precision, with the `post.aov` passes as layers) or "exr32" (32-bit float)
     #[serde(default = "d_format")]
     pub format: String,
     /// model unit: "m" (default), "cm", "mm", "in", "ft" (used in .3mf/.glb/.svg export)
@@ -56,19 +56,19 @@ pub struct Scene {
     pub objects: Vec<Object>,
     #[serde(default)]
     pub post: Post,
-    /// curvas de animação (F-Curves): alvo + chaves no tempo, avaliadas antes do render (src/curves.rs)
+    /// animation curves (F-Curves): target + keys over time, evaluated before rendering (src/curves.rs)
     #[serde(default)]
     pub anim: Vec<crate::curves::CurveSpec>,
-    /// drivers: expressões matemáticas avaliadas por quadro (src/drivers.rs)
+    /// drivers: math expressions evaluated per frame (src/drivers.rs)
     #[serde(default)]
     pub drivers: Vec<crate::drivers::DriverSpec>,
-    /// juntas de corpo rígido (fixed, revolute, spherical, prismatic)
+    /// rigid body joints (fixed, revolute, spherical, prismatic)
     #[serde(default)]
     pub joints: Vec<JointSpec>,
-    /// compositor pós-render (item 6.1): cadeia de nós aplicada em float RGBA após cada quadro
+    /// post-render compositor: node chain applied in float RGBA after each frame
     #[serde(default)]
     pub compositor: Vec<crate::compositor::CompNode>,
-    /// trilhas de áudio mixadas para `audio.wav` (item 6.4)
+    /// audio tracks mixed into `audio.wav`
     #[serde(default)]
     pub audio: Vec<crate::video::AudioTrack>,
 }
@@ -88,31 +88,31 @@ impl Scene {
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct Sky {
-    /// elevação do sol em radianos (0 = horizonte, π/2 = zênite; padrão 15°)
+    /// sun elevation in radians (0 = horizon, π/2 = zenith; default 15°)
     #[serde(default = "d_sun_elev")]
     pub sun_elevation: f32,
-    /// azimute do sol em radianos em torno de +Z (padrão 0)
+    /// sun azimuth in radians around +Z (default 0)
     #[serde(default)]
     pub sun_rotation: f32,
-    /// diâmetro angular do disco solar em radianos (padrão 0,545°)
+    /// angular diameter of the sun disc in radians (default 0.545°)
     #[serde(default = "d_sun_size")]
     pub sun_size: f32,
-    /// multiplicador do disco solar (padrão 1)
+    /// sun disc multiplier (default 1)
     #[serde(default = "one")]
     pub sun_intensity: f32,
-    /// desenha o disco solar (padrão true)
+    /// draws the sun disc (default true)
     #[serde(default = "yes")]
     pub sun_disc: bool,
-    /// altitude do observador em metros (padrão 0)
+    /// observer altitude in meters (default 0)
     #[serde(default)]
     pub altitude: f32,
-    /// densidade do ar / Rayleigh (padrão 1)
+    /// air density / Rayleigh (default 1)
     #[serde(default = "one")]
     pub air: f32,
-    /// densidade de poeira / Mie (padrão 1)
+    /// dust density / Mie (default 1)
     #[serde(default = "one")]
     pub dust: f32,
-    /// densidade de ozônio (padrão 1)
+    /// ozone density (default 1)
     #[serde(default = "one")]
     pub ozone: f32,
 }
@@ -121,17 +121,17 @@ fn d_sun_size() -> f32 { 0.0095120 } // 0.545°
 
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct World {
-    /// HDRI equiretangular (.hdr); sem ele o céu é `sky` (físico Nishita) ou `color`
+    /// equirectangular HDRI (.hdr); without it the sky is `sky` (Nishita physical) or `color`
     pub hdr: Option<String>,
-    /// céu físico (Nishita: Rayleigh + Mie + ozônio + disco solar)
+    /// physical sky (Nishita: Rayleigh + Mie + ozone + sun disc)
     #[serde(default)]
     pub sky: Option<Sky>,
     #[serde(default)]
     pub color: Option<[f32; 3]>,
-    /// cor do "amanhecer" misturada ao HDRI pelo parâmetro `dawn` do quadro
+    /// "dawn" color mixed into the HDRI by the frame's `dawn` parameter
     #[serde(default)]
     pub dawn_color: Option<[f32; 3]>,
-    /// cor de fundo vista só pela câmera (Light Path "Is Camera Ray" do Blender); o HDRI continua iluminando
+    /// background color seen only by the camera (Blender's Light Path "Is Camera Ray"); the HDRI still lights the scene
     #[serde(default)]
     pub cam_color: Option<[f32; 3]>,
 }
@@ -145,72 +145,72 @@ pub struct Post {
     /// "agx_punchy" | "agx" | "filmic_simple"
     #[serde(default = "d_look")]
     pub look: String,
-    /// luz indireta aproximada (substitui os rebatimentos do Cycles): fração da luz direta média espalhada como ambiente
+    /// approximate indirect light (replaces Cycles' bounces): fraction of the mean direct light scattered as ambient
     #[serde(default = "d_bounce")]
     pub bounce: f32,
-    /// iluminação global de um rebatimento por tela (SSGI, como o "bounce" do Cycles): força 0..1 (0 = desliga)
+    /// one-bounce screen-space global illumination (SSGI, like Cycles' "bounce"): strength 0..1 (0 = off)
     #[serde(default)]
     pub gi: f32,
-    /// modo de GI no raster: "ssgi" (padrão) ou "sdf" (multi-bounce SDF/SHaRC aproximado)
+    /// raster GI mode: "ssgi" (default) or "sdf" (approximate multi-bounce SDF/SHaRC)
     #[serde(default = "d_gi_mode")]
     pub gi_mode: String,
-    /// path: reconstrução rápida edge-preserving para poucos samples (1–8 spp)
+    /// path: fast edge-preserving reconstruction for few samples (1–8 spp)
     #[serde(default)]
     pub reconstruct: bool,
-    /// path: upscaling espacial 2x guiado por bordas
+    /// path: edge-guided 2x spatial upscaling
     #[serde(default)]
     pub upscale: bool,
-    /// film transparente (Cycles: Film > Transparent): o fundo do PNG sai com alfa 0
+    /// transparent film (Cycles: Film > Transparent): the PNG background comes out with alpha 0
     #[serde(default)]
     pub transparent: bool,
     #[serde(default = "d_fog_steps")]
     pub fog_steps: u32,
     #[serde(default = "d_shadow_res")]
     pub shadow_res: u32,
-    /// camadas de sombra por quadro (luz pontual usa 6, spot/área/sol 1) — menos = mais rápido
+    /// shadow layers per frame (point light uses 6, spot/area/sun 1) — fewer = faster
     #[serde(default = "d_shadow_layers")]
     pub shadow_layers: u32,
-    /// imita o Cycles: superfície exatamente na face de uma caixa de névoa não recebe luz direta (artefato do Cycles)
+    /// mimics Cycles: a surface exactly on the face of a fog box gets no direct light (a Cycles artifact)
     #[serde(default)]
     pub fog_border_dark: bool,
-    /// oclusão do céu: nº de mapas de sombra direcionais vindos do céu (0 = desliga; interiores deixam de pegar céu)
+    /// sky occlusion: number of directional shadow maps from the sky (0 = off; interiors stop getting sky light)
     #[serde(default = "d_sky_probes")]
     pub sky_probes: u32,
-    /// borrão de movimento: fração do quadro com o obturador aberto (0 = desliga; Blender padrão 0.5) e nº de sub-quadros
+    /// motion blur: fraction of the frame with the shutter open (0 = off; Blender default 0.5) and number of sub-frames
     #[serde(default)]
     pub motion_blur: f32,
     #[serde(default = "d_mb_samples")]
     pub mb_samples: u32,
-    /// contorno de tinta (silhuetas por profundidade): limiar relativo (0 = desliga, ~0.08), largura em px, cor
+    /// ink outline (depth silhouettes): relative threshold (0 = off, ~0.08), width in px, color
     #[serde(default)]
     pub outline: f32,
     #[serde(default = "d_outline_px")]
     pub outline_px: f32,
-    /// gravidade da física em múltiplos de 9,81 m/s² (0.5 = metade, 0.165 = Lua)
+    /// physics gravity in multiples of 9.81 m/s² (0.5 = half, 0.165 = Moon)
     #[serde(default = "d_one")]
     pub gravity: f32,
     #[serde(default)]
     pub outline_color: [f32; 3],
-    /// motor: "raster" (padrão, rápido) ou "path" (path tracing, como o Cycles)
+    /// engine: "raster" (default, fast) or "path" (path tracing, like Cycles)
     #[serde(default = "d_engine")]
     pub engine: String,
-    /// path: amostras por pixel, rebatimentos máximos e limite de brilho do indireto (0 = sem limite)
+    /// path: samples per pixel, max bounces and indirect brightness clamp (0 = no clamp)
     #[serde(default = "d_samples")]
     pub samples: u32,
     #[serde(default = "d_max_bounces")]
     pub max_bounces: u32,
     #[serde(default = "d_clamp")]
     pub clamp: f32,
-    /// path: denoiser (à-trous guiado por normal/albedo/profundidade)
+    /// path: denoiser (à-trous guided by normal/albedo/depth)
     #[serde(default = "d_true")]
     pub denoise: bool,
-    /// passes gravados ao lado de cada quadro (`<quadro>.<passe>.png` ou canais EXR): depth, normal, albedo, object, material, emission, environment, ao, shadow, mist, vector, cryptomatte_object, cryptomatte_material
+    /// passes written next to each frame (`<frame>.<pass>.png` or EXR channels): depth, normal, albedo, object, material, emission, environment, ao, shadow, mist, vector, cryptomatte_object, cryptomatte_material
     #[serde(default)]
     pub aov: Vec<String>,
-    /// faixa do passe `mist`: [início, profundidade] em metros (padrão [5, 25])
+    /// range of the `mist` pass: [start, depth] in meters (default [5, 25])
     #[serde(default = "d_mist")]
     pub mist: [f32; 2],
-    /// path: cáusticas refrativas (3.12), passos do denoiser (3.13, padrão 3), limiar adaptativo e tempo limite em s (3.14)
+    /// path: refractive caustics, denoiser passes (default 3), adaptive threshold and time limit in s
     #[serde(default)]
     pub caustics: bool,
     #[serde(default = "d_dn_passes")]
@@ -259,51 +259,51 @@ pub struct Material {
     pub alpha: f32,
     #[serde(default)]
     pub transm: f32,
-    /// textura de cor (sRGB) e de relevo (altura, linear)
+    /// color texture (sRGB) and bump texture (height, linear)
     pub albedo_tex: Option<String>,
     pub bump_tex: Option<String>,
-    /// textura que vira emissão (ex.: tela do celular)
+    /// texture that becomes emission (e.g. a phone screen)
     pub emit_tex: Option<String>,
     #[serde(default = "one")]
     pub tex_scale: f32,
-    /// projeção caixa (triplanar) em coordenadas do objeto, em vez de UV
+    /// box (triplanar) projection in object coordinates, instead of UV
     #[serde(default, rename = "box")]
     pub box_map: bool,
     #[serde(default = "ones3")]
     pub tint: [f32; 3],
     #[serde(default = "d_bump")]
     pub bump: f32,
-    /// chão molhado (poças com ruído): 0..1
+    /// wet floor (noisy puddles): 0..1
     #[serde(default)]
     pub wet: f32,
-    /// reboco procedural (manchas) com esta cor
+    /// procedural plaster (stains) with this color
     pub plaster: Option<[f32; 3]>,
     #[serde(default)]
     pub alpha_test: bool,
-    /// amostragem nearest-neighbor (pixel-art / estilo Minecraft sem borrão)
+    /// nearest-neighbor sampling (pixel art / blocky style without blur)
     #[serde(default)]
     pub nearest: bool,
-    /// cel/toon: nº de faixas de luz (0 = sombreado normal)
+    /// cel/toon: number of light bands (0 = normal shading)
     #[serde(default)]
     pub toon: u32,
-    /// só emissão (como um material só com Emission no Blender): sem luz, sem reflexo
+    /// emission only (like a material with only Emission in Blender): no lighting, no reflection
     #[serde(default)]
     pub unlit: bool,
-    /// subsurface (Cycles: Subsurface Weight): luz que entra na pele/cera e sai manchada — 0..1
+    /// subsurface (Cycles: Subsurface Weight): light that enters skin/wax and exits blurred — 0..1
     #[serde(default)]
     pub sss: f32,
-    /// raio de difusão do subsurface em metros (Cycles: Subsurface Radius × Scale; pele ~0.01, cera ~0.02)
+    /// subsurface diffusion radius in meters (Cycles: Subsurface Radius × Scale; skin ~0.01, wax ~0.02)
     #[serde(default = "d_sss_radius")]
     pub sss_radius: f32,
-    /// grafo de nós de material (ruído, Voronoi, rampa, mistura, matemática…): nome → {"type": …, entradas}
+    /// material node graph (noise, Voronoi, ramp, mix, math…): name → {"type": …, inputs}
     pub nodes: Option<std::collections::BTreeMap<String, serde_json::Value>>,
-    /// saídas do grafo: base, alpha, rough, metal, emit, height, transm → "nó.saída" ou valor
+    /// graph outputs: base, alpha, rough, metal, emit, height, transm → "node.output" or a value
     pub out: Option<std::collections::BTreeMap<String, serde_json::Value>>,
-    /// relevo do grafo (saída height): metros de deslocamento por unidade de altura
+    /// graph bump (height output): meters of displacement per unit of height
     #[serde(default = "d_bump_dist")]
     pub bump_dist: f32,
-    /// Principled BSDF: índice de refração (padrão 1.45), verniz (coat + coat_rough), veludo (sheen + sheen_tint),
-    /// tint especular (spec_tint), anisotropia (0..1) e interferência de película fina (thin_film em nm, 0 = desliga)
+    /// Principled BSDF: index of refraction (default 1.45), coat (coat + coat_rough), sheen (sheen + sheen_tint),
+    /// specular tint (spec_tint), anisotropy (0..1) and thin-film interference (thin_film in nm, 0 = off)
     #[serde(default = "d_ior")]
     pub ior: f32,
     #[serde(default)]
@@ -323,14 +323,14 @@ pub struct Material {
     /// Cauchy spectral dispersion for glass/transmission (`KHR_materials_dispersion`, 0 = disabled)
     #[serde(default)]
     pub dispersion: f32,
-    /// rugosidade difusa (Oren-Nayar com conservação de energia, como o Diffuse Roughness do Cycles/EEVEE
-    /// 5.4 e do OpenPBR), 0..1; 0 = Lambert, bit a bit o resultado de antes
+    /// diffuse roughness (energy-conserving Oren-Nayar, like the Diffuse Roughness of Cycles/EEVEE
+    /// 5.4 and OpenPBR), 0..1; 0 = Lambert, bit for bit the previous result
     #[serde(default)]
     pub diffuse_rough: f32,
-    /// preset PBR calibrado (ex.: "brushed_steel", "oak_wood", "glass_clear") — `lampiao presets` lista todos
+    /// calibrated PBR preset (e.g. "brushed_steel", "oak_wood", "glass_clear") — `lampiao presets` lists them all
     #[serde(default)]
     pub preset: Option<String>,
-    /// expressão compacta de shader inline (ex.: "g=noise(pos*6); rough=0.1+g*0.5") compilada para `nodes` + `out`
+    /// compact inline shader expression (e.g. "g=noise(pos*6); rough=0.1+g*0.5") compiled to `nodes` + `out`
     #[serde(default)]
     pub shader: Option<String>,
 }
@@ -345,7 +345,7 @@ pub enum Kind {
     Mesh {
         mesh: Prim,
         mat: Option<String>,
-        /// pilha de modificadores (mirror, array, solidify, weld, triangulate, smooth_by_angle), em ordem
+        /// modifier stack (mirror, array, solidify, weld, triangulate, smooth_by_angle), in order
         #[serde(default)]
         modifiers: Vec<crate::modifiers::Modifier>,
     },
@@ -357,16 +357,16 @@ pub enum Kind {
         color: [f32; 3],
         #[serde(default = "d_size")]
         size: f32,
-        /// segundo lado da luz AREA ("rect"/"ellipse"); padrão = size
+        /// second side of the AREA light ("rect"/"ellipse"); default = size
         #[serde(default)]
         size_y: Option<f32>,
-        /// forma da luz AREA: "square" (padrão), "rect", "disk", "ellipse"
+        /// AREA light shape: "square" (default), "rect", "disk", "ellipse"
         #[serde(default)]
         shape: Option<String>,
-        /// abertura do feixe da luz AREA em radianos (padrão π = 180°)
+        /// AREA light beam spread in radians (default π = 180°)
         #[serde(default)]
         spread: Option<f32>,
-        /// luz AREA visível diretamente para câmera e reflexões no `path` (padrão false)
+        /// AREA light directly visible to the camera and reflections in `path` (default false)
         #[serde(default)]
         visible: bool,
         #[serde(default = "d_spot")]
@@ -375,7 +375,7 @@ pub enum Kind {
         blend: f32,
         #[serde(default = "yes")]
         shadow: bool,
-        /// grupo de light linking (item 3.16)
+        /// light linking group
         #[serde(default)]
         group: Option<String>,
     },
@@ -393,12 +393,12 @@ pub enum Kind {
     },
     Glb {
         path: String,
-        /// chama pintada na textura vira emissão (máscara de brilho × altura) — ex.: vela ou fósforo aceso
+        /// a flame painted on the texture becomes emission (brightness mask × height) — e.g. a lit candle or match
         #[serde(default)]
         flame: Option<[f32; 4]>,
         #[serde(default)]
         emit_k: f32,
-        /// animação do GLB (nome ou índice): toca no tempo do quadro × anim_speed + anim_offset, em laço
+        /// GLB animation (name or index): plays at frame time × anim_speed + anim_offset, looped
         #[serde(default)]
         anim: Option<String>,
         #[serde(default = "d_one")]
@@ -407,16 +407,16 @@ pub enum Kind {
         anim_offset: f32,
         #[serde(default = "d_true")]
         anim_loop: bool,
-        /// faixas NLA (múltiplas ações com blend in/out, influência, repetição e modo aditivo)
+        /// NLA strips (several actions with blend in/out, influence, repeat and additive mode)
         #[serde(default)]
         nla: Vec<crate::anim::NlaStrip>,
-        /// cadeias IK (2-bone analítico ou FABRIK) por nome do osso efetor
+        /// IK chains (analytic 2-bone or FABRIK) by effector bone name
         #[serde(default)]
         ik: Vec<crate::anim::IkSpec>,
-        /// retarget: transfere uma animação de outro GLB para este esqueleto
+        /// retarget: transfers an animation from another GLB to this skeleton
         #[serde(default)]
         retarget: Option<crate::anim::RetargetSpec>,
-        /// modo de skinning: "lbs" (padrão) ou "cor" (Center-of-Rotation, evita colapso candy-wrapper)
+        /// skinning mode: "lbs" (default) or "cor" (Center-of-Rotation, avoids candy-wrapper collapse)
         #[serde(default = "d_skinning")]
         skinning: String,
     },
@@ -443,7 +443,7 @@ pub enum Kind {
         seed: u32,
     },
     Rain {
-        /// [x, y, z0, altura, velocidade] por gota, em coordenadas do objeto
+        /// [x, y, z0, height, speed] per drop, in object coordinates
         drops: Vec<[f32; 5]>,
         #[serde(default = "d_rain_r")]
         radius: f32,
@@ -451,27 +451,27 @@ pub enum Kind {
         len: f32,
         mat: Option<String>,
     },
-    /// instância de outro objeto, como o Alt+D / a coleção instanciada do Blender: a malha é uma só e as cópias
-    /// são matrizes na GPU (florestas, multidões, grades)
+    /// instance of another object, like Blender's Alt+D / instanced collection: the mesh is shared and the copies
+    /// are matrices on the GPU (forests, crowds, grids)
     Instance {
-        /// objeto de origem: índice de um objeto anterior na lista (sem animação de esqueleto)
+        /// source object: index of an earlier object in the list (no skeletal animation)
         of: usize,
-        /// grade de cópias [nx, ny, nz], centrada na origem deste objeto
+        /// grid of copies [nx, ny, nz], centered on this object's origin
         #[serde(default = "u_one3")]
         grid: [u32; 3],
-        /// distância entre as cópias (m)
+        /// distance between copies (m)
         #[serde(default = "ones3")]
         spacing: [f32; 3],
-        /// deslocamento aleatório de cada cópia (m), como o Randomize do Blender
+        /// random offset of each copy (m), like Blender's Randomize
         #[serde(default)]
         jitter: f32,
-        /// giro aleatório de cada cópia em Z (rad)
+        /// random rotation of each copy around Z (rad)
         #[serde(default)]
         spin: f32,
         #[serde(default)]
         seed: u32,
     },
-    /// curva 3D (Bézier cúbica / polilinha): alvo de `follow_path` / `clamp_to`
+    /// 3D curve (cubic Bézier / polyline): target of `follow_path` / `clamp_to`
     Curve {
         points: Vec<crate::pathcurve::CurvePtIn>,
         #[serde(default)]
@@ -479,9 +479,9 @@ pub enum Kind {
         #[serde(default = "d_curve_res")]
         resolution: u32,
     },
-    /// sistema de partículas determinístico (item 4.1)
+    /// deterministic particle system
     Particles(crate::particles::ParticleSpec),
-    /// cabelo / pelo em fios multi-segmento (item 3.11)
+    /// multi-segment hair / fur strands
     Hair {
         size: [f32; 2],
         count: u32,
@@ -499,7 +499,7 @@ pub enum Kind {
         #[serde(default)]
         seed: u32,
     },
-    /// 3D Gaussian Splatting (.ply 3DGS ou splats inline; estilo "gaussian" ou "brush" pictórico)
+    /// 3D Gaussian Splatting (3DGS .ply or inline splats; "gaussian" style or painterly "brush")
     Splat {
         #[serde(default)]
         path: Option<String>,
@@ -544,14 +544,14 @@ pub enum Prim {
         #[serde(default = "d_segs")]
         segs: u32,
     },
-    /// esfera de topologia quadrada (cubo projetado na esfera; primitiva Quad-Sphere da Blender 5.3):
-    /// toda quadrilátero, sem leque nos polos, base de modelagem por subdivisão
+    /// sphere with square topology (cube projected onto the sphere; Blender 5.3's Quad-Sphere primitive):
+    /// all quads, no pole fans, a base for subdivision modeling
     QuadSphere {
         r: f32,
         #[serde(default = "d_segs")]
         segs: u32,
     },
-    /// rocha procedural SDF com rede de fraturas (joint-set fracture, inspirado em loverocks)
+    /// procedural SDF rock with a fracture network (joint-set fracture, inspired by loverocks)
     Rock {
         #[serde(default = "d_rock_r")]
         radius: f32,
@@ -562,9 +562,9 @@ pub enum Prim {
         #[serde(default = "d_rock_frac")]
         fractures: u32,
     },
-    /// malha bruta (ponte do Blender): u32 nv, u32 ni, nv×(pos3, nrm3, uv2) f32, ni×u32 — little-endian
+    /// raw mesh (Blender bridge): u32 nv, u32 ni, nv×(pos3, nrm3, uv2) f32, ni×u32 — little-endian
     Raw { path: String },
-    /// OBJ (+MTL): Y para cima no arquivo, como o importador do Blender
+    /// OBJ (+MTL): Y up in the file, like Blender's importer
     Obj {
         path: String,
         #[serde(default = "d_up_y")]
@@ -580,13 +580,13 @@ pub enum Prim {
         #[serde(default)]
         up: crate::import::Up,
     },
-    /// USD ASCII (.usda, item 1.9)
+    /// USD ASCII (.usda)
     Usda {
         path: String,
         #[serde(default = "d_up_y")]
         up: crate::import::Up,
     },
-    /// FBX ASCII (.fbx, item 1.10)
+    /// FBX ASCII (.fbx)
     Fbx {
         path: String,
         #[serde(default = "d_up_y")]
@@ -600,7 +600,7 @@ fn d_rock_detail() -> u32 { 2 }
 fn d_rock_frac() -> u32 { 3 }
 
 impl Prim {
-    /// Arquivo importado (caminho, formato, eixo para cima).
+    /// Imported file (path, format, up axis).
     pub fn file(&self) -> Option<(&str, crate::import::Fmt, crate::import::Up)> {
         use crate::import::Fmt;
         match self {
@@ -627,28 +627,28 @@ pub struct Object {
     pub scale: [f32; 3],
     #[serde(default)]
     pub hide: bool,
-    /// corpo rígido (física pré-calculada); só objetos sem pai
+    /// rigid body (precomputed physics); only objects without a parent
     #[serde(default)]
     pub rigid: Option<Body>,
-    /// visibilidade aos raios (Cycles: Object > Visibility), para os dois lados: câmera/sombra e o que o objeto recebe
+    /// ray visibility (Cycles: Object > Visibility), both ways: camera/shadow and what the object receives
     #[serde(default)]
     pub vis: Vis,
-    /// grupo de light linking (item 3.16)
+    /// light linking group
     #[serde(default)]
     pub light_group: Option<String>,
-    /// restrições (constraints) avaliadas após o parentesco em ordem topológica
+    /// constraints evaluated after parenting in topological order
     #[serde(default)]
     pub constraints: Vec<crate::constraints::Constraint>,
-    /// posicionamento relacional (ex.: {"on": "floor", "align": {"x": "center"}})
+    /// relational placement (e.g. {"on": "floor", "align": {"x": "center"}})
     #[serde(default)]
     pub place: Option<crate::place::PlaceSpec>,
     #[serde(flatten)]
     pub kind: Kind,
 }
 
-/// Visibilidade aos raios (Cycles: Object Properties > Visibility).
-/// `cam` desligado = o objeto não aparece na câmera (mas continua fazendo sombra); `shadow` desligado = não faz sombra;
-/// `diffuse`/`glossy` desligados = o objeto não recebe luz difusa/especular (só céu e emissão, como no Cycles).
+/// Ray visibility (Cycles: Object Properties > Visibility).
+/// `cam` off = the object does not show in the camera (but still casts shadows); `shadow` off = casts no shadow;
+/// `diffuse`/`glossy` off = the object receives no diffuse/specular light (only sky and emission, as in Cycles).
 #[derive(Deserialize, Clone, Debug)]
 pub struct Vis {
     #[serde(default = "d_true")]
@@ -659,10 +659,10 @@ pub struct Vis {
     pub diffuse: bool,
     #[serde(default = "d_true")]
     pub glossy: bool,
-    /// holdout (recorta o objeto como alfa 0 no render, item 3.16)
+    /// holdout (cuts the object out as alpha 0 in the render)
     #[serde(default)]
     pub holdout: bool,
-    /// shadow catcher (item 3.16)
+    /// shadow catcher
     #[serde(default)]
     pub shadow_catcher: bool,
 }
@@ -672,7 +672,7 @@ impl Default for Vis {
     }
 }
 impl Vis {
-    /// bits levados à GPU no `prm.w` da instância: 1 = sem difusa, 2 = sem brilho
+    /// bits sent to the GPU in the instance's `prm.w`: 1 = no diffuse, 2 = no glossy
     pub fn bits(&self) -> f32 {
         (if self.diffuse { 0.0 } else { 1.0 }) + (if self.glossy { 0.0 } else { 2.0 })
     }
@@ -680,15 +680,15 @@ impl Vis {
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct Body {
-    /// "active" (cai/quica), "passive" (fixo: chão, mesa) ou "kinematic" (animado, empurra ativos)
+    /// "active" (falls/bounces), "passive" (fixed: floor, table) or "kinematic" (animated, pushes active bodies)
     #[serde(rename = "type", default = "d_active")]
     pub kind: String,
-    /// forma: caixa (tamanho total) ou esfera; sem isso usa a primitiva da malha
+    /// shape: box (full size) or sphere; without it the mesh primitive is used
     #[serde(default)]
     pub size: Option<[f32; 3]>,
     #[serde(default)]
     pub radius: Option<f32>,
-    /// centro da forma no espaço do objeto (ex.: [0,0,h/2] para modelos apoiados na base)
+    /// shape center in object space (e.g. [0,0,h/2] for models resting on their base)
     #[serde(default)]
     pub center: Option<[f32; 3]>,
     #[serde(default = "d_bounce_b")]
@@ -701,7 +701,7 @@ pub struct Body {
     pub vel: [f32; 3],
     #[serde(default)]
     pub spin: [f32; 3],
-    /// forma avançada de colisor: "convex_hulls" (decomposição convexa estilo CoACD) ou padrão
+    /// advanced collider shape: "convex_hulls" (CoACD-style convex decomposition) or default
     #[serde(default)]
     pub shape: Option<String>,
     #[serde(default = "d_max_hulls")]
@@ -732,24 +732,24 @@ pub struct JointSpec {
     pub limits: Option<[f32; 2]>,
 }
 
-// ------------------------------------------------------------------ quadros
+// ------------------------------------------------------------------ frames
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct Frame {
-    /// número do quadro (nome do arquivo fNNNN.jpg)
+    /// frame number (file name fNNNN.jpg)
     pub f: i64,
-    /// caminho de saída explícito (opcional)
+    /// explicit output path (optional)
     pub out: Option<String>,
-    /// tempo em segundos (chuva, cintilação); padrão f/fps
+    /// time in seconds (rain, flicker); default f/fps
     pub t: Option<f32>,
     pub cam: Option<Cam>,
     pub env: Option<Env>,
-    /// mudanças por objeto (índice → campos); persistem nos quadros seguintes
+    /// per-object changes (index → fields); persist into the following frames
     #[serde(default)]
     pub set: HashMap<String, Delta>,
-    /// mudanças por material (nome → campos); persistem
+    /// per-material changes (name → fields); persist
     #[serde(default)]
     pub mat: HashMap<String, MatDelta>,
-    /// sobrescreve a resolução só deste quadro (capa)
+    /// overrides the resolution of this frame only (cover)
     pub width: Option<u32>,
     pub height: Option<u32>,
     #[serde(default)]
@@ -764,23 +764,23 @@ pub struct Cam {
     pub lens: f32,
     #[serde(default = "d_clip")]
     pub clip: [f32; 2],
-    /// profundidade de campo: abertura f/ (sem = desligada) e distância de foco em m (padrão: até o alvo)
+    /// depth of field: aperture f/ (absent = off) and focus distance in m (default: to the target)
     #[serde(default)]
     pub fstop: Option<f32>,
     #[serde(default)]
     pub focus: Option<f32>,
-    /// projeção: `persp` (padrão), `equirect` (360°×180°) ou `fisheye` (equidistante; `fov` em graus, 180 padrão).
-    /// Panorâmicas rodam no motor path (o raster avisa e usa perspectiva); sem profundidade de campo.
+    /// projection: `persp` (default), `equirect` (360°×180°) or `fisheye` (equidistant; `fov` in degrees, default 180).
+    /// Panoramic ones run on the path engine (raster warns and uses perspective); no depth of field.
     #[serde(default)]
     pub projection: Proj,
-    /// campo de visão total do fisheye, em graus (só com `projection: "fisheye"`; 180 padrão)
+    /// total fisheye field of view, in degrees (only with `projection: "fisheye"`; default 180)
     #[serde(default)]
     pub fov: Option<f32>,
 }
 fn d_lens() -> f32 { 50.0 }
 fn d_clip() -> [f32; 2] { [0.02, 400.0] }
 
-/// Projeção da câmera (panorâmicas inspiradas nas da Blender 5.3, que o EEVEE ganhou nesta versão).
+/// Camera projection (panoramic ones inspired by Blender 5.3's, which EEVEE gained in that version).
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Proj {
@@ -796,7 +796,7 @@ pub struct Env {
     pub exposure: Option<f32>,
     pub dawn: Option<f32>,
     pub env_rot: Option<f32>,
-    /// troca a cor de fundo só-câmera neste quadro
+    /// changes the camera-only background color in this frame
     pub cam_color: Option<[f32; 3]>,
 }
 
@@ -809,13 +809,13 @@ pub struct Delta {
     pub energy: Option<f32>,
     pub emit_k: Option<f32>,
     pub body: Option<String>,
-    /// tempo da animação do GLB (s), em vez do automático
+    /// GLB animation time (s), instead of the automatic one
     pub anim_t: Option<f32>,
-    /// pose de ossos/nós do GLB por nome: rotação (Euler XYZ, rad) e deslocamento somados ao repouso, como o Pose Mode
+    /// GLB bone/node pose by name: rotation (Euler XYZ, rad) and offset added to the rest pose, like Pose Mode
     pub bones: Option<std::collections::HashMap<String, BonePose>>,
-    /// pesos de shape keys (morph targets) por nome ou índice
+    /// shape key (morph target) weights by name or index
     pub morph: Option<std::collections::HashMap<String, f32>>,
-    /// posição ao longo da curva (0..1) para a restrição `follow_path`
+    /// position along the curve (0..1) for the `follow_path` constraint
     pub path_offset: Option<f32>,
 }
 
@@ -837,12 +837,12 @@ pub struct MatDelta {
     pub rough: Option<f32>,
     pub alpha: Option<f32>,
     pub base: Option<[f32; 3]>,
-    /// entradas de nós do grafo: {"nó": {"entrada": número ou [x, y, z]}}
+    /// graph node inputs: {"node": {"input": number or [x, y, z]}}
     #[serde(default)]
     pub nodes: std::collections::BTreeMap<String, std::collections::BTreeMap<String, NVal>>,
 }
 
-/// Valor de entrada de nó num quadro: número ou vetor/cor.
+/// Node input value at a frame: number or vector/color.
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(untagged)]
 pub enum NVal {
@@ -869,7 +869,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn subsurface_visibilidade_e_instancias_sao_lidos() {
+    fn subsurface_visibility_and_instances_are_read() {
         let s: Scene = serde_json::from_str(
             r#"{"width": 64, "height": 64, "objects": [{"name": "a", "kind": "mesh", "mesh": {"prim": "box", "size": [1, 1, 1]}}]}"#,
         )

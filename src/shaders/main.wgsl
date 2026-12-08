@@ -1,4 +1,4 @@
-// ---------------------------------------------------------------- passe principal: materiais PBR + luzes com sombra
+// ---------------------------------------------------------------- main pass: PBR materials + lights with shadows
 @group(1) @binding(0) var t_albedo: texture_2d<f32>;
 @group(1) @binding(1) var t_bump: texture_2d<f32>;
 @group(1) @binding(2) var t_extra: texture_2d<f32>;
@@ -14,7 +14,7 @@ struct VIn {
     @location(6) m1: vec4f,
     @location(7) m2: vec4f,
     @location(8) m3: vec4f,
-    @location(9) prm: vec4f,   // id do material, emissão (força; <0 = do material), chama, -
+    @location(9) prm: vec4f,   // material id, emission (strength; <0 = from the material), flame, -
 };
 struct VOut {
     @builtin(position) clip: vec4f,
@@ -33,7 +33,7 @@ fn vs(v: VIn, @builtin(instance_index) iid: u32) -> VOut {
     let m = mat4x4f(v.m0, v.m1, v.m2, v.m3);
     let w = m * vec4f(v.pos, 1.0);
     let a = m[0].xyz; let b = m[1].xyz; let c = m[2].xyz;
-    let cof = mat3x3f(cross(b, c), cross(c, a), cross(a, b));   // inversa-transposta (a menos de escala)
+    let cof = mat3x3f(cross(b, c), cross(c, a), cross(a, b));   // inverse transpose (up to scale)
     var o: VOut;
     o.clip = fr.view_proj * w;
     o.wpos = w.xyz;
@@ -64,7 +64,7 @@ fn tri(p: vec3f, n: vec3f) -> Tri {
     let sg = bsign(n);
     return Tri(w, bx(p, sg), by(p, sg), bz(p, sg));
 }
-// projeção BOX do Blender: X→(y,z), Y→(x,z), Z→(y,x), espelhada pelo lado da normal; v da imagem para cima
+// Blender's BOX projection: X→(y,z), Y→(x,z), Z→(y,x), mirrored by the normal's side; image v points up
 fn bsign(n: vec3f) -> vec3f {
     return vec3f(select(1.0, -1.0, n.x < 0.0), select(1.0, -1.0, n.y > 0.0), select(1.0, -1.0, n.z > 0.0));
 }
@@ -74,7 +74,7 @@ fn bz(p: vec3f, s: vec3f) -> vec2f { return vec2f(s.z * p.y, -p.x); }
 
 struct FOut { @location(0) c: vec4f };
 
-// textura do material para o nó `image` (0 cor, 1 emissão/extra, 2 relevo); UV sem ligação usa as derivadas do UV
+// material texture for the `image` node (0 color, 1 emission/extra, 2 bump); an unlinked UV uses the UV derivatives
 fn n_img(slot: u32, uv: vec2f, lk: u32, c: NCtx) -> vec4f {
     if (lk == 0u) {
         if (slot == 1u) { return textureSampleGrad(t_extra, s_rep, uv, c.duvx, c.duvy); }
@@ -85,7 +85,7 @@ fn n_img(slot: u32, uv: vec2f, lk: u32, c: NCtx) -> vec4f {
     if (slot == 2u) { return textureSampleLevel(t_bump, s_rep, uv, 0.0); }
     return textureSampleLevel(t_albedo, s_rep, uv, 0.0);
 }
-// AO aproximado no raster (hemisfério voltado para cima); no path é geométrico (BVH)
+// approximate AO in raster (upward-facing hemisphere); in path it is geometric (BVH)
 fn n_ao(c: NCtx, dist: f32) -> f32 {
     return clamp(0.5 + 0.5 * c.n.z, 0.15, 1.0);
 }
@@ -94,7 +94,7 @@ fn n_ao(c: NCtx, dist: f32) -> f32 {
 fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
     let m = mats[u32(i.prm.x)];
     let sc = m.p0.w;
-    // derivadas calculadas aqui (fluxo uniforme) para amostrar dentro dos ramos
+    // derivatives computed here (uniform control flow) to sample inside the branches
     let uv = i.uv * sc;
     let duvx = dpdx(uv); let duvy = dpdy(uv);
     let op = i.opos * sc;
@@ -133,7 +133,7 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
         albedo = t.rgb * m.tint.rgb;
         alpha *= t.a;
     }
-    // nós de material (grafo do JSON): sobrepõem as saídas que o grafo liga
+    // material nodes (JSON graph): override the outputs the graph links
     let gid = u32(m.x.x + 0.5);
     var gf = 0u; var gemit = vec3f(0.0); var gh = 0.0;
     var transm = m.p0.z;
@@ -163,7 +163,7 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
         }
     }
     if (m.g.x > 0.5 && alpha < 0.5) { discard; }
-    // relevo por textura de altura (ou normal map do GLB)
+    // bump from a height texture (or the GLB normal map)
     if (m.f.x > 0.5) {
         if (m.f.y > 0.5) {
             let tn = textureSampleGrad(t_bump, s_rep, uv, duvx, duvy).xyz * 2.0 - 1.0;
@@ -185,8 +185,8 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
             has_h = true;
         }
     }
-    // reboco procedural: manchas + relevo fino
-    var hk = m.p1.x * 0.0005 / max(sc, 0.1);   // relevo em metros (calibrado contra o Cycles)
+    // procedural plaster: stains + fine bump
+    var hk = m.p1.x * 0.0005 / max(sc, 0.1);   // bump in meters (calibrated against Cycles)
     if (m.p1.w > 0.5) {
         let nz = fbm(i.opos * 3.0, 6);
         let c = m.plaster.rgb;
@@ -194,7 +194,7 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
         height = fbm(i.opos * 60.0, 2);
         has_h = true; hk = 0.0006;
     }
-    // chão molhado: poças lisas e escuras
+    // wet floor: smooth, dark puddles
     if (m.p1.y > 0.0) {
         let wn = fbm(i.opos * 0.35, 6);
         let w = clamp((wn - (0.5 - m.p1.y * 0.2)) / max(0.56 - (0.5 - m.p1.y * 0.2), 1e-3), 0.0, 1.0);
@@ -206,8 +206,8 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
         rough *= mr.g; metal *= mr.b;
     }
     if ((gf & NF_HEIGHT) != 0u) { height = gh; has_h = true; hk = m.x.y; }
-    let dhx = dpdx(height); let dhy = dpdy(height);   // fluxo uniforme
-    if (has_h) {   // bump de Mikkelsen pelas derivadas de tela
+    let dhx = dpdx(height); let dhy = dpdy(height);   // uniform flow
+    if (has_h) {   // Mikkelsen bump from screen derivatives
         let dbx = dhx * hk; let dby = dhy * hk;
         let r1 = cross(dpy, n); let r2 = cross(n, dpx);
         let det = dot(dpx, r1);
@@ -217,7 +217,7 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
     }
     rough = clamp(rough, 0.03, 1.0);
 
-    // emissão
+    // emission
     var ek = m.emit.w;
     if (i.prm.y >= 0.0) { ek = i.prm.y; }
     var emission = m.emit.rgb * ek;
@@ -225,21 +225,21 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
         emission = textureSampleGrad(t_extra, s_rep, uv, duvx, duvy).rgb * ek;
     }
     if ((gf & NF_EMIT) != 0u) { emission = gemit * ek; }
-    if (m.flame.y > 0.0 && i.prm.z > 0.0) {   // chama pintada: brilho alto × perto do topo do modelo
+    if (m.flame.y > 0.0 && i.prm.z > 0.0) {   // painted flame: high brightness × close to the top of the model
         let lum = dot(texc, vec3f(0.2126, 0.7152, 0.0722));
         let mk = clamp((lum - m.flame.x) / (m.flame.y - m.flame.x), 0.0, 1.0) * clamp((gen_z - m.flame.z) / (m.flame.w - m.flame.z), 0.0, 1.0);
         emission += texc * mk * i.prm.z;
     }
 
-    if (m.g.z > 0.5) {   // só emissão
-        var ou: FOut;
-        ou.c = vec4f(emission, alpha);
-        return ou;
+    if (m.g.z > 0.5) {   // emission only
+        var fo: FOut;
+        fo.c = vec4f(emission, alpha);
+        return fo;
     }
-    // subsurface (Cycles: Subsurface Weight/Radius): a luz atravessa a pele/cera e sai manchada do outro lado
+    // subsurface (Cycles: Subsurface Weight/Radius): light passes through skin/wax and exits blurred on the other side
     let sss = m.g.w;
     let wrap = sss * clamp(m.plaster.w * 25.0, 0.0, 0.9);
-    // visibilidade aos raios por objeto (Cycles: Object > Visibility): difusa/brilho desligados
+    // per-object ray visibility (Cycles: Object > Visibility): diffuse/glossy off
     let vb = u32(i.prm.w + 0.5);
     let vdf = select(1.0, 0.0, (vb & 1u) != 0u);
     let vgl = select(1.0, 0.0, (vb & 2u) != 0u);
@@ -263,9 +263,9 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
         let e = light_irr(l, i.wpos, &ld);
         var ndl = dot(n, ld);
         let lt = u32(l.pos.w);
-        if ((lt <= 1u || lt == 3u) && l.dir.w > 0.0) {   // luz esférica / área (tamanho do Blender): ilumina além do horizonte
+        if ((lt <= 1u || lt == 3u) && l.dir.w > 0.0) {   // sphere / area light (Blender size): lights past the horizon
             var rl = l.dir.w;
-            if (lt == 3u) { rl = rl * 0.5642; }   // área: disco de mesma área (lado/√π)
+            if (lt == 3u) { rl = rl * 0.5642; }   // area: disc of the same area (side/√π)
             let sa = min(rl / max(length(l.pos.xyz - i.wpos), 1e-4), 1.0);
             if (ndl < sa) { ndl = max(ndl + sa, 0.0) * max(ndl + sa, 0.0) / (4.0 * sa); }
         }
@@ -276,7 +276,7 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
         let sh = shadow(l, i.wpos, n);
         let lit = nd * sh;
         let spec = select(vec3f(0.0), ggx(n, v, ld, rough, f0), ndl > 0.0);
-        if (m.g.y > 0.5) {   // cel/toon: luz em faixas, brilho em mancha
+        if (m.g.y > 0.5) {   // cel/toon: banded light, blob highlight
             let nb = m.g.y;
             let lq = min(floor(lit * nb + 0.5) / nb + 0.0001, 1.0);
             col += dif * vdf / PI * e * lq + step(0.5, length(spec)) * e * 0.05 * sh * vgl;
@@ -291,12 +291,12 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
         if (sheen > 0.0 && ndl > 0.0) {
             col += sheen * sheen_t * pow(1.0 - max(dot(n, v), 0.0), 4.0) * (1.0 - metal) * (1.0 - transm) * vdf / PI * e * lit;
         }
-        if (sss > 0.0) {   // subsurface: parte da luz sai pelo lado de trás (aproximação do SSS do Cycles)
+        if (sss > 0.0) {   // subsurface: part of the light exits from the back (approximation of Cycles' SSS)
             let back = pow(clamp(dot(-ld, v), 0.0, 1.0), mix(8.0, 2.0, sss));
             col += dif * vdf / PI * e * sh * back * sss * 0.5;
         }
     }
-    // céu + indireto aproximado
+    // sky + approximate indirect
     let svis = sky_vis(i.wpos, n);
     col += dif * vdf / PI * (sky_irr(n) * svis + bnc);
     let r = reflect(-v, n);
@@ -305,7 +305,7 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
     col += spec_env * fres * (1.0 - rough * 0.7) * svis * vgl;
     col += emission;
 
-    if (transm > 0.0) {      // vidro: transparente, mais opaco quando rugoso (embaçado) e de lado (Fresnel)
+    if (transm > 0.0) {      // glass: transparent, more opaque when rough (frosted) and at grazing angles (Fresnel)
         let fr1 = pow(1.0 - max(dot(n, v), 0.0), 5.0);
         alpha = clamp(mix(0.06 + rough * 1.15, 1.0, fr1) * alpha, 0.0, 1.0);
         col += m.base.rgb * rough * (sky_irr(n) + fr.bounce.rgb) * 0.3 * vdf;

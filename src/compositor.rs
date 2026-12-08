@@ -1,5 +1,5 @@
-//! Compositor pós-render (item 6.1 do PLANO): cadeia de nós em float RGBA aplicada após o render
-//! (nos dois motores, `raster` e `path`). Sem nós configurados, não altera nenhum bit da imagem.
+//! Post-render compositor: a chain of nodes in float RGBA applied after the render
+//! (in both engines, `raster` and `path`). With no nodes configured, it does not change a single bit of the image.
 
 use crate::gpu::Pix;
 use serde::Deserialize;
@@ -17,9 +17,9 @@ fn d_mix_mode() -> String { "mix".into() }
 #[derive(Deserialize, Clone, Debug)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CompNode {
-    /// ajuste de exposição em stops (2^stops)
+    /// exposure adjustment in stops (2^stops)
     Exposure { stops: f32 },
-    /// correção ASC-CDL / Lift-Gamma-Gain
+    /// ASC-CDL / Lift-Gamma-Gain correction
     ColorBalance {
         #[serde(default)]
         lift: [f32; 3],
@@ -28,7 +28,7 @@ pub enum CompNode {
         #[serde(default = "d_ones3")]
         gain: [f32; 3],
     },
-    /// matiz (-0.5..0.5), saturação (0..2), brilho (0..2)
+    /// hue (-0.5..0.5), saturation (0..2), value (0..2)
     HueSat {
         #[serde(default)]
         hue: f32,
@@ -37,13 +37,13 @@ pub enum CompNode {
         #[serde(default = "d_one")]
         val: f32,
     },
-    /// desfoque Gaussiano de raio `radius` pixels (σ = radius/2): exato e separável até 32 px;
-    /// acima, progressivo com redução de resolução (como o Fast Gaussian do Blender 5.4), sem teto de raio
+    /// Gaussian blur of radius `radius` pixels (σ = radius/2): exact and separable up to 32 px;
+    /// above, progressive with downsampling (like Blender 5.4's Fast Gaussian), no radius cap
     Blur {
         #[serde(default = "d_blur")]
         radius: f32,
     },
-    /// brilho/glare sobre pixels acima de `threshold`
+    /// bloom/glare over pixels above `threshold`
     Glare {
         #[serde(default = "d_glare_th")]
         threshold: f32,
@@ -52,14 +52,14 @@ pub enum CompNode {
         #[serde(default = "d_blur")]
         radius: f32,
     },
-    /// vinheta radial (escurece as bordas)
+    /// radial vignette (darkens the edges)
     Vignette {
         #[serde(default = "d_vig")]
         strength: f32,
         #[serde(default = "d_vig_soft")]
         softness: f32,
     },
-    /// distorção de lente radial (k1 > 0 = barril, k1 < 0 = almofada) + dispersão cromática opcional
+    /// radial lens distortion (k1 > 0 = barrel, k1 < 0 = pincushion) + optional chromatic dispersion
     LensDistortion {
         #[serde(default)]
         distort: f32,
@@ -71,7 +71,7 @@ pub enum CompNode {
         #[serde(default = "d_half")]
         amount: f32,
     },
-    /// mistura com cor sólida (`mix` | `multiply` | `screen` | `add`)
+    /// mix with a solid color (`mix` | `multiply` | `screen` | `add`)
     MixColor {
         color: [f32; 3],
         #[serde(default = "d_half")]
@@ -123,13 +123,13 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
     }
 }
 
-/// Raio até o qual o gaussiano é exato e separável; acima dele, o desfoque é progressivo.
+/// Radius up to which the Gaussian is exact and separable; above it, the blur is progressive.
 const EXACT_BLUR_RADIUS: f32 = 32.0;
 
-/// Desfoque gaussiano com σ = radius/2. Até `EXACT_BLUR_RADIUS` é o kernel exato (bit a bit o de
-/// antes); acima, em vez de cortar o raio em 32 px, reduz a imagem à metade (média 2×2) até o raio
-/// caber, desfoca ali com o σ residual e amplia de volta por interpolação bilinear. A variância que a
-/// média 2×2 e a bilinear introduzem é descontada do σ residual, então o resultado segue o gaussiano.
+/// Gaussian blur with σ = radius/2. Up to `EXACT_BLUR_RADIUS` it is the exact kernel (bit for bit the
+/// previous one); above, instead of capping the radius at 32 px, the image is halved (2×2 mean) until the radius
+/// fits, blurred there with the residual σ and upsampled back by bilinear interpolation. The variance that the
+/// 2×2 means and the bilinear add is subtracted from the residual σ, so the result follows the Gaussian.
 fn gaussian_blur(buf: &[[f32; 4]], w: usize, h: usize, radius: f32) -> Vec<[f32; 4]> {
     if radius <= EXACT_BLUR_RADIUS || w < 2 || h < 2 {
         return gaussian_exact(buf, w, h, (radius.ceil() as usize).clamp(1, 32), (radius * 0.5).max(0.5));
@@ -143,8 +143,8 @@ fn gaussian_blur(buf: &[[f32; 4]], w: usize, h: usize, radius: f32) -> Vec<[f32;
         levels.push(downsample2(b, *lw, *lh));
         k += 1;
     }
-    // variância (px² da imagem original) já aplicada pela média 2×2 de cada nível e pela bilinear de
-    // cada ampliação: caixa de 2 px no nível i → 4^i/4·(1/3); tenda de meia-largura 2^j → 4^j/6
+    // variance (px² of the original image) already applied by each level's 2×2 mean and by each
+    // upsample's bilinear: 2 px box at level i → 4^i/4·(1/3); tent of half-width 2^j → 4^j/6
     let scale = (1u64 << (2 * k)) as f32;
     let spent: f32 = (0..k).map(|i| (1u64 << (2 * i)) as f32 / 12.0).sum::<f32>() + (1..=k).map(|j| (1u64 << (2 * j)) as f32 / 6.0).sum::<f32>();
     let sk = ((sigma * sigma - spent).max(0.25) / scale).sqrt();
@@ -159,7 +159,7 @@ fn gaussian_blur(buf: &[[f32; 4]], w: usize, h: usize, radius: f32) -> Vec<[f32;
     cur
 }
 
-/// média 2×2 (borda ímpar repete a última coluna/linha)
+/// 2×2 mean (an odd border repeats the last column/row)
 fn downsample2(b: &[[f32; 4]], w: usize, h: usize) -> (Vec<[f32; 4]>, usize, usize) {
     let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
     let mut out = vec![[0.0f32; 4]; nw * nh];
@@ -176,7 +176,7 @@ fn downsample2(b: &[[f32; 4]], w: usize, h: usize) -> (Vec<[f32; 4]>, usize, usi
     (out, nw, nh)
 }
 
-/// amplia por bilinear: o pixel i do nível grosso cobre os pixels 2i e 2i+1 do fino (centro em 2i+0.5)
+/// bilinear upsample: pixel i of the coarse level covers pixels 2i and 2i+1 of the fine one (center at 2i+0.5)
 fn upsample_to(b: &[[f32; 4]], w: usize, h: usize, tw: usize, th: usize) -> Vec<[f32; 4]> {
     let mut out = vec![[0.0f32; 4]; tw * th];
     for y in 0..th {
@@ -260,9 +260,9 @@ fn sample_bilinear(buf: &[[f32; 4]], w: usize, h: usize, u: f32, v: f32) -> [f32
     out
 }
 
-/// Aplica a lista de nós do compositor em espaço float RGBA linear sobre `pix`. `px_scale` multiplica os
-/// valores em pixels (raios de `blur` e `glare`): largura renderizada / largura para a qual foram escritos
-/// (1 num render normal — e então nada muda bit a bit).
+/// Applies the compositor node list in linear float RGBA over `pix`. `px_scale` multiplies the
+/// pixel values (`blur` and `glare` radii): rendered width / width they were written for
+/// (1 in a normal render — and then nothing changes bit for bit).
 pub fn apply(pix: Pix, w: u32, h: u32, nodes: &[CompNode], px_scale: f32) -> Pix {
     if nodes.is_empty() || w == 0 || h == 0 {
         return pix;
@@ -420,7 +420,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compositor_exposicao_vinheta_e_glare() {
+    fn compositor_exposure_vignette_and_glare() {
         let mut raw = vec![0u8; 32 * 32 * 4];
         for p in raw.chunks_exact_mut(4) { p.copy_from_slice(&[128, 128, 128, 255]); }
         let nodes = vec![
@@ -430,14 +430,14 @@ mod tests {
         let Pix::U8(out) = apply(Pix::U8(raw), 32, 32, &nodes, 1.0) else { panic!() };
         let center = out[(16 * 32 + 16) * 4];
         let corner = out[0];
-        assert!(center > 150, "centro deveria clarear: {center}");
-        assert!(corner < center, "canto deveria escurecer pela vinheta: corner={corner} center={center}");
+        assert!(center > 150, "the center should brighten: {center}");
+        assert!(corner < center, "the corner should be darkened by the vignette: corner={corner} center={center}");
     }
 
-    /// Um ponto de luz desfocado com raio 120: o progressivo deve seguir o gaussiano exato de σ = 60
-    /// (antes o raio era cortado em 32 em silêncio) e conservar a energia.
+    /// A point light blurred with radius 120: the progressive path must follow the exact Gaussian of σ = 60
+    /// (the radius used to be silently capped at 32) and conserve energy.
     #[test]
-    fn blur_grande_segue_o_gaussiano_exato() {
+    fn large_blur_follows_the_exact_gaussian() {
         let (w, h) = (257usize, 129usize);
         let mut img = vec![[0.0f32; 4]; w * h];
         img[64 * w + 128] = [1000.0, 500.0, 250.0, 1.0];
@@ -447,17 +447,17 @@ mod tests {
         let exact = gaussian_exact(&img, w, h, 180, radius * 0.5);
         let peak = exact.iter().map(|p| p[0]).fold(0.0f32, f32::max);
         let max_err = fast.iter().zip(&exact).map(|(a, b)| (a[0] - b[0]).abs()).fold(0.0f32, f32::max);
-        assert!(max_err < peak * 0.05, "erro máximo {max_err} vs pico {peak}");
+        assert!(max_err < peak * 0.05, "max error {max_err} vs peak {peak}");
         let (sf, se): (f32, f32) = (fast.iter().map(|p| p[1]).sum(), exact.iter().map(|p| p[1]).sum());
-        assert!((sf - se).abs() < se * 0.02, "energia {sf} vs {se}");
-        // e a largura é a de σ = 60, não a de σ = 16 do raio cortado em 32
+        assert!((sf - se).abs() < se * 0.02, "energy {sf} vs {se}");
+        // and the width is that of σ = 60, not the σ = 16 of the radius capped at 32
         let capped = gaussian_exact(&img, w, h, 32, 16.0);
         let at = |b: &[[f32; 4]]| b[64 * w + 188][0];
         assert!((at(&fast) - at(&exact)).abs() < at(&exact) * 0.1 && at(&capped) < at(&exact) * 0.1);
     }
 
     #[test]
-    fn blur_ate_32_px_e_o_kernel_exato_de_antes() {
+    fn blur_up_to_32_px_is_the_previous_exact_kernel() {
         let (w, h) = (40usize, 30usize);
         let img: Vec<[f32; 4]> = (0..w * h).map(|i| [(i % 7) as f32, (i % 5) as f32, (i % 3) as f32, 1.0]).collect();
         for r in [0.5f32, 3.0, 17.5, 32.0] {

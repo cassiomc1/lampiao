@@ -1,11 +1,11 @@
-//! Exportadores glTF binário (GLB), OBJ+MTL, PLY e STL (item 1.11 do PLANO). Recebem a cena já avaliada num quadro
-//! (`ExpScene`: malhas locais com modificadores aplicados, matriz de mundo de cada cópia, materiais) e devolvem os
-//! arquivos em memória; quem chama grava. Sem GPU: os testes rodam em qualquer máquina.
-//! - GLB: um nó por objeto (por cópia, nas instâncias) com a matriz de mundo, sob uma raiz que leva Z-up → Y-up;
-//!   malhas compartilhadas viram uma malha glTF só; materiais PBR (fator + textura de cor, normal, metal/rugosidade,
-//!   emissão); emissão acima de 1 e transmissão em extensões opcionais (`extensionsUsed`, nunca `Required`).
-//! - OBJ (Y-up, como o exportador do Blender), PLY e STL (Z-up): geometria assada no mundo, normais pela inversa
-//!   transposta, triângulos invertidos quando a matriz espelha.
+//! Binary glTF (GLB), OBJ+MTL, PLY and STL exporters. They take the scene already evaluated at a frame
+//! (`ExpScene`: local meshes with modifiers applied, world matrix of each copy, materials) and return the
+//! files in memory; the caller writes them. No GPU: the tests run on any machine.
+//! - GLB: one node per object (per copy, for instances) with the world matrix, under a root that maps Z-up → Y-up;
+//!   shared meshes become a single glTF mesh; PBR materials (factor + color, normal, metal/roughness,
+//!   emission texture); emission above 1 and transmission in optional extensions (`extensionsUsed`, never `Required`).
+//! - OBJ (Y-up, like Blender's exporter), PLY and STL (Z-up): geometry baked in world space, normals by the inverse
+//!   transpose, triangles flipped when the matrix mirrors.
 
 use crate::geom::{MeshData, Vertex};
 use anyhow::{bail, Result};
@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// Origem de uma imagem: arquivo (embutido como está) ou RGBA (codificado em PNG).
+/// Source of an image: a file (embedded as is) or RGBA (encoded as PNG).
 #[derive(Clone)]
 pub enum ImgSrc {
     File(String),
@@ -27,22 +27,22 @@ pub struct ExpMat {
     pub base: [f32; 4],
     pub rough: f32,
     pub metal: f32,
-    /// emissão já multiplicada pela força
+    /// emission already multiplied by the strength
     pub emit: [f32; 3],
     pub transm: f32,
     pub blend: bool,
     pub mask: bool,
-    /// amostragem pixel-art (`GL_NEAREST` = 9728) no glTF
+    /// pixel-art sampling (`GL_NEAREST` = 9728) in glTF
     pub nearest: bool,
-    /// imagens (índices em `ExpScene::imgs`): cor (sRGB), normal, metal/rugosidade (G/B), emissão (sRGB)
+    /// images (indices in `ExpScene::imgs`): color (sRGB), normal, metal/roughness (G/B), emission (sRGB)
     pub img: [Option<usize>; 4],
 }
 
 pub struct ExpObj {
     pub name: String,
-    /// partes (malha local, material)
+    /// parts (local mesh, material)
     pub parts: Vec<(Rc<MeshData>, usize)>,
-    /// matriz de mundo de cada cópia (uma, fora das instâncias)
+    /// world matrix of each copy (one, outside instances)
     pub xf: Vec<Mat4>,
 }
 
@@ -59,14 +59,14 @@ pub struct Stats {
     pub vertices: usize,
 }
 
-/// Formato pela extensão do destino.
+/// Format by the destination extension.
 pub fn write(path: &str, sc: &ExpScene) -> Result<(Vec<(String, Vec<u8>)>, Stats)> {
     write_opts(path, sc, false)
 }
 
-/// Formato pela extensão do destino, com opção `quantize` (`KHR_mesh_quantization` em `.glb`).
+/// Format by the destination extension, with the `quantize` option (`KHR_mesh_quantization` in `.glb`).
 pub fn write_opts(path: &str, sc: &ExpScene, quantize: bool) -> Result<(Vec<(String, Vec<u8>)>, Stats)> {
-    anyhow::ensure!(sc.objs.iter().any(|o| o.parts.iter().any(|(m, _)| !m.i.is_empty())), "export: nenhuma malha para gravar");
+    anyhow::ensure!(sc.objs.iter().any(|o| o.parts.iter().any(|(m, _)| !m.i.is_empty())), "export: no mesh to write");
     let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     match ext.as_str() {
         "glb" => glb_opts(sc, quantize).map(|(b, s)| (vec![(path.to_string(), b)], s)),
@@ -92,7 +92,7 @@ fn img_bytes(s: &ImgSrc) -> Result<(Vec<u8>, &'static str)> {
             if jpg || png {
                 return Ok((b, if jpg { "image/jpeg" } else { "image/png" }));
             }
-            // outro formato (hdr, …): reabre e grava PNG
+            // other format (hdr, …): reopen and write PNG
             let im = image::load_from_memory(&b).map_err(|e| anyhow::anyhow!("{p}: {e}"))?.to_rgba8();
             let (w, h) = im.dimensions();
             Ok((png_rgba(w, h, im.as_raw())?, "image/png"))
@@ -107,7 +107,7 @@ fn png_rgba(w: u32, h: u32, rgba: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Triângulos no mundo (posição, normal, uv por canto), com a ordem corrigida para matrizes que espelham.
+/// Triangles in world space (position, normal, uv per corner), with the order fixed for mirroring matrices.
 fn baked(sc: &ExpScene, mut each: impl FnMut(&str, usize, &[Vertex], &[[u32; 3]])) -> Stats {
     let mut st = Stats::default();
     for o in &sc.objs {
@@ -153,7 +153,7 @@ fn glb_opts(sc: &ExpScene, quantize: bool) -> Result<(Vec<u8>, Stats)> {
         views.len() - 1
     };
     let mut st = Stats::default();
-    // malhas glTF por (partes, materiais): objetos com a mesma malha local compartilham
+    // glTF meshes by (parts, materials): objects with the same local mesh share them
     let mut mesh_ix: HashMap<Vec<(usize, usize)>, (usize, Mat4)> = HashMap::new();
     let mut meshes: Vec<Value> = Vec::new();
     let mut nodes: Vec<Value> = Vec::new();
@@ -274,11 +274,11 @@ fn glb_opts(sc: &ExpScene, quantize: bool) -> Result<(Vec<u8>, Stats)> {
             children.push(nodes.len() - 1);
         }
     }
-    // Z-up (lampião, Blender) → Y-up (glTF): (x, y, z) → (x, z, −y), o inverso de `geom::y_to_z`
+    // Z-up (Lampião, Blender) → Y-up (glTF): (x, y, z) → (x, z, −y), the inverse of `geom::y_to_z`
     let root = crate::geom::y_to_z().inverse();
     nodes.push(json!({"name": "lampiao", "matrix": root.to_cols_array(), "children": children}));
     let root_ix = nodes.len() - 1;
-    // imagens e texturas (só as usadas)
+    // images and textures (only the used ones)
     let mut images = Vec::new();
     let mut textures = Vec::new();
     let mut tex_of: HashMap<(usize, usize), usize> = HashMap::new();
@@ -410,7 +410,7 @@ fn glb_opts(sc: &ExpScene, quantize: bool) -> Result<(Vec<u8>, Stats)> {
 fn obj(path: &str, sc: &ExpScene) -> Result<(Vec<(String, Vec<u8>)>, Stats)> {
     use std::fmt::Write;
     let p = std::path::Path::new(path);
-    let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "cena".into());
+    let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "scene".into());
     let dir = p.parent().unwrap_or(std::path::Path::new(""));
     let mtl_name = format!("{stem}.mtl");
     let mut s = String::new();
@@ -418,14 +418,14 @@ fn obj(path: &str, sc: &ExpScene) -> Result<(Vec<(String, Vec<u8>)>, Stats)> {
     let (mut nv, mut nt, mut nn) = (0usize, 0usize, 0usize);
     let mut used = vec![false; sc.mats.len()];
     let mut last = String::new();
-    // Z-up → Y-up (o padrão do exportador do Blender): (x, y, z) → (x, z, −y)
+    // Z-up → Y-up (the default of Blender's exporter): (x, y, z) → (x, z, −y)
     let yup = |p: [f32; 3]| [p[0], p[2], -p[1]];
     let st = baked(sc, |name, mi, v, t| {
         if name != last {
             let _ = writeln!(s, "o {}", name.replace(char::is_whitespace, "_"));
             last = name.to_string();
         }
-        // posições soldadas pelo valor exato dentro da parte; uv e normal por canto
+        // positions welded by exact value within the part; uv and normal per corner
         let mut pix: HashMap<[u32; 3], usize> = HashMap::new();
         let mut vmap = Vec::with_capacity(v.len());
         for x in v {
@@ -458,7 +458,7 @@ fn obj(path: &str, sc: &ExpScene) -> Result<(Vec<(String, Vec<u8>)>, Stats)> {
             let _ = writeln!(s);
         }
     });
-    // MTL: o inverso do importador (`import.rs`), com Pr/Pm para valores intermediários
+    // MTL: the inverse of the importer (`import.rs`), with Pr/Pm for intermediate values
     let mut m = String::from("# lampião\n");
     let mut files = Vec::new();
     for (k, x) in sc.mats.iter().enumerate().filter(|(k, _)| used[*k]) {
@@ -471,7 +471,7 @@ fn obj(path: &str, sc: &ExpScene) -> Result<(Vec<(String, Vec<u8>)>, Stats)> {
         let _ = writeln!(m, "d {}", x.base[3]);
         let _ = writeln!(m, "illum {}", if x.metal > 0.0 { 3 } else { 2 });
         if x.img[2].is_some() {
-            let _ = writeln!(m, "# metal/rugosidade por textura não tem equivalente no MTL (Pr/Pm são os fatores)");
+            let _ = writeln!(m, "# per-texture metal/roughness has no MTL equivalent (Pr/Pm are the factors)");
         }
         for (slot, key) in [(0, "map_Kd"), (1, "map_Bump"), (3, "map_Ke")] {
             if let Some(i) = x.img[slot] {
@@ -489,7 +489,7 @@ fn obj(path: &str, sc: &ExpScene) -> Result<(Vec<(String, Vec<u8>)>, Stats)> {
     Ok((out, st))
 }
 
-/// Nome de material sem espaço (OBJ/MTL separam por espaço) e único.
+/// Material name without spaces (OBJ/MTL split on spaces) and unique.
 fn mtl_id(name: &str, k: usize) -> String {
     let n: String = name.chars().map(|c| if c.is_whitespace() || c == '#' { '_' } else { c }).collect();
     format!("{n}.{k}")
@@ -551,7 +551,7 @@ fn stl(sc: &ExpScene) -> Result<(Vec<u8>, Stats)> {
     Ok((out, st))
 }
 
-// ------------------------------------------------------------------ ZIP (Store, sem dependências, alinhamento 64B para USDZ)
+// ------------------------------------------------------------------ ZIP (Store, no dependencies, 64B alignment for USDZ)
 
 fn crc32(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
@@ -574,7 +574,7 @@ fn zip_store(entries: &[(&str, &[u8])], align64: bool) -> Vec<u8> {
         let len = data.len() as u32;
         let local_off = out.len() as u32;
 
-        // Para USDZ, o início dos bytes do arquivo deve ser múltiplo de 64 bytes (usando campo extra)
+        // For USDZ, the start of the file bytes must be a multiple of 64 bytes (using the extra field)
         let extra_len = if align64 {
             let data_start = out.len() + 30 + name_b.len();
             let rem = data_start % 64;
@@ -635,7 +635,7 @@ fn zip_store(entries: &[(&str, &[u8])], align64: bool) -> Vec<u8> {
     out
 }
 
-// ------------------------------------------------------------------ 3MF (Impressão 3D com unidades em milímetros)
+// ------------------------------------------------------------------ 3MF (3D printing with units in millimeters)
 
 fn threemf(sc: &ExpScene) -> Result<(Vec<u8>, Stats)> {
     use std::fmt::Write;
@@ -652,7 +652,7 @@ fn threemf(sc: &ExpScene) -> Result<(Vec<u8>, Stats)> {
     let mut base_v = 0u32;
     let st = baked(sc, |_, _, v, t| {
         for x in v {
-            // Lampião usa metros -> 3MF em milímetros (× 1000)
+            // Lampião uses meters -> 3MF in millimeters (× 1000)
             let _ = writeln!(
                 xml,
                 "          <vertex x=\"{:.4}\" y=\"{:.4}\" z=\"{:.4}\"/>",
@@ -993,18 +993,18 @@ mod tests {
     use super::*;
     use crate::import::{load, Fmt, Up};
 
-    fn cena() -> ExpScene {
-        let caixa = Rc::new(crate::geom::make_box([1.0, 2.0, 3.0]));
+    fn scene() -> ExpScene {
+        let bbox = Rc::new(crate::geom::make_box([1.0, 2.0, 3.0]));
         let mats = vec![
-            ExpMat { name: "verde vivo".into(), base: [0.2, 0.7, 0.3, 1.0], rough: 0.25, metal: 0.0, emit: [0.0; 3], transm: 0.0, blend: false, mask: false, nearest: false, img: [None; 4] },
-            ExpMat { name: "lâmpada".into(), base: [1.0, 1.0, 1.0, 0.5], rough: 0.6, metal: 0.4, emit: [4.0, 2.0, 0.0], transm: 0.0, blend: true, mask: false, nearest: false, img: [Some(0), None, None, None] },
+            ExpMat { name: "bright green".into(), base: [0.2, 0.7, 0.3, 1.0], rough: 0.25, metal: 0.0, emit: [0.0; 3], transm: 0.0, blend: false, mask: false, nearest: false, img: [None; 4] },
+            ExpMat { name: "lâmpada".into(), base: [1.0, 1.0, 1.0, 0.5], rough: 0.6, metal: 0.4, emit: [4.0, 2.0, 0.0], transm: 0.0, blend: true, mask: false, nearest: false, img: [Some(0), None, None, None] }, // pt-ok: non-ASCII name
         ];
         let img = ImgSrc::Rgba { w: 2, h: 2, rgba: Rc::new(vec![255; 16]) };
         ExpScene {
             objs: vec![
-                ExpObj { name: "a".into(), parts: vec![(caixa.clone(), 0)], xf: vec![Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0))] },
-                // espelhado em X: a ordem dos triângulos precisa inverter nos formatos assados
-                ExpObj { name: "b c".into(), parts: vec![(caixa, 1)], xf: vec![Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0)), Mat4::from_translation(Vec3::Z * 10.0)] },
+                ExpObj { name: "a".into(), parts: vec![(bbox.clone(), 0)], xf: vec![Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0))] },
+                // mirrored in X: the triangle order must flip in the baked formats
+                ExpObj { name: "b c".into(), parts: vec![(bbox, 1)], xf: vec![Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0)), Mat4::from_translation(Vec3::Z * 10.0)] },
             ],
             mats,
             imgs: vec![img],
@@ -1023,8 +1023,8 @@ mod tests {
         }
     }
 
-    /// Triângulos assados esperados: (posições, normal pela ordem dos cantos).
-    fn esperado(sc: &ExpScene) -> Vec<[Vec3; 3]> {
+    /// Expected baked triangles: (positions, normal from the corner order).
+    fn expected_tris(sc: &ExpScene) -> Vec<[Vec3; 3]> {
         let mut v = Vec::new();
         baked(sc, |_, _, vs, t| {
             for tr in t {
@@ -1035,16 +1035,16 @@ mod tests {
     }
 
     #[test]
-    fn glb_valido_e_relido() {
-        let sc = cena();
+    fn glb_is_valid_and_read_back() {
+        let sc = scene();
         let d = tmpdir("glb");
         let p = d.join("x.glb").to_string_lossy().to_string();
         let (files, st) = write(&p, &sc).unwrap();
         save(&files);
         assert_eq!((st.objects, st.triangles), (2, 36));
-        // o gltf valida a estrutura (alinhamento, accessors, índices)
+        // gltf validates the structure (alignment, accessors, indices)
         let (doc, _, imgs) = gltf::import(&p).unwrap();
-        assert_eq!(doc.nodes().count(), 4, "3 cópias + raiz");
+        assert_eq!(doc.nodes().count(), 4, "3 copies + root");
         assert_eq!(doc.meshes().count(), 2);
         assert_eq!(imgs.len(), 1);
         assert_eq!(doc.extensions_used().collect::<Vec<_>>(), vec!["KHR_materials_emissive_strength"]);
@@ -1053,7 +1053,7 @@ mod tests {
         assert_eq!(m.alpha_mode(), gltf::material::AlphaMode::Blend);
         assert_eq!(m.emissive_factor(), [1.0, 0.5, 0.0]);
         assert!((m.pbr_metallic_roughness().metallic_factor() - 0.4).abs() < 1e-6);
-        // relido pelo nosso carregador (Y-up → Z-up): volta às posições de mundo
+        // read back by our loader (Y-up → Z-up): back to the world positions
         let g = crate::geom::load_glb(&p).unwrap();
         let mut lo = Vec3::splat(f32::MAX);
         let mut hi = Vec3::splat(f32::MIN);
@@ -1066,9 +1066,9 @@ mod tests {
     }
 
     #[test]
-    fn obj_ply_stl_voltam_pelo_importador() {
-        let sc = cena();
-        let exp = esperado(&sc);
+    fn obj_ply_stl_round_trip_through_the_importer() {
+        let sc = scene();
+        let exp = expected_tris(&sc);
         let d = tmpdir("obj");
         for (ext, fmt) in [("obj", Fmt::Obj), ("ply", Fmt::Ply), ("stl", Fmt::Stl)] {
             let p = d.join(format!("x.{ext}")).to_string_lossy().to_string();
@@ -1082,42 +1082,42 @@ mod tests {
             for (f, e) in exp.iter().enumerate() {
                 let c: Vec<Vec3> = m.face_corners(f).map(|c| m.pos[m.corner_vert[c] as usize]).collect();
                 for k in 0..3 {
-                    assert!(c[k].distance(e[k]) < 1e-5, "{ext}: face {f} canto {k}: {} ≠ {}", c[k], e[k]);
+                    assert!(c[k].distance(e[k]) < 1e-5, "{ext}: face {f} corner {k}: {} ≠ {}", c[k], e[k]);
                 }
-                // a normal da face aponta para fora da caixa (ordem certa mesmo espelhada)
-                let centro = (e[0] + e[1] + e[2]) / 3.0;
-                let caixa = if f < 12 { Vec3::new(5.0, 0.0, 0.0) } else if f < 24 { Vec3::ZERO } else { Vec3::Z * 10.0 };
-                assert!(m.face_normal(f).dot(centro - caixa) > 0.0, "{ext}: face {f} virada para dentro");
+                // the face normal points out of the box (right order even when mirrored)
+                let center = (e[0] + e[1] + e[2]) / 3.0;
+                let bbox = if f < 12 { Vec3::new(5.0, 0.0, 0.0) } else if f < 24 { Vec3::ZERO } else { Vec3::Z * 10.0 };
+                assert!(m.face_normal(f).dot(center - bbox) > 0.0, "{ext}: face {f} facing inwards");
             }
             if fmt == Fmt::Obj {
-                // MTL: o importador lê de volta os mesmos valores
-                assert_eq!(im.mat_names, vec!["verde_vivo.0", "lâmpada.1"]);
+                // MTL: the importer reads the same values back
+                assert_eq!(im.mat_names, vec!["bright_green.0", "lâmpada.1"]); // pt-ok: non-ASCII name
                 let (a, b) = (&im.mats[0], &im.mats[1]);
                 assert_eq!(a.base, [0.2, 0.7, 0.3, 1.0]);
                 assert!((a.rough - 0.25).abs() < 1e-5 && a.metal == 0.0);
                 assert!((b.rough - 0.6).abs() < 1e-5 && (b.metal - 0.4).abs() < 1e-6 && b.base[3] == 0.5 && b.alpha_blend);
                 assert_eq!(b.emit, [4.0, 2.0, 0.0]);
-                assert_eq!(b.base_tex, Some(0), "map_Kd gravado ao lado e relido");
-                // UV volta igual (origem em cima)
+                assert_eq!(b.base_tex, Some(0), "map_Kd written alongside and read back");
+                // UV comes back the same (origin at the top)
                 assert_eq!(m.corner_uv.len(), 108);
             }
         }
     }
 
-    /// Precisa de GPU: `cargo test --release -- --ignored`.
+    /// Needs a GPU: `cargo test --release -- --ignored`.
     #[test]
     #[ignore]
-    fn mundo_exporta_o_estado_do_quadro() {
+    fn world_exports_the_frame_state() {
         let sc: crate::scene::Scene = serde_json::from_str(
-            r#"{"width": 32, "height": 32, "materials": {"m": {"base": [0.2, 0.4, 0.6], "rough": 0.3}, "luz": {"emit": [1, 1, 1], "emit_k": 5}},
+            r#"{"width": 32, "height": 32, "materials": {"m": {"base": [0.2, 0.4, 0.6], "rough": 0.3}, "lamp": {"emit": [1, 1, 1], "emit_k": 5}},
                 "objects": [
-                  {"name": "pai", "kind": "empty", "loc": [10, 0, 0], "rot": [0, 0, 1.5707964]},
-                  {"name": "filho", "kind": "mesh", "parent": 0, "mesh": {"prim": "box", "size": [1, 1, 1]}, "loc": [1, 0, 0], "mat": "m",
+                  {"name": "parent", "kind": "empty", "loc": [10, 0, 0], "rot": [0, 0, 1.5707964]},
+                  {"name": "child", "kind": "mesh", "parent": 0, "mesh": {"prim": "box", "size": [1, 1, 1]}, "loc": [1, 0, 0], "mat": "m",
                    "modifiers": [{"type": "subdivision", "levels": 1}]},
-                  {"name": "some", "kind": "mesh", "mesh": {"prim": "box", "size": [1, 1, 1]}},
-                  {"name": "proto", "kind": "mesh", "mesh": {"prim": "plane", "size": [1, 1]}, "mat": "luz", "hide": true},
-                  {"name": "copias", "kind": "instance", "of": 3, "grid": [2, 1, 1], "spacing": [3, 1, 1], "loc": [0, 0, 5]},
-                  {"name": "chuva", "kind": "rain", "drops": [[0, 0, 1, 1, 1]]}
+                  {"name": "hidden", "kind": "mesh", "mesh": {"prim": "box", "size": [1, 1, 1]}},
+                  {"name": "proto", "kind": "mesh", "mesh": {"prim": "plane", "size": [1, 1]}, "mat": "lamp", "hide": true},
+                  {"name": "copies", "kind": "instance", "of": 3, "grid": [2, 1, 1], "spacing": [3, 1, 1], "loc": [0, 0, 5]},
+                  {"name": "rain", "kind": "rain", "drops": [[0, 0, 1, 1, 1]]}
                 ]}"#,
         )
         .unwrap();
@@ -1129,14 +1129,14 @@ mod tests {
         }
         let (es, warns) = w.export(2.0 / 24.0).unwrap();
         let names: Vec<&str> = es.objs.iter().map(|o| o.name.as_str()).collect();
-        assert_eq!(names, vec!["filho", "copias"], "escondidos (some, proto) e chuva ficam de fora");
-        assert!(warns.iter().any(|w| w.contains("chuva")));
-        // filho: pai movido no quadro 2 para a origem, girado 90°: (1, 0, 0) local → (0, 1, 0)
+        assert_eq!(names, vec!["child", "copies"], "hidden ones (hidden, proto) and rain are left out");
+        assert!(warns.iter().any(|w| w.contains("rain")));
+        // child: parent moved to the origin at frame 2, rotated 90°: local (1, 0, 0) → (0, 1, 0)
         let f = &es.objs[0];
         assert!(f.xf[0].transform_point3(Vec3::ZERO).distance(Vec3::new(0.0, 1.0, 0.0)) < 1e-5);
-        assert_eq!(f.parts[0].0.i.len() / 3, 6 * 4 * 2, "subdivisão aplicada");
+        assert_eq!(f.parts[0].0.i.len() / 3, 6 * 4 * 2, "subdivision applied");
         assert_eq!(es.mats[f.parts[0].1].base, [0.2, 0.4, 0.6, 1.0]);
-        // cópias: matriz do objeto instância (z = 5) × posição de cada cópia (x = ±1.5)
+        // copies: instance object matrix (z = 5) × position of each copy (x = ±1.5)
         let c = &es.objs[1];
         let p: Vec<Vec3> = c.xf.iter().map(|m| m.transform_point3(Vec3::ZERO)).collect();
         assert_eq!(p.len(), 2);
@@ -1145,25 +1145,25 @@ mod tests {
     }
 
     #[test]
-    fn extensao_desconhecida_e_vazio_sao_erro() {
-        assert!(write("x.fbx", &cena()).is_err());
-        let vazio = ExpScene { objs: vec![ExpObj { name: "v".into(), parts: vec![(Rc::new(MeshData::default()), 0)], xf: vec![Mat4::IDENTITY] }], mats: cena().mats, imgs: vec![] };
+    fn unknown_extension_and_empty_are_errors() {
+        assert!(write("x.fbx", &scene()).is_err());
+        let empty = ExpScene { objs: vec![ExpObj { name: "v".into(), parts: vec![(Rc::new(MeshData::default()), 0)], xf: vec![Mat4::IDENTITY] }], mats: scene().mats, imgs: vec![] };
         for e in ["glb", "obj", "ply", "stl"] {
-            assert!(write(&format!("x.{e}"), &vazio).is_err(), "{e}");
+            assert!(write(&format!("x.{e}"), &empty).is_err(), "{e}");
         }
     }
 
     #[test]
-    fn exporta_3mf_usdz_alinhado_64b_e_glb_quantizado() {
-        let sc = cena();
-        // 1. 3MF contém cabeçalho ZIP e XML de modelo em milímetros
+    fn exports_3mf_64b_aligned_usdz_and_quantized_glb() {
+        let sc = scene();
+        // 1. 3MF contains a ZIP header and a model XML in millimeters
         let (f3, st3) = write("out.3mf", &sc).unwrap();
         assert!(st3.triangles > 0);
         assert!(f3[0].1.starts_with(b"PK\x03\x04"));
         let as_str = String::from_utf8_lossy(&f3[0].1);
         assert!(as_str.contains("unit=\"millimeter\""));
 
-        // 2. USDZ é ZIP STORE com início de dados de `scene.usda` alinhado a 64 bytes
+        // 2. USDZ is a ZIP STORE with the `scene.usda` data start aligned to 64 bytes
         let (fu, stu) = write("out.usdz", &sc).unwrap();
         assert!(stu.triangles > 0);
         let z = &fu[0].1;
@@ -1171,7 +1171,7 @@ mod tests {
         let name_len = u16::from_le_bytes([z[26], z[27]]) as usize;
         let extra_len = u16::from_le_bytes([z[28], z[29]]) as usize;
         let data_start = 30 + name_len + extra_len;
-        assert_eq!(data_start % 64, 0, "USDZ data_start={data_start} não é múltiplo de 64");
+        assert_eq!(data_start % 64, 0, "USDZ data_start={data_start} is not a multiple of 64");
         assert!(z[data_start..].starts_with(b"#usda 1.0"));
 
         // 3. Quantized GLB (KHR_mesh_quantization i16 pos + i8 nrm + u16 uv) is smaller than default and passes validate_glb

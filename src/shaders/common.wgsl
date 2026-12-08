@@ -1,42 +1,42 @@
-// ---------------------------------------------------------------- comum: quadro, luzes, sombras, céu, ruído
+// ---------------------------------------------------------------- common: frame, lights, shadows, sky, noise
 struct Fog {
-    lo: vec4f,    // xyz canto mínimo (mundo), w densidade mínima
-    hi: vec4f,    // xyz canto máximo, w densidade máxima
-    col: vec4f,   // cor de espalhamento, w anisotropia
-    p: vec4f,     // x escala do ruído
+    lo: vec4f,    // xyz minimum corner (world), w minimum density
+    hi: vec4f,    // xyz maximum corner, w maximum density
+    col: vec4f,   // scattering color, w anisotropy
+    p: vec4f,     // x noise scale
 };
 struct Frame {
     view_proj: mat4x4f,
     inv_view_proj: mat4x4f,
-    cam_pos: vec4f,   // xyz, w tempo
-    env: vec4f,       // força do mundo, amanhecer, rotação do HDRI, exposição (stops)
-    dawn_col: vec4f,  // cor do amanhecer, w bloom
-    res: vec4f,       // largura, altura (interna), ss, nº de luzes
-    misc: vec4f,      // nº de névoas, passos da névoa, limiar do bloom, índice do quadro
-    bounce: vec4f,    // irradiância indireta aproximada (rgb)
-    cam_bg: vec4f,    // fundo só-câmera (rgb), w liga
-    flags: vec4f,     // x film transparente (Cycles: Film > Transparent)
+    cam_pos: vec4f,   // xyz, w time
+    env: vec4f,       // world strength, dawn, HDRI rotation, exposure (stops)
+    dawn_col: vec4f,  // dawn color, w bloom
+    res: vec4f,       // width, height (internal), ss, light count
+    misc: vec4f,      // fog count, fog steps, bloom threshold, frame index
+    bounce: vec4f,    // approximate indirect irradiance (rgb)
+    cam_bg: vec4f,    // camera-only background (rgb), w enables it
+    flags: vec4f,     // x transparent film (Cycles: Film > Transparent)
     fogs: array<Fog, 4>,
 };
 struct Light {
-    pos: vec4f,   // xyz, w tipo (0 ponto, 1 spot, 2 sol, 3 área)
-    dir: vec4f,   // xyz direção (para onde aponta), w raio/tamanho
-    col: vec4f,   // rgb intensidade, w 1ª camada de sombra (-1 sem sombra)
-    spot: vec4f,  // cos(meio ângulo), largura do blend (ou shape/visible em área), usa na névoa (1/0), resolução da sombra
-    u_axis: vec4f, // eixo X da luz área + size_x (w = 0: modo clássico)
-    v_axis: vec4f, // eixo Y da luz área + size_y
+    pos: vec4f,   // xyz, w type (0 point, 1 spot, 2 sun, 3 area)
+    dir: vec4f,   // xyz direction (where it points), w radius/size
+    col: vec4f,   // rgb intensity, w 1st shadow layer (-1 no shadow)
+    spot: vec4f,  // cos(half angle), blend width (or shape/visible for area), used in fog (1/0), shadow resolution
+    u_axis: vec4f, // area light X axis + size_x (w = 0: classic mode)
+    v_axis: vec4f, // area light Y axis + size_y
 };
 struct Mat {
     base: vec4f,
     emit: vec4f,
-    p0: vec4f,    // rugosidade, metal, transmissão, escala da textura
-    p1: vec4f,    // relevo, molhado, caixa(0/1), reboco(0/1)
-    tint: vec4f,  // rgb, w tem albedo
+    p0: vec4f,    // roughness, metal, transmission, texture scale
+    p1: vec4f,    // bump, wet, box(0/1), plaster(0/1)
+    tint: vec4f,  // rgb, w has albedo
     plaster: vec4f,
-    f: vec4f,     // tem relevo, relevo é normal map, tem tex. de emissão, tem metal/rugosidade
-    flame: vec4f, // máscara da chama: brilho 0..1, altura 0..1
+    f: vec4f,     // has bump, bump is a normal map, has emission tex., has metal/roughness
+    flame: vec4f, // flame mask: brightness 0..1, height 0..1
     g: vec4f,     // x alpha test
-    x: vec4f,     // x id do grafo de nós + 1, y relevo do grafo (m)
+    x: vec4f,     // x node graph id + 1, y graph bump (m)
     p2: vec4f,    // Principled: ior, coat, coat_rough, sheen
     p3: vec4f,    // Principled: sheen_tint.rgb, aniso
     p4: vec4f,    // Principled: spec_tint.rgb, thin_film (nm)
@@ -51,13 +51,13 @@ struct Mat {
 @group(0) @binding(6) var irr_tex: texture_2d<f32>;
 @group(0) @binding(7) var lin: sampler;
 @group(0) @binding(8) var<storage, read> mats: array<Mat>;
-@group(0) @binding(9) var<storage, read> ngp: array<vec4f>;   // entradas animadas dos grafos de nós
+@group(0) @binding(9) var<storage, read> ngp: array<vec4f>;   // animated inputs of the node graphs
 
 const PI: f32 = 3.14159265;
 
-// Difusa rugosa (Oren-Nayar "EON": base de Fujii + lóbulo de multi-espalhamento que devolve a energia perdida),
-// o modelo do Diffuse Roughness do Cycles/OpenPBR. Devolve π·f para o albedo `rho`; com sg = 0 é exatamente rho.
-// eon_g(μ) = (1/π)∫(s/t)μᵢdωᵢ, ajustado por mínimos quadrados em (1-μ) (erro < 0.0012); 0.072495 é sua média 2∫g μ dμ.
+// Rough diffuse (Oren-Nayar "EON": Fujii base + a multiple-scattering lobe that returns the lost energy),
+// the Diffuse Roughness model of Cycles/OpenPBR. Returns π·f for albedo `rho`; with sg = 0 it is exactly rho.
+// eon_g(μ) = (1/π)∫(s/t)μᵢdωᵢ, least-squares fit in (1-μ) (error < 0.0012); 0.072495 is its mean 2∫g μ dμ.
 fn eon_g(mu: f32) -> f32 {
     let u = 1.0 - clamp(mu, 0.0, 1.0);
     return u * (0.070154 + u * (0.414197 - 0.197232 * u));
@@ -85,18 +85,18 @@ fn equirect(d: vec3f) -> vec2f {
     let v = atan2(d.z, length(d.xy)) / PI + 0.5;
     return vec2f(u, 1.0 - v);
 }
-// radiância do céu numa direção (HDRI × força, misturado com o amanhecer)
+// sky radiance in a direction (HDRI × strength, mixed with dawn)
 fn sky(d: vec3f) -> vec3f {
     let e = textureSampleLevel(env_tex, lin, equirect(rotz(d, -fr.env.z)), 0.0).rgb;
     return mix(e, fr.dawn_col.rgb, fr.env.y) * fr.env.x;
 }
-// irradiância difusa do céu na normal n
+// diffuse sky irradiance at normal n
 fn sky_irr(n: vec3f) -> vec3f {
     let e = textureSampleLevel(irr_tex, lin, equirect(rotz(n, -fr.env.z)), 0.0).rgb;
     return mix(e, fr.dawn_col.rgb * PI, fr.env.y) * fr.env.x;
 }
 
-// ruído de gradiente 3D + fbm (aproxima o Noise Texture do Blender: saída ~0..1 centrada em 0.5)
+// 3D gradient noise + fbm (approximates Blender's Noise Texture: output ~0..1 centered at 0.5)
 fn hash3(p: vec3f) -> vec3f {
     var q = vec3f(dot(p, vec3f(127.1, 311.7, 74.7)), dot(p, vec3f(269.5, 183.3, 246.1)), dot(p, vec3f(113.5, 271.9, 124.6)));
     return -1.0 + 2.0 * fract(sin(q) * 43758.5453123);
@@ -122,11 +122,11 @@ fn fbm(p: vec3f, detail: i32) -> f32 {
     return clamp(0.5 + 0.75 * s / tot, 0.0, 1.0);
 }
 
-// ---------------------------------------------------------------- sombras
+// ---------------------------------------------------------------- shadows
 fn shadow_layer(l: Light, p: vec3f) -> i32 {
     let base = i32(l.col.w);
     if (base < 0) { return -1; }
-    if (u32(l.pos.w) == 0u) {     // ponto: escolhe a face do cubo (+X -X +Y -Y +Z -Z)
+    if (u32(l.pos.w) == 0u) {     // point: picks the cube face (+X -X +Y -Y +Z -Z)
         let d = p - l.pos.xyz; let a = abs(d);
         if (a.x >= a.y && a.x >= a.z) { return base + select(1, 0, d.x > 0.0); }
         if (a.y >= a.z) { return base + select(3, 2, d.y > 0.0); }
@@ -159,13 +159,13 @@ fn shadow(l: Light, p: vec3f, n: vec3f) -> f32 {
         }
         return s / 9.0;
     }
-    // PCSS: penumbra pelo tamanho da luz (raio R), como as luzes macias do Cycles
+    // PCSS: penumbra from the light size (radius R), like Cycles' soft lights
     let tanhf = 1.0 / max(length(vec3f(m[0].x, m[1].x, m[2].x)), 1e-4);
-    let near = clamp(R, 0.004, 0.05);   // = shadow_near() do world.rs
+    let near = clamp(R, 0.004, 0.05);   // = shadow_near() in world.rs
     var far = 150.0;
     if (lt == 0u) { far = 120.0; }
     let zr = c.w;
-    let k = R / (2.0 * tanhf);                       // raio da luz em uv a 1 m
+    let k = R / (2.0 * tanhf);                       // light radius in uv at 1 m
     let rs = clamp(k / max(zr, 0.05), texel, 60.0 * texel);
     let rot = fract(52.9829189 * fract(dot(uv * 4096.0, vec2f(0.06711056, 0.00583715)))) * 6.2831853;
     let cr = cos(rot); let sr = sin(rot);
@@ -192,7 +192,7 @@ fn shadow(l: Light, p: vec3f, n: vec3f) -> f32 {
     }
     return s / 20.0;
 }
-// irradiância que a luz `l` entrega no ponto p (sem o termo N·L); devolve direção para a luz em ld
+// irradiance light `l` delivers at point p (without the N·L term); returns the direction to the light in ld
 fn light_irr(l: Light, p: vec3f, ld: ptr<function, vec3f>) -> vec3f {
     let t = u32(l.pos.w);
     if (t == 4u) { *ld = vec3f(0.0, 0.0, 1.0); return vec3f(0.0); }
@@ -201,7 +201,7 @@ fn light_irr(l: Light, p: vec3f, ld: ptr<function, vec3f>) -> vec3f {
     let d2 = max(dot(d, d), 1e-4);
     let L = d * inverseSqrt(d2);
     *ld = L;
-    // queda "soft falloff" do Blender 4+: 1/(d²+r²) (esfera/disco de raio r); área = disco de mesma área
+    // Blender 4+ "soft falloff": 1/(d²+r²) (sphere/disc of radius r); area = disc of the same area
     var rr = l.dir.w * l.dir.w;
     if (t == 3u) { rr = rr / 3.14159265; }
     var k = 1.0 / (d2 + rr);
@@ -214,7 +214,7 @@ fn light_irr(l: Light, p: vec3f, ld: ptr<function, vec3f>) -> vec3f {
     return l.col.rgb * k;
 }
 
-// sombra com 1 amostra (névoa: o raymarch já suaviza)
+// single-sample shadow (fog: the raymarch already smooths it)
 fn shadow1(l: Light, p: vec3f) -> f32 {
     let layer = shadow_layer(l, p);
     if (layer < 0) { return 1.0; }
@@ -225,7 +225,7 @@ fn shadow1(l: Light, p: vec3f) -> f32 {
     return textureSampleCompareLevel(shadow_tex, shadow_cmp, vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5), layer, ndc.z - 0.001);
 }
 
-// ponto sobre uma face de alguma caixa de névoa (até 4 mm), dentro do retângulo da face
+// point on a face of some fog box (up to 4 mm), inside the face rectangle
 fn on_fog_border(p: vec3f) -> bool {
     let e = 0.004;
     for (var k = 0u; k < u32(fr.misc.x); k++) {
@@ -237,7 +237,7 @@ fn on_fog_border(p: vec3f) -> bool {
     return false;
 }
 
-// visibilidade do céu (0..1) pelos mapas de oclusão (luzes tipo 4), ponderada pela normal
+// sky visibility (0..1) from the occlusion maps (type-4 lights), weighted by the normal
 fn sky_vis(p: vec3f, n: vec3f) -> f32 {
     var sw = 0.0; var sv = 0.0;
     for (var k = 0u; k < u32(fr.res.w); k++) {

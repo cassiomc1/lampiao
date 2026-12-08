@@ -48,7 +48,7 @@ Exit code 0 = ok.
 - `engine`: `"raster"` (default, fast, the usual one) or `"path"` (path tracing, like Cycles; see below).
 - `ss`: supersampling (1 or 2). 2 = render at double resolution and downscale (anti-aliasing). Ignored in `path`.
 - `look`: `agx_punchy` (default), `agx`, `agx_medium_high_contrast`, `agx_high_contrast`, `agx_medium_low_contrast`,
-  `agx_low_contrast` or `standard` — 3D AgX LUT generated from open OCIO (`tools/gerar_lut_agx.py`).
+  `agx_low_contrast` or `standard` — 3D AgX LUT generated from open OCIO (`tools/gen_agx_lut.py`).
 - `world.sky`: Nishita-style physical sky (single-scattering Rayleigh + Mie + ozone + anti-aliased solar disc, generated as a 512×256 HDR equirectangular map when `hdr` is not set). Works in both engines; in `path`, both `hdr` and `sky` build a 2D importance-sampling CDF with MIS against the BSDF.
 - `world.cam_color`: background seen only by the camera; HDRI/`sky`/`color` still light the scene.
 - `post.mist`: `[start, depth]` in meters for the `mist` pass (default `[5, 25]`).
@@ -322,9 +322,9 @@ motion blur and physics treat it the same. For the same field, **the curve wins*
 
 ```json
 "anim": [
-  {"path": "objects.caixa.loc", "keys": [[1, [-2, 0, 0.4]], [12, [0, 1, 0.4]], [24, [2, 0, 0.4]]]},
-  {"path": "objects.bola.loc", "keys": [[1, [1.5, 0, 2.5]], [24, [1.5, 0, 0.4]]], "interp": "bounce_out"},
-  {"path": "objects.sol.energy", "keys": [[1, 1], [8, 4, "constant"], [24, 2]], "extrap": "linear"},
+  {"path": "objects.box.loc", "keys": [[1, [-2, 0, 0.4]], [12, [0, 1, 0.4]], [24, [2, 0, 0.4]]]},
+  {"path": "objects.ball.loc", "keys": [[1, [1.5, 0, 2.5]], [24, [1.5, 0, 0.4]]], "interp": "bounce_out"},
+  {"path": "objects.sun.energy", "keys": [[1, 1], [8, 4, "constant"], [24, 2]], "extrap": "linear"},
   {"path": "objects.bola.rot", "keys": [{"f": 1, "v": [0, 0, 0], "handles": "free", "right": [6, [0, 0, 2]]}, [24, [0, 0, 6.28]]]},
   {"path": "env.exposure", "keys": [[1, 0]], "mods": [{"type": "noise", "scale": 6, "strength": 0.4}]},
   {"path": "camera.lens", "keys": [[1, 28], [24, 40]], "interp": "sine"}
@@ -361,7 +361,7 @@ motion blur and physics treat it the same. For the same field, **the curve wins*
     adds (noise − 0.5) × strength, `add`/`subtract` ± noise × strength, `multiply` value × noise × strength. Its own
     noise function: same parameters as Blender's, not the same values.
 - Bezier, handles, easings, extrapolation and `cycles` match Blender 5.3 (210 sampled F-Curves in
-  `tests/curves/blender.json`, from `tools/gerar_curvas_blender.py`, to within 0.0001).
+  `tests/curves/blender.json`, from `tools/gen_blender_curves.py`, to within 0.0001).
 - The camera keeps its last value between frames: a curve on `camera.lens` changes only the lens of the camera set
   in frames.jsonl (or the default camera).
 
@@ -394,7 +394,7 @@ The object's index in the list is the id used in `frames.jsonl`.
 | `kind` | fields |
 |---|---|
 | `empty` | — (group / pivot) |
-| `mesh` | `mesh`: `{"prim":"box","size":[x,y,z]}` · `{"prim":"plane","size":[x,y]}` · `{"prim":"cyl","r":..,"r2":..,"h":..,"v":12}` · `{"prim":"sphere","r":..,"segs":24}` · `{"prim":"quadsphere","r":..,"segs":8}` (Quad-Sphere da Blender 5.3: cubo projetado na esfera, toda quadrilátero, sem leque nos polos) · `{"prim":"raw","path":"meshes/x.bin"}` (raw mesh: u32 nv, u32 ni, nv×(pos3,nrm3,uv2) f32, ni×u32, little-endian; UV origin top); `{"prim":"obj","path":"chair.obj"}` · `{"prim":"ply","path":..}` · `{"prim":"stl","path":..}` (files, below); `mat`; `modifiers` (below) |
+| `mesh` | `mesh`: `{"prim":"box","size":[x,y,z]}` · `{"prim":"plane","size":[x,y]}` · `{"prim":"cyl","r":..,"r2":..,"h":..,"v":12}` · `{"prim":"sphere","r":..,"segs":24}` · `{"prim":"quadsphere","r":..,"segs":8}` (Blender 5.3's Quad Sphere: a cube projected onto the sphere, all quads, no pole fans) · `{"prim":"raw","path":"meshes/x.bin"}` (raw mesh: u32 nv, u32 ni, nv×(pos3,nrm3,uv2) f32, ni×u32, little-endian; UV origin top); `{"prim":"obj","path":"chair.obj"}` · `{"prim":"ply","path":..}` · `{"prim":"stl","path":..}` (files, below); `mat`; `modifiers` (below) |
 | `glb` | `path`; `anim` (name or index of file animation: skeleton/skin and node animation), `anim_speed` (1), `anim_offset` (s), `anim_loop` (true); `nla` (list of NLA strips `{"action", "start", "end", "speed", "repeat", "blend_in", "blend_out", "influence", "blend": "replace"|"add"}`); `ik` (list of IK chains `{"bone", "target"|[x,y,z], "target_obj"|idx, "pole"|[x,y,z], "pole_obj"|idx, "chain_len": 2, "influence": 1, "stretch": false}`: 2-bone analytic for `chain_len == 2`, FABRIK for `>= 3`); `retarget` (`{"from": "other.glb", "anim": .., "preset": "auto"|"mixamo"|"vrm", "map": {"dst": "src"}}` with rest-pose compensation); `flame`: `[bright0, bright1, height0, height1]` makes the light-and-high part of the texture become emission (painted flame) with strength `emit_k`. Materials: base color/normal/metal-roughness textures, emission (with `KHR_materials_emissive_strength`), `BLEND`, and `MASK` as alpha test with a fixed 0.5 cutoff (`alphaCutoff` is not read) |
 | `light` | `type` POINT/SPOT/SUN/AREA, `energy` (W), `color`, `size`, `size_y` (AREA rect/ellipse), `shape` (`square`/`rect`/`disk`/`ellipse`, AREA), `spread` (beam angle in rad, AREA), `visible` (AREA visible to camera and reflections in `path`), `spot` (total angle, rad), `blend`, `shadow` — calibrated against reference (1/(d²+r²) falloff, area = lambertian emitter P/π); emissive meshes are also importance-sampled with NEE + MIS in `path` |
 | `fog` | volumetric fog box: `size`, `dens` [min, max] (extinction; homogeneous when equal, 3D fbm noise when different), `col` (scattering albedo; absorption is `(1 − col) · d`), `aniso` (Henyey-Greenstein g), `noise` (fbm scale), `emit` (optional volumetric emission `[r, g, b]` per meter); works in both `raster` (ray-march) and `path` (delta/ratio tracking, multiple scattering, NEE through volumes) |
@@ -443,7 +443,7 @@ like Blender's modifier stack. Parameters and defaults are Blender's; angles in 
 Before the stack the mesh is welded at 0.00001 m, so `sphere` and `cyl` are closed like Blender's primitives (an
 object without modifiers is not touched). Primitives are centered on the origin, so `mirror` alone overlaps them:
 combine with `array` or use a `raw` mesh. Vertex counts, face counts and bounds match Blender 5 for the cases in the
-unit test `bate_com_o_blender`. Generated texture coordinates follow the source vertex (copies repeat the texture
+unit test `matches_blender`. Generated texture coordinates follow the source vertex (copies repeat the texture
 space of the original). Modifiers are static (evaluated once at load) and do not change the physics collider.
 Unknown fields in a modifier are an error.
 
@@ -519,24 +519,24 @@ One line per frame. Everything that changes **persists** in following frames.
 
 ```json
 {"f": 120, "t": 6.0,
- "cam": {"pos": [x,y,z], "target": [x,y,z], "lens": 35, "fstop": 2.8, "focus": 4.0, "projection": "equirect"|"fisheye" (motor path), "fov": 180 (fisheye, graus)},
+ "cam": {"pos": [x,y,z], "target": [x,y,z], "lens": 35, "fstop": 2.8, "focus": 4.0, "projection": "equirect"|"fisheye" (path engine), "fov": 180 (fisheye, degrees)},
  "env": {"world": 0.08, "exposure": 1.0, "dawn": 0.0, "env_rot": 2.09},
  "set": {"17": {"loc": [..], "rot": [..], "hide": false, "energy": 40, "emit_k": 28, "body": "obri", "anim_t": 1.5},
-         "30": {"bones": {"Braco.L": {"rot": [0.8, 0, 0.3], "loc": [0, 0, 0], "scale": [1, 1, 1]}}, "morph": {"Sorriso": 0.7}}},
- "mat": {"m_fresta": {"emit_k": 4.2, "rough": 0.3}, "m_agua": {"nodes": {"ondas": {"scale": 8}}}},
- "width": 1080, "height": 1920, "out": "/path/capa.jpg", "skip": false}
+         "30": {"bones": {"Arm.L": {"rot": [0.8, 0, 0.3], "loc": [0, 0, 0], "scale": [1, 1, 1]}}, "morph": {"Smile": 0.7}}},
+ "mat": {"m_slit": {"emit_k": 4.2, "rough": 0.3}, "m_water": {"nodes": {"waves": {"scale": 8}}}},
+ "width": 1080, "height": 1920, "out": "/path/cover.jpg", "skip": false}
 ```
 
 - `t`: time in seconds (rain, GLB animation, `time` node); default `f / fps`.
 - `env.world`: sky strength; `dawn`: blend with `dawn_color`; `env_rot`: HDRI rotation (rad); `exposure`: stops.
 - Frames are **cumulative**: a line only carries what changed. To isolate one frame keep the whole file and use
-  `--only N-N`; a frame where nothing is visible renders the background and emits `{"ev":"aviso","f":N,"msg":…}`.
+  `--only N-N`; a frame where nothing is visible renders the background and emits `{"ev":"warn","f":N,"msg":…}`.
 - `out` (absolute path) wins over `--out`. With `render --out-force` only its file name is kept, inside `--out`
   (test renders never overwrite production frames).
 - `render --hash` emits `{"ev":"frame_out","path":…,"sha256":…}` on stderr for every file written, so callers can
   rebuild receipts without re-reading the frames.
 
-### compositor, video & audio (Phase 6)
+### compositor, video & audio
 
 - `"compositor"`: list of post-processing nodes applied in float RGBA after each frame in both engines (`exposure`, `color_balance` lift/gamma/gain, `hue_sat`, `blur` (`radius` px, σ = radius/2: exact separable Gaussian up to 32 px, progressive downsampled above — no radius cap, ~17 ms for radius 200 at 1080p; `glare` uses the same; pixel radii are written for the scene `width` and scale with the rendered width, so `lampiao look` tiles and per-frame `width` covers match the full render), `glare`, `vignette`, `lens_distortion` with chromatic `dispersion`, `sharpen`, `mix_color`).
 - `--video <out.avi|out.y4m>` on `lampiao render`: writes pure-Rust MJPEG `.avi` or YUV4MPEG2 `.y4m` video without ffmpeg.
@@ -571,7 +571,7 @@ static mesh, no skeleton or animation), grass, text (the frame's `body`) and ins
 rain are not exported, nor `flame` (warned). An object's own `emit_k` (animated GLB) becomes a copy of the material
 with that emission strength. Exporting needs a GPU (the scene loads as for rendering, displace included); with nothing
 visible it is an error. Negative scale flips the triangle order in the baked formats. Not exported (a `warn` names the
-material): node graphs (the fixed values go out; baking is item 1.13), height `bump_tex` (glTF only has normal maps),
+material): node graphs (the fixed values go out; bake them first with `lampiao bake`), height `bump_tex` (glTF only has normal maps),
 `box_map`, `tex_scale`, plaster, wet, toon/unlit, subsurface. Re-imported in Blender 5.3 the four formats give the
 same bounds and material values; re-rendered in lampião (`kind: "glb"`) the exported GLB matches the original scene
 in both engines (identical JPEG in raster, ≥ 85 dB in path; test scenes with modifiers, parents, negative scale,

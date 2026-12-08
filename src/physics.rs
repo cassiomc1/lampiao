@@ -1,5 +1,5 @@
-//! Física de corpo rígido (rapier3d), pré-calculada no carregamento: mesmo resultado em qualquer --only/--every.
-//! Suporta corpos `active` (dinâmicos), `passive` (estáticos) e `kinematic` (animados), e juntas
+//! Rigid-body physics (rapier3d), precomputed at load: same result for any --only/--every.
+//! Supports `active` (dynamic), `passive` (static) and `kinematic` (animated) bodies, and joints
 //! (`fixed`, `revolute`, `spherical`, `prismatic`).
 use crate::scene::{Frame, Kind, Prim, Scene};
 use glam::{EulerRot, Quat, Vec3};
@@ -7,7 +7,7 @@ use rapier3d::na::{Quaternion, Translation3, Unit, UnitQuaternion};
 use rapier3d::prelude::*;
 use std::collections::HashMap;
 
-/// pose (posição, Euler XYZ) de cada corpo ativo por quadro (`f`)
+/// pose (position, XYZ Euler) of each active body per frame (`f`)
 pub struct Sim {
     pub poses: HashMap<i64, Vec<(usize, Vec3, Vec3)>>,
     pub active: Vec<usize>,
@@ -53,7 +53,7 @@ fn shape(sc: &Scene, i: usize) -> Option<(SharedShape, Isometry<f32>)> {
     Some(match mesh {
         Prim::Box { size } => (SharedShape::cuboid(size[0] * s.x / 2.0, size[1] * s.y / 2.0, size[2] * s.z / 2.0), iso(None)),
         Prim::Plane { size } => {
-            // placa fina com o topo no plano
+            // thin slab with its top on the plane
             let t = 0.05;
             (SharedShape::cuboid(size[0] * s.x / 2.0, size[1] * s.y / 2.0, t), Isometry::translation(0.0, 0.0, -t))
         }
@@ -67,7 +67,7 @@ fn shape(sc: &Scene, i: usize) -> Option<(SharedShape, Isometry<f32>)> {
         }
         Prim::Raw { .. } | Prim::Obj { .. } | Prim::Ply { .. } | Prim::Stl { .. } | Prim::Usda { .. } | Prim::Fbx { .. } => return None,
         Prim::Cyl { r, r2, h, .. } => {
-            // cilindro do rapier é em Y; o nosso é em Z
+            // rapier's cylinder is along Y; ours is along Z
             let rr = r.max(r2.unwrap_or(*r)) * s.x.max(s.y);
             (SharedShape::cylinder(h * s.z / 2.0, rr), iso(Some(UnitQuaternion::from_axis_angle(&Vector::x_axis(), std::f32::consts::FRAC_PI_2))))
         }
@@ -82,7 +82,7 @@ fn to_iso(loc: Vec3, rot: Vec3) -> Isometry<f32> {
     )
 }
 
-/// Linha do tempo (t, loc, rot) de cada corpo cinemático a partir dos quadros.
+/// Timeline (t, loc, rot) of each kinematic body from the frames.
 fn kinematic_tracks(sc: &Scene, frames: &[Frame], kin: &[usize]) -> HashMap<usize, Vec<(f32, Vec3, Vec3)>> {
     let mut out: HashMap<usize, Vec<(f32, Vec3, Vec3)>> = HashMap::new();
     if kin.is_empty() {
@@ -146,11 +146,11 @@ pub fn simulate(sc: &Scene, frames: &[Frame]) -> Option<Sim> {
         let o = &sc.objects[i];
         let b = o.rigid.as_ref().unwrap();
         if o.parent.is_some() {
-            eprintln!("{{\"ev\":\"warn\",\"msg\":\"física: objeto {} tem pai; use corpos sem pai\"}}", o.name);
+            eprintln!("{{\"ev\":\"warn\",\"msg\":\"physics: object {} has a parent; use bodies without parents\"}}", o.name);
             continue;
         }
         let Some((sh, off)) = shape(sc, i) else {
-            eprintln!("{{\"ev\":\"warn\",\"msg\":\"física: objeto {} sem forma (dê rigid.size ou rigid.radius)\"}}", o.name);
+            eprintln!("{{\"ev\":\"warn\",\"msg\":\"physics: object {} has no shape (give rigid.size or rigid.radius)\"}}", o.name);
             continue;
         };
         let pos = to_iso(Vec3::from(o.loc), Vec3::from(o.rot));
@@ -182,7 +182,7 @@ pub fn simulate(sc: &Scene, frames: &[Frame]) -> Option<Sim> {
     let mut ij = ImpulseJointSet::new();
     for j in &sc.joints {
         let (Some(&ha), Some(&hb)) = (by_obj.get(&j.a), by_obj.get(&j.b)) else {
-            eprintln!("{{\"ev\":\"warn\",\"msg\":\"física: junta ({} ↔ {}) precisa de dois corpos rígidos\"}}", j.a, j.b);
+            eprintln!("{{\"ev\":\"warn\",\"msg\":\"physics: joint ({} ↔ {}) needs two rigid bodies\"}}", j.a, j.b);
             continue;
         };
         let aa = point![j.anchor_a[0], j.anchor_a[1], j.anchor_a[2]];
@@ -203,7 +203,7 @@ pub fn simulate(sc: &Scene, frames: &[Frame]) -> Option<Sim> {
                 jb.build().into()
             }
             other => {
-                eprintln!("{{\"ev\":\"warn\",\"msg\":\"física: tipo de junta desconhecido {}\"}}", other);
+                eprintln!("{{\"ev\":\"warn\",\"msg\":\"physics: unknown joint type {}\"}}", other);
                 continue;
             }
         };
@@ -259,7 +259,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pendulo_revolute_balanca_sem_cair() {
+    fn revolute_pendulum_swings_without_falling() {
         let sc: Scene = serde_json::from_str(r#"{
             "width": 64, "height": 64, "fps": 24,
             "objects": [
@@ -273,14 +273,14 @@ mod tests {
         let frames: Vec<Frame> = (0..=15).map(|f| Frame { f, ..Default::default() }).collect();
         let sim = simulate(&sc, &frames).unwrap();
         let p = sim.poses[&15][0].1;
-        // manteve distância ~1.0 do pivô (0,0,2) e caiu abaixo de z=2
+        // kept a distance of ~1.0 from the pivot (0,0,2) and fell below z=2
         let dist = (p - Vec3::new(0.0, 0.0, 2.0)).length();
         assert!((dist - 1.0).abs() < 0.08, "dist={dist}");
         assert!(p.z < 1.8, "z={}", p.z);
     }
 
     #[test]
-    fn corpo_kinematic_empurra_ativo() {
+    fn kinematic_body_pushes_active_one() {
         let sc: Scene = serde_json::from_str(r#"{
             "width": 64, "height": 64, "fps": 24, "post": {"gravity": 0.0},
             "objects": [
@@ -297,6 +297,6 @@ mod tests {
         }
         let sim = simulate(&sc, &frames).unwrap();
         let p = sim.poses[&12][0].1;
-        assert!(p.x > 0.6, "bola deveria ser empurrada para +x, ficou em {}", p.x);
+        assert!(p.x > 0.6, "the ball should be pushed towards +x, ended at {}", p.x);
     }
 }

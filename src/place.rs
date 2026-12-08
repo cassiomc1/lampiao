@@ -1,6 +1,6 @@
-//! Posicionamento relacional (`place`) e seletores semânticos de arestas/faces (`top`, `sides`, `vertical`, `top_rim`, …).
-//! Inspirado em `forma` (wrong-nebula): elimina cálculos manuais de coordenadas pelo agente e substitui índices inteiros
-//! frágeis por seletores geométricos determinísticos.
+//! Relational placement (`place`) and semantic edge/face selectors (`top`, `sides`, `vertical`, `top_rim`, …).
+//! Inspired by `forma` (wrong-nebula): removes manual coordinate math by the agent and replaces fragile integer
+//! indices with deterministic geometric selectors.
 
 use crate::mesh::{ekey, Mesh};
 use crate::scene::{Kind, Prim, Scene};
@@ -25,22 +25,22 @@ pub struct AlignSpec {
     pub z: Option<AlignMode>,
 }
 
-/// Posicionamento relacional em `Object.place`: apoia e alinha um objeto em relação a outro (nome do objeto alvo).
+/// Relational placement in `Object.place`: rests and aligns an object relative to another (target object name).
 #[derive(Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct PlaceSpec {
-    /// Apoia a base (min Z) deste objeto sobre o topo (max Z) do alvo.
+    /// Rests this object's base (min Z) on the target's top (max Z).
     pub on: Option<String>,
-    /// Encosta o topo (max Z) deste objeto sob a base (min Z) do alvo.
+    /// Puts this object's top (max Z) right under the target's base (min Z).
     pub under: Option<String>,
-    /// Referência para alinhamento quando `on`/`under` não forem usados.
+    /// Reference for alignment when `on`/`under` are not used.
     pub target: Option<String>,
-    /// Alinhamento por eixo (`min` | `center` | `max`) relativo à AABB do alvo.
+    /// Per-axis alignment (`min` | `center` | `max`) relative to the target's AABB.
     #[serde(default)]
     pub align: AlignSpec,
-    /// Folga extra em metros ao longo de Z (positiva afasta do alvo).
+    /// Extra gap in meters along Z (positive moves away from the target).
     #[serde(default)]
     pub gap: f32,
-    /// Deslocamento final somado em world-space após o posicionamento relacional.
+    /// Final world-space offset added after the relational placement.
     #[serde(default)]
     pub offset: [f32; 3],
 }
@@ -146,7 +146,7 @@ fn world_aabb_from_local(loc: [f32; 3], rot: [f32; 3], scale: [f32; 3], lmin: Ve
     (mn, mx)
 }
 
-/// Resolve `Object.place` em ordem topológica, escrevendo o `loc` final em cada objeto.
+/// Resolves `Object.place` in topological order, writing the final `loc` into each object.
 pub fn resolve_placements(sc: &mut Scene, base_dir: &Path) -> Result<()> {
     if !sc.objects.iter().any(|o| o.place.is_some()) {
         return Ok(());
@@ -154,7 +154,7 @@ pub fn resolve_placements(sc: &mut Scene, base_dir: &Path) -> Result<()> {
     let name_to_idx: HashMap<String, usize> =
         sc.objects.iter().enumerate().map(|(i, o)| (o.name.clone(), i)).collect();
 
-    // Ordem topológica (detecta ciclos e alvos ausentes)
+    // Topological order (detects cycles and missing targets)
     let n = sc.objects.len();
     let mut state = vec![0u8; n]; // 0 = unvisited, 1 = visiting, 2 = done
     let mut order = Vec::with_capacity(n);
@@ -170,16 +170,16 @@ pub fn resolve_placements(sc: &mut Scene, base_dir: &Path) -> Result<()> {
             return Ok(());
         }
         if state[i] == 1 {
-            bail!("place: ciclo detectado envolvendo \"{}\"", sc.objects[i].name);
+            bail!("place: cycle detected involving \"{}\"", sc.objects[i].name);
         }
         state[i] = 1;
         if let Some(p) = &sc.objects[i].place {
             if let Some(ref_name) = p.ref_name() {
                 let &ti = name_to_idx
                     .get(ref_name)
-                    .ok_or_else(|| anyhow::anyhow!("place: objeto alvo \"{ref_name}\" não encontrado (referenciado por \"{}\")", sc.objects[i].name))?;
+                    .ok_or_else(|| anyhow::anyhow!("place: target object \"{ref_name}\" not found (referenced by \"{}\")", sc.objects[i].name))?;
                 if ti == i {
-                    bail!("place: objeto \"{}\" não pode referenciar a si mesmo", sc.objects[i].name);
+                    bail!("place: object \"{}\" cannot reference itself", sc.objects[i].name);
                 }
                 dfs(ti, sc, name_to_idx, state, order)?;
             }
@@ -255,9 +255,9 @@ pub fn resolve_placements(sc: &mut Scene, base_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-// ------------------------------------------------------------------ seletores semânticos de arestas/faces
+// ------------------------------------------------------------------ semantic edge/face selectors
 
-/// Seletor semântico geométrico (substitui índices inteiros frágeis em `bevel` / `crease`).
+/// Semantic geometric selector (replaces fragile integer indices in `bevel` / `crease`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Selector {
     All,
@@ -282,13 +282,13 @@ impl Selector {
             "bottom_rim" => Ok(Self::BottomRim),
             "outer_rim" => Ok(Self::OuterRim),
             other => bail!(
-                "seletor semântico inválido \"{other}\" (use: all, top, bottom, sides, vertical, top_rim, bottom_rim, outer_rim)"
+                "invalid semantic selector \"{other}\" (use: all, top, bottom, sides, vertical, top_rim, bottom_rim, outer_rim)"
             ),
         }
     }
 }
 
-/// Retorna o conjunto de arestas (`ekey(u, v)`) que casam com o seletor semântico dado.
+/// Returns the set of edges (`ekey(u, v)`) matching the given semantic selector.
 pub fn select_edges(m: &Mesh, sel: Selector) -> HashSet<(u32, u32)> {
     let mut out = HashSet::new();
     if m.pos.is_empty() || m.faces.is_empty() {

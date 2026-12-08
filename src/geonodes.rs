@@ -1,6 +1,6 @@
-//! Geometry Nodes (Fase 5 — itens 5.1–5.7 e 1.14 do PLANO):
-//! grafo JSON avaliado na CPU sobre `Mesh`, nuvens de pontos, curvas 3D e instâncias.
-//! Ativado via modificador `{"type": "nodes", "nodes": {...}, "out": "nome_do_no"}`.
+//! Geometry Nodes:
+//! a JSON graph evaluated on the CPU over `Mesh`, point clouds, 3D curves and instances.
+//! Enabled through the modifier `{"type": "nodes", "nodes": {...}, "out": "node_name"}`.
 
 use crate::mesh::{Face, Mesh};
 use crate::pathcurve::{CurvePtIn, PathCurve};
@@ -28,7 +28,7 @@ impl Geo {
     fn into_mesh(self) -> anyhow::Result<Mesh> {
         match self {
             Geo::Mesh(m) => Ok(m),
-            _ => bail!("geonodes: saída precisa ser uma malha (use curve_to_mesh ou instance_on_points)"),
+            _ => bail!("geonodes: the output must be a mesh (use curve_to_mesh or instance_on_points)"),
         }
     }
 }
@@ -180,7 +180,7 @@ fn transform_mesh(m: &Mesh, xf: Mat4) -> Mesh {
     out
 }
 
-/// Extruda todas as faces (ou as com normal.z >= min_nz) ao longo de sua normal (item 1.14 / 5.2).
+/// Extrudes every face (or those with normal.z >= min_nz) along its normal.
 fn extrude_faces(m: &Mesh, offset: f32, scale: f32) -> Mesh {
     let mut out = Mesh::default();
     for f in &m.faces {
@@ -201,7 +201,7 @@ fn extrude_faces(m: &Mesh, offset: f32, scale: f32) -> Mesh {
         let st = out.corner_vert.len() as u32;
         for k in 0..n as u32 { push_corner(&mut out, t0 + k, m.corner_uv[s + k as usize]); }
         out.faces.push(Face { start: st, len: n as u32, mat: f.mat, smooth: f.smooth });
-        // paredes laterais
+        // side walls
         for k in 0..n as u32 {
             let kn = (k + 1) % n as u32;
             let sw = out.corner_vert.len() as u32;
@@ -217,13 +217,13 @@ fn extrude_faces(m: &Mesh, offset: f32, scale: f32) -> Mesh {
     out
 }
 
-/// Inset de faces (item 1.14 / 5.2).
+/// Face inset.
 fn inset_faces(m: &Mesh, thickness: f32, depth: f32) -> Mesh {
     let sc = (1.0 - thickness.clamp(0.01, 0.95)).max(0.05);
     extrude_faces(m, depth, sc)
 }
 
-/// Espalha pontos aleatórios determinísticos na superfície da malha (`distribute_points_on_faces`, 5.3).
+/// Scatters deterministic random points on the mesh surface (`distribute_points_on_faces`).
 fn distribute_points(m: &Mesh, count: u32, seed: u32, min_dist: f32) -> PointCloud {
     let mut tris: Vec<(Vec3, Vec3, Vec3, Vec3, f32)> = Vec::new();
     let mut total_area = 0.0f32;
@@ -268,10 +268,10 @@ fn distribute_points(m: &Mesh, count: u32, seed: u32, min_dist: f32) -> PointClo
     pc
 }
 
-/// Varre um perfil circular ao longo de uma `PathCurve` (`curve_to_mesh`, 5.4). `miter_limit` (opcional) liga o
-/// miter scale da Blender 5.3: nas dobras, a seção é esticada ao longo da bissetriz pelo fator
-/// `min(sqrt(2/(1+cos_turn)), limite)` (`curve_to_mesh_convert.cc`), o que mantém a espessura do tubo visualmente
-/// constante; sem ele, o comportamento é o de antes (seção circular pura).
+/// Sweeps a circular profile along a `PathCurve` (`curve_to_mesh`). `miter_limit` (optional) turns on
+/// Blender 5.3's miter scale: at bends the section is stretched along the bisector by the factor
+/// `min(sqrt(2/(1+cos_turn)), limit)` (`curve_to_mesh_convert.cc`), which keeps the tube thickness visually
+/// constant; without it, the behavior is the previous one (pure circular section).
 fn curve_to_mesh(curve: &PathCurve, radius: f32, sides: u32, steps: u32, caps: bool, miter_limit: Option<f32>) -> Mesh {
     let sides = sides.clamp(3, 64) as usize;
     let steps = steps.clamp(2, 256) as usize;
@@ -285,7 +285,7 @@ fn curve_to_mesh(curve: &PathCurve, radius: f32, sides: u32, steps: u32, caps: b
         let n = s.normal.normalize_or_zero();
         let b = t.cross(n).normalize_or_zero();
         let rad = radius * s.radius;
-        // miter scale: fator e bissetriz desta seção, a partir das direções de entrada e saída
+        // miter scale: factor and bisector of this section, from the incoming and outgoing directions
         let mut miter = (1.0f32, Vec3::ZERO);
         if let Some(limit) = miter_limit {
             let (up_, un_) = if curve.cyclic {
@@ -349,7 +349,7 @@ fn curve_to_mesh(curve: &PathCurve, radius: f32, sides: u32, steps: u32, caps: b
     out
 }
 
-/// Avalia um grafo de Geometry Nodes sobre a malha de entrada `input`.
+/// Evaluates a Geometry Nodes graph over the input mesh `input`.
 pub fn eval_graph(input: &Mesh, nodes: &BTreeMap<String, Value>, out_name: &str) -> anyhow::Result<Mesh> {
     let mut cache: HashMap<String, Geo> = HashMap::new();
     let mut attrs: HashMap<String, Vec<f32>> = HashMap::new();
@@ -366,12 +366,12 @@ pub fn eval_graph(input: &Mesh, nodes: &BTreeMap<String, Value>, out_name: &str)
         if let Some(g) = cache.get(name) {
             return Ok(g.clone());
         }
-        ensure!(visiting.insert(name.to_string()), "geonodes: ciclo envolvendo nó \"{name}\"");
-        let spec = nodes.get(name).ok_or_else(|| anyhow!("geonodes: nó \"{name}\" não encontrado"))?;
-        let ty = spec.get("type").and_then(|x| x.as_str()).ok_or_else(|| anyhow!("geonodes: nó \"{name}\" sem campo \"type\""))?;
+        ensure!(visiting.insert(name.to_string()), "geonodes: cycle involving node \"{name}\"");
+        let spec = nodes.get(name).ok_or_else(|| anyhow!("geonodes: node \"{name}\" not found"))?;
+        let ty = spec.get("type").and_then(|x| x.as_str()).ok_or_else(|| anyhow!("geonodes: node \"{name}\" has no \"type\" field"))?;
 
         let get_mesh = |key: &str, cache: &mut HashMap<String, Geo>, attrs: &mut HashMap<String, Vec<f32>>, visiting: &mut HashSet<String>| -> anyhow::Result<Mesh> {
-            let link = spec.get(key).and_then(|x| x.as_str()).ok_or_else(|| anyhow!("geonodes.{name}: falta entrada \"{key}\""))?;
+            let link = spec.get(key).and_then(|x| x.as_str()).ok_or_else(|| anyhow!("geonodes.{name}: missing input \"{key}\""))?;
             eval_node(link, input, nodes, cache, attrs, visiting)?.into_mesh()
         };
 
@@ -424,10 +424,10 @@ pub fn eval_graph(input: &Mesh, nodes: &BTreeMap<String, Value>, out_name: &str)
                 Geo::Mesh(m)
             }
             "join" => {
-                let arr = spec.get("geometries").and_then(|x| x.as_array()).ok_or_else(|| anyhow!("geonodes.{name}: falta lista \"geometries\""))?;
+                let arr = spec.get("geometries").and_then(|x| x.as_array()).ok_or_else(|| anyhow!("geonodes.{name}: missing \"geometries\" list"))?;
                 let mut ms = Vec::new();
                 for item in arr {
-                    let link = item.as_str().ok_or_else(|| anyhow!("geonodes.{name}: item de geometries deve ser nome de nó"))?;
+                    let link = item.as_str().ok_or_else(|| anyhow!("geonodes.{name}: a geometries item must be a node name"))?;
                     ms.push(eval_node(link, input, nodes, cache, attrs, visiting)?.into_mesh()?);
                 }
                 Geo::Mesh(join_meshes(&ms))
@@ -514,9 +514,9 @@ pub fn eval_graph(input: &Mesh, nodes: &BTreeMap<String, Value>, out_name: &str)
                 Geo::Points(distribute_points(&m, count, seed, min_dist))
             }
             "instance_on_points" => {
-                let pts_link = spec.get("points").and_then(|x| x.as_str()).ok_or_else(|| anyhow!("geonodes.{name}: falta \"points\""))?;
+                let pts_link = spec.get("points").and_then(|x| x.as_str()).ok_or_else(|| anyhow!("geonodes.{name}: missing \"points\""))?;
                 let Geo::Points(pc) = eval_node(pts_link, input, nodes, cache, attrs, visiting)? else {
-                    bail!("geonodes.{name}: entrada \"points\" precisa ser uma nuvem de pontos");
+                    bail!("geonodes.{name}: input \"points\" must be a point cloud");
                 };
                 let inst = get_mesh("instance", cache, attrs, visiting)?;
                 let base_sc = v3_opt(spec, "scale", [1.0; 3]);
@@ -562,9 +562,9 @@ pub fn eval_graph(input: &Mesh, nodes: &BTreeMap<String, Value>, out_name: &str)
                 Geo::Curve(PathCurve::from_input(&pts, false, 8)?)
             }
             "curve_to_mesh" => {
-                let c_link = spec.get("curve").and_then(|x| x.as_str()).ok_or_else(|| anyhow!("geonodes.{name}: falta \"curve\""))?;
+                let c_link = spec.get("curve").and_then(|x| x.as_str()).ok_or_else(|| anyhow!("geonodes.{name}: missing \"curve\""))?;
                 let Geo::Curve(c) = eval_node(c_link, input, nodes, cache, attrs, visiting)? else {
-                    bail!("geonodes.{name}: entrada \"curve\" precisa ser uma curva");
+                    bail!("geonodes.{name}: input \"curve\" must be a curve");
                 };
                 Geo::Mesh(curve_to_mesh(&c, f_opt(spec, "radius", 0.08), u_opt(spec, "sides", 12), u_opt(spec, "steps", 32), b_opt(spec, "caps", true),
                     spec.get("miter_scale").and_then(|x| x.as_f64()).map(|x| x as f32)))
@@ -584,7 +584,7 @@ pub fn eval_graph(input: &Mesh, nodes: &BTreeMap<String, Value>, out_name: &str)
                 }
                 Geo::Mesh(join_meshes(&acc))
             }
-            other => bail!("geonodes: tipo de nó desconhecido \"{other}\" em \"{name}\""),
+            other => bail!("geonodes: unknown node type \"{other}\" in \"{name}\""),
         };
         visiting.remove(name);
         cache.insert(name.to_string(), res.clone());
@@ -599,24 +599,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn geonodes_terreno_scatter_instancias_e_espiral() {
+    fn geonodes_terrain_scatter_instances_and_spiral() {
         let nodes: BTreeMap<String, Value> = serde_json::from_str(r#"{
-            "terreno_base": {"type": "grid", "size_x": 4.0, "size_y": 4.0, "vertices_x": 12, "vertices_y": 12},
-            "terreno": {"type": "set_position", "geometry": "terreno_base", "noise_strength": 0.4, "noise_scale": 1.2},
-            "pts": {"type": "distribute_points_on_faces", "mesh": "terreno", "count": 15, "seed": 3, "min_dist": 0.3},
-            "pedra": {"type": "uv_sphere", "radius": 0.12, "segments": 8},
-            "pedras": {"type": "instance_on_points", "points": "pts", "instance": "pedra", "scale_rand": 0.3},
-            "espiral_c": {"type": "curve_spiral", "turns": 2.0, "height": 1.2, "resolution": 24},
-            "espiral_m": {"type": "curve_to_mesh", "curve": "espiral_c", "radius": 0.06, "sides": 8, "steps": 24},
-            "tudo": {"type": "join", "geometries": ["terreno", "pedras", "espiral_m"]}
+            "terrain_base": {"type": "grid", "size_x": 4.0, "size_y": 4.0, "vertices_x": 12, "vertices_y": 12},
+            "terrain": {"type": "set_position", "geometry": "terrain_base", "noise_strength": 0.4, "noise_scale": 1.2},
+            "pts": {"type": "distribute_points_on_faces", "mesh": "terrain", "count": 15, "seed": 3, "min_dist": 0.3},
+            "rock": {"type": "uv_sphere", "radius": 0.12, "segments": 8},
+            "rocks": {"type": "instance_on_points", "points": "pts", "instance": "rock", "scale_rand": 0.3},
+            "spiral_c": {"type": "curve_spiral", "turns": 2.0, "height": 1.2, "resolution": 24},
+            "spiral_m": {"type": "curve_to_mesh", "curve": "spiral_c", "radius": 0.06, "sides": 8, "steps": 24},
+            "all": {"type": "join", "geometries": ["terrain", "rocks", "spiral_m"]}
         }"#).unwrap();
-        let out = eval_graph(&Mesh::default(), &nodes, "tudo").unwrap();
+        let out = eval_graph(&Mesh::default(), &nodes, "all").unwrap();
         assert!(out.faces.len() > 300, "faces={}", out.faces.len());
         out.validate().unwrap();
     }
 
     #[test]
-    fn geonodes_extrude_repeat_e_erro_de_ciclo() {
+    fn geonodes_extrude_repeat_and_cycle_error() {
         let nodes: BTreeMap<String, Value> = serde_json::from_str(r#"{
             "c": {"type": "cube", "size": [0.4, 0.4, 0.2]},
             "e": {"type": "extrude", "geometry": "c", "offset": 0.15, "scale": 0.7},
@@ -635,7 +635,7 @@ mod tests {
 }
 
 #[test]
-fn curve_to_mesh_miter_estica_a_secao_na_dobra() {
+fn curve_to_mesh_miter_stretches_the_section_at_the_bend() {
     let c = PathCurve::from_input(
         &[
             CurvePtIn::Simple([0.0, 0.0, 0.0]),
@@ -649,7 +649,7 @@ fn curve_to_mesh_miter_estica_a_secao_na_dobra() {
     let plain = curve_to_mesh(&c, 0.05, 8, 16, false, None);
     let miter = curve_to_mesh(&c, 0.05, 8, 16, false, Some(4.0));
     assert_eq!(plain.pos.len(), miter.pos.len());
-    // mede o raio efetivo dos vértices na dobra (janela aperta: só o anel que cai no vértice)
+    // measure the effective radius of the vertices at the bend (tight window: only the ring at the vertex)
     let bend = Vec3::new(1.0, 0.0, 0.0);
     let near = |mesh: &Mesh| -> f32 {
         mesh.pos.iter()
@@ -657,10 +657,10 @@ fn curve_to_mesh_miter_estica_a_secao_na_dobra() {
             .map(|p| (Vec3::from(*p) - bend).length())
             .fold(0.0f32, f32::max)
     };
-    // na dobra, a seção estica ao longo da bissetriz (fator √(2/(1+cos_turn)) > 1)
+    // at the bend, the section stretches along the bisector (factor √(2/(1+cos_turn)) > 1)
     let (mp, mm) = (near(&plain), near(&miter));
     assert!(mm > mp + 1e-3, "miter {mm} vs plain {mp}");
     assert!(mm > 0.05 * 1.02);
-    // e na ponta reta (primeiro anel) nada muda
+    // and at the straight tip (first ring) nothing changes
     assert_eq!(&plain.pos[..8], &miter.pos[..8]);
 }

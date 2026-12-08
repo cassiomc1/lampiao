@@ -1,11 +1,11 @@
-//! Avaliação da saída `height` de um grafo de material por vértice, na GPU (para o modificador `displace`, item 1.4).
-//! O mesmo WGSL gerado que os dois motores usam roda num compute shader, então a altura do `displace` e a do relevo
-//! do material vêm da mesma função. Só é montado quando a cena tem `displace`.
+//! Per-vertex evaluation of a material graph's `height` output on the GPU (for the `displace` modifier).
+//! The same generated WGSL both engines use runs in a compute shader, so the `displace` height and the material's
+//! bump come from the same function. Only built when the scene has `displace`.
 
 use crate::gpu::Gpu;
 use wgpu::util::DeviceExt;
 
-/// Entrada de um vértice: coordenadas no espaço do objeto.
+/// One vertex input: object-space coordinates.
 #[derive(Clone, Copy, Debug)]
 pub struct HIn {
     pub gen: glam::Vec3,
@@ -24,7 +24,7 @@ pub fn src(graphs: &str) -> String {
 @group(0) @binding(4) var h_extra: texture_2d<f32>;
 @group(0) @binding(5) var h_bump: texture_2d<f32>;
 @group(0) @binding(6) var h_samp: sampler;
-@group(0) @binding(7) var<storage, read> ngp: array<vec4f>;   // entradas animadas dos grafos (valores da cena)
+@group(0) @binding(7) var<storage, read> ngp: array<vec4f>;   // animated graph inputs (scene values)
 fn n_img(slot: u32, uv: vec2f, lk: u32, c: NCtx) -> vec4f {{
     if (slot == 1u) {{ return textureSampleLevel(h_extra, h_samp, uv, 0.0); }}
     if (slot == 2u) {{ return textureSampleLevel(h_bump, h_samp, uv, 0.0); }}
@@ -61,10 +61,10 @@ fn main(@builtin(global_invocation_id) g: vec3u) {{
     )
 }
 
-/// Grupos de 64 por linha do despacho (limite de 65535 grupos por dimensão).
+/// Groups of 64 per dispatch row (limit of 65535 groups per dimension).
 const ROW: u32 = 65535;
 const STRIDE: u32 = ROW * 64;
-/// Vértices por despacho (buffer de entrada de 48 MB).
+/// Vertices per dispatch (48 MB input buffer).
 const CHUNK: usize = 1 << 20;
 
 pub struct HeightEval {
@@ -75,7 +75,7 @@ pub struct HeightEval {
 }
 
 impl HeightEval {
-    /// `ngp`: valores das entradas animadas dos grafos (o deslocamento usa os da cena, avaliados no carregamento)
+    /// `ngp`: values of the graphs' animated inputs (displacement uses the scene's, evaluated at load)
     pub fn new(gpu: &Gpu, graphs: &str, ngp: &[[f32; 4]]) -> HeightEval {
         let dev = &gpu.dev;
         let sm = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("height"), source: wgpu::ShaderSource::Wgsl(src(graphs).into()) });
@@ -122,7 +122,7 @@ impl HeightEval {
         HeightEval { pipe, bgl, samp, ngp }
     }
 
-    /// Altura do grafo `id` em cada vértice. `tex`: texturas do material (albedo, emissão, relevo), como no raster.
+    /// Height of graph `id` at each vertex. `tex`: material textures (albedo, emission, bump), as in raster.
     pub fn eval(&self, gpu: &Gpu, id: u32, tex: [&wgpu::TextureView; 3], inp: &[HIn]) -> Vec<f32> {
         let mut out = Vec::with_capacity(inp.len());
         for ch in inp.chunks(CHUNK) {
@@ -184,7 +184,7 @@ mod tests {
     use wgpu::naga;
 
     #[test]
-    fn shader_valida_com_grafo() {
+    fn shader_validates_with_a_graph() {
         let m: crate::scene::Material = serde_json::from_str(
             r#"{"nodes": {"t": {"type": "coord"}, "s": {"type": "separate", "vector": "t.generated"}, "n": {"type": "noise", "vector": "t.object"},
                 "i": {"type": "image"}}, "out": {"height": "s.x", "base": "i"}, "albedo_tex": "x.png"}"#,
@@ -203,10 +203,10 @@ mod gpu_tests {
     use super::*;
     use glam::{Vec2, Vec3};
 
-    /// Precisa de GPU: `cargo test --release -- --ignored altura_na_gpu`.
+    /// Needs a GPU: `cargo test --release -- --ignored height_on_gpu`.
     #[test]
     #[ignore]
-    fn altura_na_gpu() {
+    fn height_on_gpu() {
         let mats: Vec<(String, crate::scene::Material)> = vec![
             ("a".into(), serde_json::from_str(r#"{"nodes": {"t": {"type": "coord"}, "s": {"type": "separate", "vector": "t.generated"},
                 "u": {"type": "separate", "vector": "t.uv"}, "m": {"type": "math", "op": "add", "a": "s.x", "b": "u.y"}}, "out": {"height": "m"}}"#).unwrap()),

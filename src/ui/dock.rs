@@ -1,5 +1,5 @@
-//! Dock inferior retrátil (Fase G6): Timeline + Curvas Bezier (`anim`), Editor de Nós,
-//! Sequencer & Áudio (`lampiao edit`), JSON & Console ao vivo, e diálogos integrados de Render / Vídeo / Bake / Export.
+//! Collapsible bottom dock: Timeline + Bézier curves (`anim`), Node Editor,
+//! Sequencer & Audio (`lampiao edit`), live JSON & Console, and built-in Render / Video / Bake / Export dialogs.
 use crate::ui::node_editor::NodeEditorState;
 use crate::ui::state::SceneDoc;
 use crate::ui::theme;
@@ -34,7 +34,7 @@ pub struct DockState {
     pub seq_srt_path: String,
     pub json_buf: String,
     pub json_dirty: bool,
-    // Diálogos integrados
+    // Built-in dialogs
     pub show_render_dialog: bool,
     pub render_out_dir: String,
     pub render_video_file: String,
@@ -56,8 +56,8 @@ impl Default for DockState {
             playing: false,
             node_editor: NodeEditorState::default(),
             seq_clips: vec![
-                SeqClipUi { kind: "sequence".into(), label: "Render Principal".into(), start: 0.0, duration: 5.0, transition: "fade_in".into() },
-                SeqClipUi { kind: "text".into(), label: "Título".into(), start: 0.5, duration: 2.5, transition: "none".into() },
+                SeqClipUi { kind: "sequence".into(), label: "Main Render".into(), start: 0.0, duration: 5.0, transition: "fade_in".into() },
+                SeqClipUi { kind: "text".into(), label: "Title".into(), start: 0.5, duration: 2.5, transition: "none".into() },
             ],
             seq_srt_path: String::new(),
             json_buf: String::new(),
@@ -79,9 +79,9 @@ impl DockState {
     pub fn show(&mut self, ui: &mut egui::Ui, doc: &mut SceneDoc, selected_obj: Option<usize>) -> bool {
         let mut frame_changed = false;
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.tab, DockTab::Timeline, "Timeline & Curvas");
-            ui.selectable_value(&mut self.tab, DockTab::Nodes, "Nós (Shader / Geo)");
-            ui.selectable_value(&mut self.tab, DockTab::Sequencer, "Sequencer & Áudio");
+            ui.selectable_value(&mut self.tab, DockTab::Timeline, "Timeline & Curves");
+            ui.selectable_value(&mut self.tab, DockTab::Nodes, "Nodes (Shader / Geo)");
+            ui.selectable_value(&mut self.tab, DockTab::Sequencer, "Sequencer & Audio");
             ui.selectable_value(&mut self.tab, DockTab::Console, "JSON & Console");
         });
         ui.separator();
@@ -106,20 +106,20 @@ impl DockState {
     fn show_timeline(&mut self, ui: &mut egui::Ui, doc: &mut SceneDoc, selected_obj: Option<usize>) -> bool {
         let mut changed = false;
         ui.horizontal(|ui| {
-            if ui.button(if self.playing { "⏸ Pausar" } else { "▶ Reproduzir" }).clicked() {
+            if ui.button(if self.playing { "⏸ Pause" } else { "▶ Play" }).clicked() {
                 self.playing = !self.playing;
             }
             if ui.button("⏮").clicked() {
                 self.current_frame = self.frame_start;
                 changed = true;
             }
-            ui.label("Quadro:");
+            ui.label("Frame:");
             if ui.add(egui::DragValue::new(&mut self.current_frame).range(self.frame_start..=self.frame_end)).changed() {
                 changed = true;
             }
-            ui.label("Início:");
+            ui.label("Start:");
             ui.add(egui::DragValue::new(&mut self.frame_start).range(0..=10000));
-            ui.label("Fim:");
+            ui.label("End:");
             ui.add(egui::DragValue::new(&mut self.frame_end).range(1..=10000));
             ui.separator();
             if let Some(idx) = selected_obj {
@@ -138,7 +138,7 @@ impl DockState {
             }
         });
 
-        // Régua de quadros + visualização de keyframes e curvas `anim`
+        // Frame ruler + display of keyframes and `anim` curves
         let avail = ui.available_size();
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail.x.max(200.0), avail.y.max(90.0)), egui::Sense::click_and_drag());
         let p = ui.painter_at(rect);
@@ -153,7 +153,7 @@ impl DockState {
             }
         }
 
-        // Marcações de quadros
+        // Frame marks
         let step = ((span / 12.0).ceil() as u32).max(1);
         let mut f = self.frame_start;
         while f <= self.frame_end {
@@ -163,7 +163,7 @@ impl DockState {
             f = f.saturating_add(step);
         }
 
-        // Keyframes de `anim`
+        // `anim` keyframes
         if let Some(anims) = doc.root.get("anim").and_then(|v| v.as_array()) {
             for (ci, curve) in anims.iter().enumerate() {
                 let y = rect.top() + 24.0 + (ci as f32 * 18.0);
@@ -187,7 +187,7 @@ impl DockState {
             }
         }
 
-        // Playhead atual
+        // Current playhead
         let cur_x = rect.left() + ((self.current_frame.saturating_sub(self.frame_start)) as f32 / span) * rect.width();
         p.line_segment([Pos2::new(cur_x, rect.top()), Pos2::new(cur_x, rect.bottom())], Stroke::new(2.0_f32, theme::ACCENT));
         changed
@@ -195,14 +195,14 @@ impl DockState {
 
     fn show_sequencer(&mut self, ui: &mut egui::Ui, doc: &mut SceneDoc) {
         ui.horizontal(|ui| {
-            if ui.button("+ Clipe Vídeo/Seq").clicked() {
+            if ui.button("+ Video/Seq Clip").clicked() {
                 let start = self.seq_clips.last().map(|c| c.start + c.duration).unwrap_or(0.0);
-                self.seq_clips.push(SeqClipUi { kind: "sequence".into(), label: format!("Clipe {}", self.seq_clips.len()), start, duration: 3.0, transition: "fade_in".into() });
+                self.seq_clips.push(SeqClipUi { kind: "sequence".into(), label: format!("Clip {}", self.seq_clips.len()), start, duration: 3.0, transition: "fade_in".into() });
             }
-            if ui.button("+ Texto").clicked() {
+            if ui.button("+ Text").clicked() {
                 self.seq_clips.push(SeqClipUi { kind: "text".into(), label: "Legenda".into(), start: 0.0, duration: 2.0, transition: "none".into() });
             }
-            if ui.button("+ Trilha Áudio").clicked() {
+            if ui.button("+ Audio Track").clicked() {
                 doc.push_undo();
                 if !doc.root.get("audio").map(|v| v.is_array()).unwrap_or(false) {
                     doc.root["audio"] = json!([]);
@@ -219,7 +219,7 @@ impl DockState {
                 ui.horizontal(|ui| {
                     ui.label(format!("#{i} [{}]", c.kind));
                     ui.add(egui::TextEdit::singleline(&mut c.label).desired_width(120.0));
-                    ui.label("Início (s):");
+                    ui.label("Start (s):");
                     ui.add(egui::DragValue::new(&mut c.start).speed(0.1).range(0.0..=600.0));
                     ui.label("Dur (s):");
                     ui.add(egui::DragValue::new(&mut c.duration).speed(0.1).range(0.1..=600.0));
@@ -240,7 +240,7 @@ impl DockState {
             if let Some(aud) = doc.root.get("audio").and_then(|v| v.as_array()) {
                 if !aud.is_empty() {
                     ui.separator();
-                    ui.label(format!("Trilhas de áudio na cena: {}", aud.len()));
+                    ui.label(format!("Audio tracks in the scene: {}", aud.len()));
                 }
             }
         });
@@ -249,12 +249,12 @@ impl DockState {
     fn show_console(&mut self, ui: &mut egui::Ui, doc: &mut SceneDoc) {
         ui.columns(2, |cols| {
             cols[0].horizontal(|ui| {
-                ui.label("scene.json ao vivo");
-                if ui.button("Recarregar texto").clicked() || self.json_buf.is_empty() {
+                ui.label("live scene.json");
+                if ui.button("Reload text").clicked() || self.json_buf.is_empty() {
                     self.json_buf = serde_json::to_string_pretty(&doc.root).unwrap_or_default();
                     self.json_dirty = false;
                 }
-                if ui.button("Aplicar JSON").clicked() {
+                if ui.button("Apply JSON").clicked() {
                     match serde_json::from_str::<serde_json::Value>(&self.json_buf) {
                         Ok(val) => match serde_json::from_value::<crate::scene::Scene>(val.clone()) {
                             Ok(_) => {
@@ -264,9 +264,9 @@ impl DockState {
                                 doc.last_error = None;
                                 self.json_dirty = false;
                             }
-                            Err(e) => doc.last_error = Some(format!("Erro de esquema: {e}")),
+                            Err(e) => doc.last_error = Some(format!("Schema error: {e}")),
                         },
-                        Err(e) => doc.last_error = Some(format!("JSON inválido: {e}")),
+                        Err(e) => doc.last_error = Some(format!("Invalid JSON: {e}")),
                     }
                 }
             });
@@ -276,7 +276,7 @@ impl DockState {
                 }
             });
 
-            cols[1].label("Eventos & Logs");
+            cols[1].label("Events & Logs");
             if let Some(err) = &doc.last_error {
                 cols[1].colored_label(theme::ERR_RED, err);
             }
@@ -288,21 +288,21 @@ impl DockState {
         });
     }
 
-    /// Mostra diálogos modais integrados de Render / Vídeo, Bake e Export.
+    /// Shows the built-in modal Render / Video, Bake and Export dialogs.
     pub fn show_dialogs(&mut self, ctx: &egui::Context, doc: &mut SceneDoc, selected_obj: Option<usize>) {
         if self.show_render_dialog {
             let mut open = self.show_render_dialog;
-            egui::Window::new("Render / Vídeo").open(&mut open).resizable(false).show(ctx, |ui| {
+            egui::Window::new("Render / Video").open(&mut open).resizable(false).show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Pasta de saída:");
+                    ui.label("Output folder:");
                     ui.text_edit_singleline(&mut self.render_out_dir);
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Vídeo (.avi/.y4m opcional):");
+                    ui.label("Video (optional .avi/.y4m):");
                     ui.text_edit_singleline(&mut self.render_video_file);
                 });
                 ui.horizontal(|ui| {
-                    if ui.button("Iniciar Render").clicked() {
+                    if ui.button("Start Render").clicked() {
                         let tmp_sc = std::env::temp_dir().join("lampiao_ui_render_scene.json");
                         let tmp_fr = std::env::temp_dir().join("lampiao_ui_render_frames.jsonl");
                         if let Ok(s) = serde_json::to_string_pretty(&doc.root) {
@@ -316,13 +316,13 @@ impl DockState {
                                 cmd.arg("--video").arg(self.render_video_file.trim());
                             }
                             match cmd.spawn() {
-                                Ok(_) => doc.log(format!("Render iniciado em '{}'", self.render_out_dir)),
-                                Err(e) => doc.last_error = Some(format!("Erro ao iniciar render: {e}")),
+                                Ok(_) => doc.log(format!("Render started in '{}'", self.render_out_dir)),
+                                Err(e) => doc.last_error = Some(format!("Error starting the render: {e}")),
                             }
                         }
                         self.show_render_dialog = false;
                     }
-                    if ui.button("Cancelar").clicked() {
+                    if ui.button("Cancel").clicked() {
                         self.show_render_dialog = false;
                     }
                 });
@@ -332,8 +332,8 @@ impl DockState {
 
         if self.show_bake_dialog {
             let mut open = self.show_bake_dialog;
-            egui::Window::new("Bake de Textura UV").open(&mut open).resizable(false).show(ctx, |ui| {
-                egui::ComboBox::from_label("Passe")
+            egui::Window::new("UV Texture Bake").open(&mut open).resizable(false).show(ctx, |ui| {
+                egui::ComboBox::from_label("Pass")
                     .selected_text(&self.bake_pass)
                     .show_ui(ui, |ui| {
                         for p in ["albedo", "normal", "ao", "rough", "emit"] {
@@ -341,14 +341,14 @@ impl DockState {
                         }
                     });
                 ui.horizontal(|ui| {
-                    ui.label("Resolução:");
+                    ui.label("Resolution:");
                     ui.add(egui::DragValue::new(&mut self.bake_size).range(128..=4096));
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Arquivo PNG:");
+                    ui.label("PNG file:");
                     ui.text_edit_singleline(&mut self.bake_out);
                 });
-                if ui.button("Executar Bake").clicked() {
+                if ui.button("Run Bake").clicked() {
                     let tmp_sc = std::env::temp_dir().join("lampiao_ui_bake_scene.json");
                     if let Ok(s) = serde_json::to_string_pretty(&doc.root) {
                         let _ = std::fs::write(&tmp_sc, s);
@@ -358,8 +358,8 @@ impl DockState {
                             .args(["bake", tmp_sc.to_str().unwrap_or(""), "--object", &obj_arg, "--pass", &self.bake_pass, "--size", &self.bake_size.to_string(), "--out", &self.bake_out])
                             .spawn()
                         {
-                            Ok(_) => doc.log(format!("Bake '{}' iniciado → {}", self.bake_pass, self.bake_out)),
-                            Err(e) => doc.last_error = Some(format!("Erro no bake: {e}")),
+                            Ok(_) => doc.log(format!("Bake '{}' started → {}", self.bake_pass, self.bake_out)),
+                            Err(e) => doc.last_error = Some(format!("Bake error: {e}")),
                         }
                     }
                     self.show_bake_dialog = false;
@@ -370,10 +370,10 @@ impl DockState {
 
         if self.show_export_dialog {
             let mut open = self.show_export_dialog;
-            egui::Window::new("Exportar Cena 3D").open(&mut open).resizable(false).show(ctx, |ui| {
-                ui.label("Extensões: .glb, .obj, .ply, .stl");
+            egui::Window::new("Export 3D Scene").open(&mut open).resizable(false).show(ctx, |ui| {
+                ui.label("Extensions: .glb, .obj, .ply, .stl");
                 ui.text_edit_singleline(&mut self.export_out);
-                if ui.button("Exportar").clicked() {
+                if ui.button("Export").clicked() {
                     let tmp_sc = std::env::temp_dir().join("lampiao_ui_export_scene.json");
                     if let Ok(s) = serde_json::to_string_pretty(&doc.root) {
                         let _ = std::fs::write(&tmp_sc, s);
@@ -382,8 +382,8 @@ impl DockState {
                             .args(["export", tmp_sc.to_str().unwrap_or(""), "--out", &self.export_out, "--frame", &self.current_frame.to_string()])
                             .spawn()
                         {
-                            Ok(_) => doc.log(format!("Exportação iniciada → {}", self.export_out)),
-                            Err(e) => doc.last_error = Some(format!("Erro na exportação: {e}")),
+                            Ok(_) => doc.log(format!("Export started → {}", self.export_out)),
+                            Err(e) => doc.last_error = Some(format!("Export error: {e}")),
                         }
                     }
                     self.show_export_dialog = false;

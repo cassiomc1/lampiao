@@ -2,7 +2,7 @@
 name = "lampiao-montador"
 version = "0.1.0"
 edition = "2021"
-description = "Montador nativo de vídeo do lampião: H.264 via VideoToolbox, AAC via AudioToolbox, mux MP4 em Rust (sem ffmpeg; só macOS)."
+description = "Lampião native video assembler: H.264 via VideoToolbox, AAC via AudioToolbox, MP4 mux in Rust (no ffmpeg; macOS only)."
 license = "PolyForm-Noncommercial-1.0.0"
 publish = false
 

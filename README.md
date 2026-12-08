@@ -1,5 +1,7 @@
 # lampião
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/cassiomc1-lampiao-73fq3s?v=f2d3cbceec4684d5d73b293690c046fc)](https://m8ven.ai/mcp/cassiomc1-lampiao-73fq3s?s=readme)
+
 **Pure-Rust 3D modeling, simulation & rendering engine (`wgpu`: Metal on macOS, Vulkan on Linux/Windows)** — headless-first for **agents** and batch pipelines, with an optional minimalist dark-theme **3D studio GUI** (`--features gui`).
 
 Every scene is a deterministic JSON file (`scene.json` + `frames.jsonl`): the same input produces the same image, and edits made by agents on disk hot-reload live in the GUI (and vice versa).

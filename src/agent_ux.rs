@@ -135,6 +135,9 @@ Run: `lampiao mcp [--read-only] [--compact]` (JSON-RPC 2.0 stdio).
 - `job` + `action: "wait"`: pass exactly one `job_id` or `job_ids` (1..128 unique IDs), optional `any: true`, and integer `timeout_ms` (0..60000, default 30000). Returns ordered `jobs`, `completed_ids`, `all_done`, `timed_out`; done/error/canceled are terminal. Wait never collects output or cancels jobs on timeout.
 - Up to 16 concurrent waits keep MCP ping/status/cancel responsive; match responses by JSON-RPC ID, keep stdin open, and drain stdout. Input EOF interrupts unfinished waits. `cancel` is logical (does not stop the subprocess); jobs exist only within the server process.
 - Warm worker: `lampiao worker` reuses the `wgpu` GPU context across JSON-lines commands.
+- Journal: every `tools/call` writes `start` (before it runs) and `end` JSON-lines to `LAMPIAO_JOURNAL` (default `~/Library/Logs/lampiao/journal.jsonl` on macOS, `$XDG_STATE_HOME/lampiao/journal.jsonl` elsewhere; `0` = off). Args are summarized, secrets `<redacted>`; a `start` without `end` names the call a crash died in.
+- Write roots: MCP writes (`out`, `diff`, `video`, …) must stay inside the server's current directory; `LAMPIAO_ALLOW_WRITES` takes a `PATH`-style list of extra roots or `any`.
+- CLI helper `lampiao compare a.png b.png [--diff out.png]` (MCP tool `compare`): PSNR dB, max channel diff, differing pixels; `--diff` marks them red.
 - GUI collaboration: MCP `look`/`render` writes `.lampiao_presence.json` so `lampiao ui` draws Agent Presence Frusta.
 "#;
 

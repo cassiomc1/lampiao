@@ -399,7 +399,8 @@ fn handle_tx(args: &Map<String, Value>, read_only: bool) -> Value {
     }
 }
 
-/// Esquema MCP compacto (6 ferramentas, < 900 tokens) ativado por `lampiao mcp --compact`.
+/// Esquema MCP compacto (6 ferramentas, orçamento de 3200 bytes UTF-8; hoje ~1920, maior ferramenta ~430),
+/// ativado por `lampiao mcp --compact`. Ver `tests::compact_schema_budget`.
 fn compact_tools() -> Value {
     json!([
         {
@@ -1899,6 +1900,32 @@ mod tests {
         assert!(command_args("render", &a(r#"{"scene":"s","frames":"f","quality":3}"#)).unwrap_err().contains("quality"));
         let r = handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"render","arguments":{}}}"#, false).unwrap();
         assert_eq!(r["result"]["isError"], true);
+    }
+
+    fn check_compact_budget(tools: &Value) -> Result<(), String> {
+        let bytes = serde_json::to_vec(tools).unwrap().len();
+        if bytes > 3200 {
+            return Err(format!("compact MCP: {bytes} UTF-8 bytes exceeds 3200"));
+        }
+        for tool in tools.as_array().unwrap() {
+            let bytes = serde_json::to_vec(tool).unwrap().len();
+            if bytes > 700 {
+                return Err(format!("compact MCP {}: {bytes} UTF-8 bytes exceeds 700", tool["name"]));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn compact_schema_budget() {
+        let tools = compact_tools();
+        check_compact_budget(&tools).unwrap();
+        let mut oversized = tools.clone();
+        oversized[0]["description"] = json!("á".repeat(1700));
+        assert!(check_compact_budget(&oversized).unwrap_err().contains("3200"));
+        let mut oversized_tool = json!([tools[0].clone()]);
+        oversized_tool[0]["description"] = json!("x".repeat(701));
+        assert!(check_compact_budget(&oversized_tool).unwrap_err().contains("700"));
     }
 
     #[test]

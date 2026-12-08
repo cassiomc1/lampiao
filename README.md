@@ -1,5 +1,7 @@
 # lampião
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/cassiomc1-lampiao-73fq3s?v=f2d3cbceec4684d5d73b293690c046fc)](https://m8ven.ai/mcp/cassiomc1-lampiao-73fq3s?s=readme)
+
 **Pure-Rust 3D modeling, simulation & rendering engine (`wgpu`: Metal on macOS, Vulkan on Linux/Windows)** — headless-first for **agents** and batch pipelines, with an optional minimalist dark-theme **3D studio GUI** (`--features gui`).
 
 Every scene is a deterministic JSON file (`scene.json` + `frames.jsonl`): the same input produces the same image, and edits made by agents on disk hot-reload live in the GUI (and vice versa).
@@ -20,6 +22,8 @@ cargo build --release
 ./target/release/lampiao compare frames/f0001.jpg ref/f0001.jpg --diff diff.png
 ./target/release/lampiao check scene.json --target game --max-tris 100000
 ./target/release/lampiao watch scene.json --out preview.jpg --profile previs
+# 360° review in one frame (path engine; fisheye also available)
+./target/release/lampiao render scene.json frames.jsonl --out pano --profile path_fast  # camera.projection: "equirect"
 ./target/release/lampiao edit edit.json --out edit_out
 ./target/release/lampiao edit-scene scene.json --patch patch.json --out scene_v2.json
 ./target/release/lampiao voxel init hero.voxel.json --name hero

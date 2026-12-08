@@ -91,6 +91,8 @@ pub struct PtU {
     pub ink: [f32; 4],
     /// caixas de névoa/volume (mesmo formato do raster; quantidade em `dawn[3]`)
     pub fogs: [FogU; MAX_FOGS],
+    /// projeção da câmera: x = 0 perspectiva, 1 equirectangular, 2 fisheye (y = meio fov, rad)
+    pub proj: [f32; 4],
 }
 
 /// Um triângulo no mundo, antes da BVH.
@@ -462,6 +464,8 @@ pub struct Pt {
     /// por tamanho: aux, grupos do denoiser (ping→pong, pong→ping), passes AOV e sua leitura
     bufs: Option<Bufs>,
     pipe_aov: wgpu::ComputePipeline,
+    /// variante do passe de AOV com câmera panorâmica (equirect/fisheye); a em perspectiva é byte-idêntica à anterior
+    pipe_aov_pano: wgpu::ComputePipeline,
     dummy_out: wgpu::TextureView,
     pipe_dn: [wgpu::ComputePipeline; 3],
     dn_bgl: wgpu::BindGroupLayout,
@@ -477,6 +481,10 @@ pub struct PtFrame<'a> {
     pub lens: f32,
     pub fstop: Option<f32>,
     pub focus: Option<f32>,
+    /// projeção da câmera: perspectiva (padrão), equirectangular ou fisheye equidistante (motor path)
+    pub proj: crate::scene::Proj,
+    /// campo de visão total do fisheye, em graus (padrão 180)
+    pub fov: Option<f32>,
     pub samples: u32,
     pub max_bounces: u32,
     pub clamp: f32,
@@ -569,6 +577,7 @@ impl Pt {
         let pipe_resolve = mk("resolve");
         let pipe_dn = [mk("dn_init"), mk("dn_step"), mk("dn_out")];
         let pipe_aov = mk("aov_main");
+        let pipe_aov_pano = mk("aov_main_pano");
         let dummy_out = dev
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("pt_dummy_out"),
@@ -686,7 +695,7 @@ impl Pt {
             mipmap_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Ok(Pt { pipe_trace, pipe_resolve, pipe_dn, pipe_aov, dummy_out, dn_bgl, bufs: None, bgl, u_buf, pass_buf, pass_bind, pass_cap, nodes: None, tpos: None, tdel: None, ngp, env_cdf, em_tris: None, n_em: 0, tatt: None, n_nodes: 0, n_tris: 0, geo_sig: 0, lights, mats: None, tex_views, layers, accum: None, sampler, pass_bgl })
+        Ok(Pt { pipe_trace, pipe_resolve, pipe_dn, pipe_aov, pipe_aov_pano, dummy_out, dn_bgl, bufs: None, bgl, u_buf, pass_buf, pass_bind, pass_cap, nodes: None, tpos: None, tdel: None, ngp, env_cdf, em_tris: None, n_em: 0, tatt: None, n_nodes: 0, n_tris: 0, geo_sig: 0, lights, mats: None, tex_views, layers, accum: None, sampler, pass_bgl })
     }
 
     /// Envia a geometria (se mudou desde o último quadro, pela assinatura `sig`).
@@ -817,6 +826,7 @@ impl Pt {
             mb3: [f.tgt.x, f.tgt.y, f.tgt.z, f.noise_threshold],
             ink: f.ink,
             fogs: f.fogs,
+            proj: [0.0; 4],
         };
         let mut u = u;
         if let Some((e0, g0, dur)) = f.mb {
@@ -919,7 +929,7 @@ impl Pt {
         if f.ink[3] > 0.0 {
             // contorno: profundidade do centro de cada pixel (passe AOV), lida pela saída
             let mut cp = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("pt_aov"), timestamp_writes: timer.and_then(|t| t.compute("pt_aov")) });
-            cp.set_pipeline(&self.pipe_aov);
+            cp.set_pipeline(if f.proj == crate::scene::Proj::Persp { &self.pipe_aov } else { &self.pipe_aov_pano });
             cp.set_bind_group(0, &bind, &[]);
             cp.set_bind_group(1, &self.pass_bind, &[0]);
             cp.set_bind_group(2, ab, &[]);
@@ -968,7 +978,7 @@ impl Pt {
         let mut enc = dev.create_command_encoder(&Default::default());
         {
             let mut cp = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("pt_aov"), timestamp_writes: timer.and_then(|t| t.compute("pt_aov")) });
-            cp.set_pipeline(&self.pipe_aov);
+            cp.set_pipeline(if f.proj == crate::scene::Proj::Persp { &self.pipe_aov } else { &self.pipe_aov_pano });
             cp.set_bind_group(0, &bind, &[]);
             cp.set_bind_group(1, &self.pass_bind, &[0]);
             cp.set_bind_group(2, &b.ab, &[]);

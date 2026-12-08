@@ -79,14 +79,31 @@ jobs:
           set -o pipefail
           # Base e head têm de compartilhar o MESMO grafo de dependências: uma diferença de
           # bytes só pode vir do código. O Cargo.lock rastreado em main pode estar defasado,
-          # então o lock da head é copiado para a base — válido apenas se nenhum manifest mudar.
-          if ! git diff --quiet "${BASE_RESOLVED}" HEAD -- Cargo.toml '*/Cargo.toml'; then
-            echo "::error::Cargo.toml difere entre base e head; compartilhar o lock não vale. Compare revisões com o lock próprio de cada uma."
-            git diff --stat "${BASE_RESOLVED}" HEAD -- Cargo.toml '*/Cargo.toml'
-            exit 1
-          fi
+          # então o lock da head é copiado para a base.
           cp Cargo.lock "$RUNNER_TEMP/lampiao-base/Cargo.lock"
-          cargo build --release --locked --bin lampiao --manifest-path "$RUNNER_TEMP/lampiao-base/Cargo.toml" --target-dir "$RUNNER_TEMP/base-target" 2>&1 | tee visual-artifacts/build-base.log
+          base_locked=--locked
+          if ! git diff --quiet "${BASE_RESOLVED}" HEAD -- Cargo.toml '*/Cargo.toml'; then
+            # Manifest mudou (ex.: dependência nova na head): o Cargo ajusta o lock copiado de
+            # forma mínima para a base. Só é aceito se o ajuste apenas REMOVER pacotes — toda
+            # crate que a base usa continua na mesma versão (e checksum) que a head usa.
+            echo "::notice::Cargo.toml difere entre base e head; lock da head reduzido ao grafo da base."
+            git diff --stat "${BASE_RESOLVED}" HEAD -- Cargo.toml '*/Cargo.toml'
+            base_locked=
+            cargo metadata --format-version 1 --manifest-path "$RUNNER_TEMP/lampiao-base/Cargo.toml" > /dev/null
+            python3 - Cargo.lock "$RUNNER_TEMP/lampiao-base/Cargo.lock" <<'PY' | tee visual-artifacts/base-lock-check.txt
+          import sys, tomllib
+          def pkgs(p):
+              with open(p, "rb") as f:
+                  return {(x["name"], x["version"]): x.get("checksum") for x in tomllib.load(f)["package"]}
+          head, base = pkgs(sys.argv[1]), pkgs(sys.argv[2])
+          extra = {k: v for k, v in base.items() if head.get(k, object()) != v}
+          print("removidos para a base:", sorted(f"{n} {v}" for n, v in head.keys() - base.keys()))
+          if extra:
+              print("::error::o lock da base ganhou ou trocou pacotes em relação à head:", sorted(f"{n} {v}" for n, v in extra))
+              sys.exit(1)
+          PY
+          fi
+          cargo build --release $base_locked --bin lampiao --manifest-path "$RUNNER_TEMP/lampiao-base/Cargo.toml" --target-dir "$RUNNER_TEMP/base-target" 2>&1 | tee visual-artifacts/build-base.log
           cargo build --release --locked --bin lampiao 2>&1 | tee visual-artifacts/build-head.log
       - name: Compare base/head and head cache off/on
         run: |

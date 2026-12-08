@@ -11,6 +11,14 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-08 — Blender 5.3 borrowings: panoramic cameras, SPZ splats, miter scale, transmission aniso, quad-sphere** (extends 7.6; see [`AUDIT.md`](AUDIT.md) §9):
+  - ✅ Panoramic cameras (`camera.projection: "equirect"` | `"fisheye"` + `fov`, inspired by the EEVEE panoramic support of 5.3): ray generation in the path engine — equirect maps lon −π..π / lat +π/2..−π/2, fisheye is equidistant (θ = r·half-fov, valid past 90°, so the full frame is used). No DoF/motion blur in panoramic (as in EEVEE). The raster warns once and renders perspective. The AOV pass gets a separate entry point (`aov_main_pano`) selected by pipeline, so the perspective `aov_main` stays byte-identical — an in-body branch there changed float bits and broke the golden byte-compare (the beauty `path()` branch is bit-safe and stays inline).
+  - ✅ `.spz` import (Niantic v1–4, as Blender 5.3 imported): v1–3 single gzip stream, v4 per-attribute zstd streams + TOC (`ruzstd`, pure Rust; `flate2` for gzip — both decode-only). 24-bit fixed-point positions, log scales (`raw/16−10`), logit alphas, DC color (`(raw/255−0.5)/0.15`), first-three (v1–2) and smallest-three (v3–4) quaternions; coordinates converted RUB→PLY/RDF. Band-1 SH decodes into `SplatItem::sh1` (natural order, CS phase like Blender) but is not rendered yet — the disc geometry has no per-vertex color channel for per-pixel SH evaluation.
+  - ✅ `curve_to_mesh` `miter_scale` (Blender 5.3): at bends the section stretches along the bisector by `min(√(2/(1+cos turn)), limit)` (`curve_to_mesh_convert.cc` semantics); omitted = previous behavior (byte-identical fixtures).
+  - ✅ Roughness anisotropy on glass/transmission in `path` (Blender 5.3 added it to the Glass BSDF): the glass lobe samples an anisotropic VNDF when `aniso > 0`; specular anisotropy already existed.
+  - ✅ `prim: "quadsphere"` (Blender 5.3 primitive): cube projected onto the sphere, all-quad topology, no pole fans.
+  - **Golden suite unchanged:** all 33 fixtures byte-identical (verified on Metal M2) — every feature is opt-in.
+
 - **2026-12-08 — JasperEngine borrowings: per-stage profiling, shadow-layer cache, same-driver visual CI, compact schema budget** (extends 7.6; see [`AUDIT.md`](AUDIT.md) §7):
   - ✅ 7.6a Added `src/profiling.rs` and `lampiao render --timings report.json`: CPU stages and GPU `TIMESTAMP_QUERY`
     pass spans (`shadow`, `main`, `gi`, `scatter`, `fog`, `fx`, `bloom_*`, `tone`, `pt_trace`, `pt_aov`, `pt_denoise`)

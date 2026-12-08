@@ -67,6 +67,7 @@ fn local_aabb_prim(prim: &Prim, base_dir: &Path) -> Option<(Vec3, Vec3)> {
             Some((Vec3::new(-rm, -rm, -h * 0.5), Vec3::new(rm, rm, h * 0.5)))
         }
         Prim::Sphere { r, .. } => Some((Vec3::splat(-*r), Vec3::splat(*r))),
+        Prim::QuadSphere { r, .. } => Some((Vec3::splat(-*r), Vec3::splat(*r))),
         Prim::Rock { radius, .. } => Some((Vec3::splat(-*radius), Vec3::splat(*radius))),
         _ => {
             if let Some((path, fmt, up)) = prim.file() {

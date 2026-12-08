@@ -536,6 +536,13 @@ pub enum Prim {
         #[serde(default = "d_segs")]
         segs: u32,
     },
+    /// esfera de topologia quadrada (cubo projetado na esfera; primitiva Quad-Sphere da Blender 5.3):
+    /// toda quadrilátero, sem leque nos polos, base de modelagem por subdivisão
+    QuadSphere {
+        r: f32,
+        #[serde(default = "d_segs")]
+        segs: u32,
+    },
     /// rocha procedural SDF com rede de fraturas (joint-set fracture, inspirado em loverocks)
     Rock {
         #[serde(default = "d_rock_r")]
@@ -754,9 +761,26 @@ pub struct Cam {
     pub fstop: Option<f32>,
     #[serde(default)]
     pub focus: Option<f32>,
+    /// projeção: `persp` (padrão), `equirect` (360°×180°) ou `fisheye` (equidistante; `fov` em graus, 180 padrão).
+    /// Panorâmicas rodam no motor path (o raster avisa e usa perspectiva); sem profundidade de campo.
+    #[serde(default)]
+    pub projection: Proj,
+    /// campo de visão total do fisheye, em graus (só com `projection: "fisheye"`; 180 padrão)
+    #[serde(default)]
+    pub fov: Option<f32>,
 }
 fn d_lens() -> f32 { 50.0 }
 fn d_clip() -> [f32; 2] { [0.02, 400.0] }
+
+/// Projeção da câmera (panorâmicas inspiradas nas da Blender 5.3, que o EEVEE ganhou nesta versão).
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Proj {
+    #[default]
+    Persp,
+    Equirect,
+    Fisheye,
+}
 
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct Env {

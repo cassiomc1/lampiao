@@ -268,12 +268,16 @@ fn distribute_points(m: &Mesh, count: u32, seed: u32, min_dist: f32) -> PointClo
     pc
 }
 
-/// Varre um perfil circular ao longo de uma `PathCurve` (`curve_to_mesh`, 5.4).
-fn curve_to_mesh(curve: &PathCurve, radius: f32, sides: u32, steps: u32, caps: bool) -> Mesh {
+/// Varre um perfil circular ao longo de uma `PathCurve` (`curve_to_mesh`, 5.4). `miter_limit` (opcional) liga o
+/// miter scale da Blender 5.3: nas dobras, a seção é esticada ao longo da bissetriz pelo fator
+/// `min(sqrt(2/(1+cos_turn)), limite)` (`curve_to_mesh_convert.cc`), o que mantém a espessura do tubo visualmente
+/// constante; sem ele, o comportamento é o de antes (seção circular pura).
+fn curve_to_mesh(curve: &PathCurve, radius: f32, sides: u32, steps: u32, caps: bool, miter_limit: Option<f32>) -> Mesh {
     let sides = sides.clamp(3, 64) as usize;
     let steps = steps.clamp(2, 256) as usize;
     let mut out = Mesh::default();
     let rings = if curve.cyclic { steps } else { steps + 1 };
+    let du = 1.0 / steps as f32;
     for r in 0..rings {
         let u = r as f32 / steps as f32;
         let s = curve.sample_factor(u);
@@ -281,9 +285,36 @@ fn curve_to_mesh(curve: &PathCurve, radius: f32, sides: u32, steps: u32, caps: b
         let n = s.normal.normalize_or_zero();
         let b = t.cross(n).normalize_or_zero();
         let rad = radius * s.radius;
+        // miter scale: fator e bissetriz desta seção, a partir das direções de entrada e saída
+        let mut miter = (1.0f32, Vec3::ZERO);
+        if let Some(limit) = miter_limit {
+            let (up_, un_) = if curve.cyclic {
+                ((u - du + 1.0) % 1.0, (u + du) % 1.0)
+            } else {
+                ((u - du).max(0.0), (u + du).min(1.0))
+            };
+            let din = s.pos - curve.sample_factor(up_).pos;
+            let dout = curve.sample_factor(un_).pos - s.pos;
+            let (lin, lout) = (din.length(), dout.length());
+            if lin > 1e-10 && lout > 1e-10 {
+                let (din, dout) = (din / lin, dout / lout);
+                let ct = din.dot(dout);
+                if ct < 1.0 && ct > -1.0 {
+                    let scale = (2.0 / (1.0 + ct)).sqrt().min(limit.max(1.0));
+                    if scale > 1.0 {
+                        miter = (scale, (dout - din).normalize_or_zero());
+                    }
+                }
+            }
+        }
+        let (mscale, mbis) = miter;
         for k in 0..sides {
             let a = std::f32::consts::TAU * (k as f32 / sides as f32);
-            let p = s.pos + (n * a.cos() + b * a.sin()) * rad;
+            let mut dir = n * a.cos() + b * a.sin();
+            if mscale > 1.0 {
+                dir += (mscale - 1.0) * dir.dot(mbis) * mbis;
+            }
+            let p = s.pos + dir * rad;
             out.pos.push(p);
             out.gen.push(p);
         }
@@ -535,7 +566,8 @@ pub fn eval_graph(input: &Mesh, nodes: &BTreeMap<String, Value>, out_name: &str)
                 let Geo::Curve(c) = eval_node(c_link, input, nodes, cache, attrs, visiting)? else {
                     bail!("geonodes.{name}: entrada \"curve\" precisa ser uma curva");
                 };
-                Geo::Mesh(curve_to_mesh(&c, f_opt(spec, "radius", 0.08), u_opt(spec, "sides", 12), u_opt(spec, "steps", 32), b_opt(spec, "caps", true)))
+                Geo::Mesh(curve_to_mesh(&c, f_opt(spec, "radius", 0.08), u_opt(spec, "sides", 12), u_opt(spec, "steps", 32), b_opt(spec, "caps", true),
+                    spec.get("miter_scale").and_then(|x| x.as_f64()).map(|x| x as f32)))
             }
             "repeat" => {
                 let base = get_mesh("geometry", cache, attrs, visiting)?;
@@ -600,4 +632,35 @@ mod tests {
         }"#).unwrap();
         assert!(eval_graph(&Mesh::default(), &cyc, "a").is_err());
     }
+}
+
+#[test]
+fn curve_to_mesh_miter_estica_a_secao_na_dobra() {
+    let c = PathCurve::from_input(
+        &[
+            CurvePtIn::Simple([0.0, 0.0, 0.0]),
+            CurvePtIn::Simple([1.0, 0.0, 0.0]),
+            CurvePtIn::Simple([1.0, 1.0, 0.0]),
+        ],
+        false,
+        32,
+    )
+    .unwrap();
+    let plain = curve_to_mesh(&c, 0.05, 8, 16, false, None);
+    let miter = curve_to_mesh(&c, 0.05, 8, 16, false, Some(4.0));
+    assert_eq!(plain.pos.len(), miter.pos.len());
+    // mede o raio efetivo dos vértices na dobra (janela aperta: só o anel que cai no vértice)
+    let bend = Vec3::new(1.0, 0.0, 0.0);
+    let near = |mesh: &Mesh| -> f32 {
+        mesh.pos.iter()
+            .filter(|p| (Vec3::from(**p) - bend).length() < 0.08)
+            .map(|p| (Vec3::from(*p) - bend).length())
+            .fold(0.0f32, f32::max)
+    };
+    // na dobra, a seção estica ao longo da bissetriz (fator √(2/(1+cos_turn)) > 1)
+    let (mp, mm) = (near(&plain), near(&miter));
+    assert!(mm > mp + 1e-3, "miter {mm} vs plain {mp}");
+    assert!(mm > 0.05 * 1.02);
+    // e na ponta reta (primeiro anel) nada muda
+    assert_eq!(&plain.pos[..8], &miter.pos[..8]);
 }

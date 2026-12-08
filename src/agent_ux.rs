@@ -71,7 +71,7 @@ const SPEC_MATERIALS: &str = r#"# Lampião Topic: materials
 - Direct preset: `"mat": "preset:brushed_steel"` (list all 32 with `lampiao presets`).
 - Principled BSDF fields: `base` [r,g,b], `rough` (0..1), `metal` (0..1), `ior` (default 1.5),
   `transm` (0..1), `dispersion` (0..1, Cauchy spectral dispersion + KHR_materials_dispersion),
-  `coat`, `coat_rough`, `sheen`, `aniso`, `thin_film`, `sss`, `sss_radius`, `emit` [r,g,b], `emit_k`,
+  `diffuse_rough` (0..1, energy-preserving Oren-Nayar), `coat`, `coat_rough`, `sheen`, `aniso`, `thin_film`, `sss`, `sss_radius`, `emit` [r,g,b], `emit_k`,
   `alpha`, `alpha_mode` ("opaque"|"mask"|"blend"), `toon`, `unlit`, `nearest` (pixel-art).
 - Inline shader shorthand: `"shader": "g=noise(pos*6); rough=0.1+g*0.5; base=mix(base, rgb(0.1,0.3,0.8), g)"`.
 - Full JSON node graph: `"nodes": {...}, "out": {"base": "n1.color", ...}` (35+ nodes, compiled to WGSL for raster & path).

@@ -11,6 +11,16 @@ risk. Totals at the end.
 
 Newest first. Each entry names the plan items it moves; tables below carry a ✅ (done) or 🟡 (partial) mark.
 
+- **2026-12-08 — Blender 5.4 (alpha) borrowings: Diffuse Roughness, progressive blur, compositor render scale**
+  (extends 3.6 and 6.1; see [`AUDIT.md`](AUDIT.md) §10 for the full review and what was deferred):
+  - 🟡 3.6 Added material `diffuse_rough` (energy-preserving Oren-Nayar, EON) in raster (direct lights) and path (light
+    evaluation and bounce weight); white furnace within 1%, σ = 0 byte-identical to Lambert. Goldens `difusa_rugosa`,
+    `path_difusa_rugosa`.
+  - ✅ 6.1 `blur`/`glare` above 32 px use a progressive downsampled Gaussian instead of being capped at 32 px
+    (radius 200 at 1080p: 17 ms vs 2.4 s exact, ≤ 3.3% peak error); ≤ 32 px unchanged bit for bit. Golden `blur_grande`.
+  - ✅ 6.1 Compositor pixel radii scale with rendered width / scene width (`look` tiles and per-frame `width` covers
+    now match the full render); normal renders unchanged.
+
 - **2026-12-08 — MifBlender borrowings: MCP call journal, `lampiao compare`, target budgets, MCP write roots** (extends 7.6; see [`AUDIT.md`](AUDIT.md) §8):
   - ✅ Added `src/journal.rs`: every MCP `tools/call` writes a `start` record *before* it runs and an `end` record after,
     so a crash still names the call that was running (start without end is the finding). Args are summarized, never

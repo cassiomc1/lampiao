@@ -217,6 +217,7 @@ Useful for checking framing and occlusion by number: "how many pixels does objec
 | `sss`, `sss_radius` | 0, 0.01 | subsurface: `sss` = weight 0..1 (light entering skin/wax and coming out mottled), `sss_radius` = diffusion radius in meters (skin ~0.01, wax ~0.02) |
 | `ior`, `spec_tint` | 1.45, `[1,1,1]` | dielectric index of refraction (glass refraction + specular `f0`) and specular tint |
 | `coat`, `coat_rough` | 0, 0.03 | layered clearcoat weight (0..1) and roughness (car paint, lacquer) |
+| `diffuse_rough` | 0 | diffuse roughness 0..1: energy-preserving Oren-Nayar (Fujii base + multiple-scattering lobe, the EON model behind Cycles/OpenPBR/EEVEE 5.4 Diffuse Roughness) — flatter, moon-like falloff, brighter towards the light; 0 is exactly Lambert. Both engines (raster: direct lights; ambient stays Lambert) |
 | `sheen`, `sheen_tint` | 0, `[1,1,1]` | grazing microfibre sheen weight (0..1) and tint (velvet, cloth) |
 | `aniso` | 0 | anisotropic GGX specular and glass/transmission (0..0.99, brushed metal; `path`) |
 | `thin_film` | 0 | thin-film interference thickness in nm (0 = off, iridescent soap/oil; `path`) |
@@ -537,7 +538,7 @@ One line per frame. Everything that changes **persists** in following frames.
 
 ### compositor, video & audio (Phase 6)
 
-- `"compositor"`: list of post-processing nodes applied in float RGBA after each frame in both engines (`exposure`, `color_balance` lift/gamma/gain, `hue_sat`, `blur`, `glare`, `vignette`, `lens_distortion` with chromatic `dispersion`, `sharpen`, `mix_color`).
+- `"compositor"`: list of post-processing nodes applied in float RGBA after each frame in both engines (`exposure`, `color_balance` lift/gamma/gain, `hue_sat`, `blur` (`radius` px, σ = radius/2: exact separable Gaussian up to 32 px, progressive downsampled above — no radius cap, ~17 ms for radius 200 at 1080p; `glare` uses the same; pixel radii are written for the scene `width` and scale with the rendered width, so `lampiao look` tiles and per-frame `width` covers match the full render), `glare`, `vignette`, `lens_distortion` with chromatic `dispersion`, `sharpen`, `mix_color`).
 - `--video <out.avi|out.y4m>` on `lampiao render`: writes pure-Rust MJPEG `.avi` or YUV4MPEG2 `.y4m` video without ffmpeg.
 - `"audio"`: list of audio tracks (`path` WAV PCM 16-bit or `tone_hz`, `start`, `duration`, `volume`, `pan`, `fade_in`, `fade_out`) mixed to 48 kHz stereo `audio.wav`.
 - `lampiao edit <edit.json> --out <dir>`: non-linear sequencer with `color`, `image`, `sequence` and `text` clips, `fade_in`/`fade_out`/`wipe` transitions, burned-in `.srt` subtitles, audio mixdown and optional `.avi`/`.y4m` output.

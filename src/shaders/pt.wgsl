@@ -73,6 +73,27 @@ struct Mat {
 @group(2) @binding(1) var<storage, read_write> dn_dst: array<vec4f>;
 
 const PI: f32 = 3.14159265;
+
+// Difusa rugosa (Oren-Nayar "EON": base de Fujii + lóbulo de multi-espalhamento que devolve a energia perdida),
+// o modelo do Diffuse Roughness do Cycles/OpenPBR. Devolve π·f para o albedo `rho`; com sg = 0 é exatamente rho.
+// eon_g(μ) = (1/π)∫(s/t)μᵢdωᵢ, ajustado por mínimos quadrados em (1-μ) (erro < 0.0012); 0.072495 é sua média 2∫g μ dμ.
+fn eon_g(mu: f32) -> f32 {
+    let u = 1.0 - clamp(mu, 0.0, 1.0);
+    return u * (0.070154 + u * (0.414197 - 0.197232 * u));
+}
+fn eon(rho: vec3f, sg: f32, n: vec3f, v: vec3f, l: vec3f) -> vec3f {
+    let mi = clamp(dot(n, l), 0.0, 1.0);
+    let mo = clamp(dot(n, v), 0.0, 1.0);
+    let s = dot(l, v) - mi * mo;
+    let t = select(1.0, max(max(mi, mo), 1e-4), s > 0.0);
+    let a = 1.0 / (1.0 + (0.5 - 2.0 / (3.0 * PI)) * sg);
+    let b = sg * a;
+    let e_avg = a + b * 0.072495;
+    let e_o = a + b * eon_g(mo);
+    let e_i = a + b * eon_g(mi);
+    let rho_ms = rho * rho * e_avg / (vec3f(1.0) - rho * (1.0 - e_avg));
+    return rho * max(a + b * s / t, 0.0) + rho_ms * (1.0 - e_o) * (1.0 - e_i) / max(1.0 - e_avg, 1e-4);
+}
 const F_CAM: u32 = 1u;
 const F_SHADOW: u32 = 2u;
 const F_HOLDOUT: u32 = 4u;
@@ -230,7 +251,7 @@ fn trace(ro: vec3f, rd: vec3f, tmin: f32, tmax: f32, mask: u32, any_hit: bool) -
 // ---------------------------------------------------------------- superfície
 struct Surf {
     p: vec3f, n: vec3f, ng: vec3f,
-    albedo: vec3f, alpha: f32, rough: f32, metal: f32, transm: f32, sss: f32,
+    albedo: vec3f, alpha: f32, rough: f32, metal: f32, transm: f32, sss: f32, dif_rough: f32,
     emission: vec3f, unlit: bool, cut: bool, front: bool, mat: u32, obj: f32,
     ior: f32, coat: f32, coat_rough: f32, sheen: f32, sheen_tint: vec3f, spec_tint: vec3f, aniso: f32, thin_film: f32, dispersion: f32,
     t_dir: vec3f, b_dir: vec3f,
@@ -450,6 +471,7 @@ fn surface(h: Hit, ro: vec3f, rd: vec3f, shade: bool) -> Surf {
     s.spec_tint = m.p4.xyz;
     s.thin_film = m.p4.w;
     s.dispersion = m.x.z;
+    s.dif_rough = m.x.w;
     let fr_an = frame_of(n);
     s.t_dir = fr_an[0]; s.b_dir = fr_an[1];
     var texc = vec3f(1.0);
@@ -665,6 +687,7 @@ fn bsdf_eval(s: Surf, v: vec3f, l: vec3f) -> vec3f {
             spec = D * G * F / (4.0 * nv * nl);
         }
         var dif = s.albedo * (1.0 - s.metal) * (1.0 - tw) * (1.0 - s.sss * 0.5) / PI;
+        if (s.dif_rough > 0.0) { dif = eon(s.albedo, s.dif_rough, s.n, v, l) * (1.0 - s.metal) * (1.0 - tw) * (1.0 - s.sss * 0.5) / PI; }
         if (s.sheen > 0.0) {
             let sh = pow(1.0 - clamp(dot(hh, l), 0.0, 1.0), 5.0);
             dif += s.sheen * s.sheen_tint * sh * (1.0 - s.metal) * (1.0 - tw) / PI;
@@ -835,6 +858,8 @@ fn bsdf_sample(s: Surf, v: vec3f) -> Smp {
         o.d = cos_dir(-s.ng);   // translucidez: atravessa a casca
     } else {
         o.d = cos_dir(n);
+        // amostragem por cosseno: o peso é π·f·cos/pdf·... = eon(albedo) em vez do albedo
+        if (s.dif_rough > 0.0) { dif += (eon(s.albedo, s.dif_rough, n, v, o.d) - s.albedo) * (1.0 - s.metal) / (1.0 - psp); }
     }
     o.w = dif;
     if (s.coat > 0.0) { o.w *= coat_att; }

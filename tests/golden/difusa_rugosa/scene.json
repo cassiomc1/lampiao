@@ -1,0 +1,19 @@
+{
+  "width": 320,
+  "height": 180,
+  "ss": 1,
+  "world": { "color": [0.05, 0.05, 0.06] },
+  "materials": {
+    "chao": { "base": [0.4, 0.4, 0.42], "rough": 0.8 },
+    "lambert": { "base": [0.8, 0.55, 0.35], "rough": 0.9 },
+    "meio": { "base": [0.8, 0.55, 0.35], "rough": 0.9, "diffuse_rough": 0.5 },
+    "lua": { "base": [0.8, 0.55, 0.35], "rough": 0.9, "diffuse_rough": 1.0 }
+  },
+  "objects": [
+    { "name": "chao", "kind": "mesh", "mesh": { "prim": "plane", "size": [12, 12] }, "mat": "chao" },
+    { "name": "s0", "kind": "mesh", "mesh": { "prim": "sphere", "r": 0.5, "segs": 48 }, "loc": [-1.2, 0.0, 0.5], "mat": "lambert" },
+    { "name": "s1", "kind": "mesh", "mesh": { "prim": "sphere", "r": 0.5, "segs": 48 }, "loc": [0.0, 0.0, 0.5], "mat": "meio" },
+    { "name": "s2", "kind": "mesh", "mesh": { "prim": "sphere", "r": 0.5, "segs": 48 }, "loc": [1.2, 0.0, 0.5], "mat": "lua" },
+    { "name": "sol", "kind": "light", "type": "SUN", "energy": 3.0, "rot": [0.35, 0.0, 0.0] }
+  ]
+}

@@ -164,7 +164,7 @@ fn mat_u(m: &Material, has_albedo: bool, has_bump: bool, has_emit_tex: bool, gra
         flame: [0.0; 4],
         // w = subsurface (0..1)
         g: [if m.alpha_test { 1.0 } else { 0.0 }, m.toon as f32, if m.unlit { 1.0 } else { 0.0 }, m.sss],
-        x: [graph.map(|g| g.id as f32).unwrap_or(0.0), m.bump_dist, m.dispersion.max(0.0), 0.0],
+        x: [graph.map(|g| g.id as f32).unwrap_or(0.0), m.bump_dist, m.dispersion.max(0.0), m.diffuse_rough.clamp(0.0, 1.0)],
         p2: [m.ior.max(1.0), m.coat.clamp(0.0, 1.0), m.coat_rough.clamp(0.0, 1.0), m.sheen.clamp(0.0, 1.0)],
         p3: [m.sheen_tint[0], m.sheen_tint[1], m.sheen_tint[2], m.aniso.clamp(0.0, 0.99)],
         p4: [m.spec_tint[0], m.spec_tint[1], m.spec_tint[2], m.thin_film.max(0.0)],
@@ -1226,8 +1226,10 @@ impl World {
         }
         let n = if mb > 0.0 && !cut && !self.path { self.sc.post.mb_samples.clamp(2, 32) } else { 1 };
         let t = f.t.unwrap_or(f.f as f32 / self.sc.fps);
-        let apply_comp = |res: Option<(u32, u32, crate::gpu::Pix)>, nodes: &[crate::compositor::CompNode]| {
-            res.map(|(w, h, p)| (w, h, crate::compositor::apply(p, w, h, nodes)))
+        // valores em px escritos para a largura da cena; um quadro com outra largura (capa, `look`) os escala
+        let ref_w = self.sc.comp_ref_width.unwrap_or(self.sc.width).max(1);
+        let apply_comp = move |res: Option<(u32, u32, crate::gpu::Pix)>, nodes: &[crate::compositor::CompNode]| {
+            res.map(|(w, h, p)| (w, h, crate::compositor::apply(p, w, h, nodes, w as f32 / ref_w as f32)))
         };
         if n == 1 {
             let (e, g) = (Vec3::from(self.cam.pos), Vec3::from(self.cam.target));

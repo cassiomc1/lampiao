@@ -5,7 +5,9 @@ Exact bytes are intentional: both binaries run on the same lavapipe installation
 No Apple M2 references, PSNR allowance, or update-then-test shortcut is used.
 Changed/new/deleted fixtures are reported and excluded; at least one must remain.
 A fixture that fails identically in base and head is reported as unsupported by this
-driver (never as a pass); a failure on only one side is always an error.
+driver (never as a pass); a failure in the head only is always an error (regression). A
+failure in the base only is reported as `fixed` (the head makes the fixture render where the
+base could not): listed, never counted as a comparison, since there is nothing to compare.
 Outputs and a hash diff are retained even on failure. Python standard library only.
 """
 
@@ -148,7 +150,7 @@ def main():
         parser.add_argument("--" + name, type=lambda p: Path(p).resolve(), required=True)
     args = parser.parse_args()
     args.artifacts.mkdir(parents=True, exist_ok=True)
-    report = {"excluded": {}, "unsupported": {}, "selected": [], "comparisons": [], "errors": []}
+    report = {"excluded": {}, "unsupported": {}, "fixed": {}, "selected": [], "comparisons": [], "errors": []}
 
     def attempt(label, operation):
         try:
@@ -212,7 +214,10 @@ def main():
                     if verdict == "unsupported":
                         raise DriverLimitation(f"render falha nos dois binários neste driver — {base_error}")
                     if verdict == "base-only":
-                        raise ValueError(f"só a BASE falhou: {base_error}")
+                        # a head conserta a fixture neste driver: nada a comparar, mas fica registrado
+                        report["fixed"][name] = base_error
+                        print(f"CORRIGIDA {name}: só a base falhou — {base_error}", flush=True)
+                        return
                     if verdict == "head-only":
                         raise ValueError(f"REGRESSÃO: só a HEAD falhou: {head_error}")
                     compare(name, outputs / "base-off", outputs / "head-off", report)
@@ -221,8 +226,8 @@ def main():
 
             # Static raster multi-frame probe deliberately holds all frame values
             # constant: later frames can reuse shadows, unlike a one-frame test.
-            # `post.aov` is excluded too: it routes through the path tracer's BVH, which
-            # needs the same pipelines the software driver cannot build.
+            # `post.aov` is excluded too: it routes through the path tracer's BVH, so it
+            # is not a raster-only probe of the shadow cache.
             def raster_only(path):
                 post = inputs(path)[0].get("post", {})
                 return post.get("engine", "raster") != "path" and not post.get("aov")
@@ -259,7 +264,8 @@ def main():
     finally:
         (args.artifacts / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
     print(f"{len(report['selected'])} fixtures selecionadas; {len(report['comparisons'])} comparações; "
-          f"{len(report['unsupported'])} sem suporte no driver; {len(report['errors'])} erros", flush=True)
+          f"{len(report['unsupported'])} sem suporte no driver; {len(report['fixed'])} corrigidas; "
+          f"{len(report['errors'])} erros", flush=True)
     return 1 if report["errors"] else 0
 
 

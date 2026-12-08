@@ -113,6 +113,8 @@ const SPEC_RENDER: &str = r#"# Lampião Topic: render
 - Video: `--video out.mp4` (H.264 via ffmpeg) | `out.avi` (MJPEG pure Rust) | `out.y4m`.
 - Profiling: `--timings report.json` writes per-stage CPU + GPU `TIMESTAMP_QUERY` medians/p95 (`shadow`, `main`, `gi`, `scatter`, `fog`, `bloom_*`, `tone`, `pt_trace`, `pt_denoise`) and shadow layers reused/rendered; no cost when absent.
 - Shadow layers with an unchanged light matrix and draw list are reused across frames (identical pixels; `LAMPIAO_SHADOW_CACHE=0` forces a full re-render).
+- Panoramic cameras (`camera.projection`: `"equirect"` 360°×180° or `"fisheye"` equidistant with `fov`, degrees; Blender 5.3): `path` only — the raster warns and renders perspective; no DoF/motion blur in panoramic (as in EEVEE). Great for a single 360° `look`.
+- `aniso` (material) now also roughens glass/transmission in `path`; `prim: "quadsphere"` (all-quad sphere); `curve_to_mesh` gains `miter_scale`; `kind: "splat"` accepts `.spz` (v1–4).
 "#;
 
 const SPEC_EXPORT: &str = r#"# Lampião Topic: export

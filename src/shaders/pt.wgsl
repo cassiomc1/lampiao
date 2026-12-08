@@ -22,6 +22,7 @@ struct U {
     mb3: vec4f,     // alvo no fechamento
     ink: vec4f,     // contorno de tinta: cor, w = limiar (0 = sem contorno)
     fogs: array<Fog, 4>,
+    proj: vec4f,    // câmera: x = 0 pinhole, 1 equirectangular, 2 fisheye equidistante; y = meio fov do fisheye (rad)
 };
 struct Pass { base: u32, count: u32, _a: u32, _b: u32 };
 struct Node { lo: vec3f, a: u32, hi: vec3f, b: u32 };   // b > 0: folha (a = 1º triângulo, b = qtde); senão a = filho esquerdo
@@ -748,7 +749,12 @@ fn bsdf_sample(s: Surf, v: vec3f) -> Smp {
     }
     let tw = s.transm * (1.0 - s.metal);
     if (tw > 0.0 && rnd() < tw) {   // glass (dielectric Fresnel, real IOR + optional Cauchy spectral dispersion)
-        let hl = vndf(vl, a);
+        // rugosidade anisotrópica no vidro (Blender 5.3): mesma distribuição do especular
+        var hl = vndf(vl, a);
+        if (s.aniso > 1e-4) {
+            let asp = sqrt(1.0 - 0.9 * s.aniso);
+            hl = vndf_aniso(vl, max(a / asp, 1e-3), max(a * asp, 1e-3));
+        }
         let h = fr * hl;
         var eff_ior = s.ior;
         var spec_w = vec3f(1.0);
@@ -1286,13 +1292,35 @@ var<private> a_alb: vec3f;
 var<private> a_nrm: vec3f;
 var<private> a_dep: f32;
 var<private> a_dif: f32;   // 1 = superfície difusa e áspera, 0 = vidro/metal/polido (guia o denoiser)
+// Direção primária no espaço da câmera para as projeções panorâmicas (Blender 5.3, lado do motor path):
+// equirectangular (`proj.x < 1.5`: lon −PI..PI crescendo para a direita, lat +PI/2..−PI/2 com topo = +Y) ou
+// fisheye equidistante (θ = r · meio-fov a partir do eixo). O caminho em perspectiva NÃO passa por aqui —
+// fica inline nos chamadores, byte a byte como antes, para o CI visual comparar pixels idênticos.
+fn cam_dir_panoramic(px: vec2f, jx: f32, jy: f32) -> vec3f {
+    let w = u.res.x; let h = u.res.y;
+    if (u.proj.x < 1.5) {
+        let lon = ((px.x + jx) / w) * 2.0 * PI - PI;
+        let lat = (0.5 - (px.y + jy) / h) * PI;
+        return normalize(vec3f(cos(lat) * sin(lon), sin(lat), -cos(lat) * cos(lon)));
+    }
+    let nd = vec2f((px.x + jx) / w * 2.0 - 1.0, 1.0 - (px.y + jy) / h * 2.0);
+    let th = length(nd) * u.proj.y;
+    let ph = atan2(nd.y, nd.x);
+    return normalize(vec3f(sin(th) * cos(ph), sin(th) * sin(ph), -cos(th)));
+}
+// Abertura angular aproximada de um pixel (alimenta o cone do mip/relevo) nas projeções panorâmicas.
+fn cam_cone_panoramic() -> f32 {
+    if (u.proj.x < 1.5) { return max(2.0 * PI / u.res.x, PI / u.res.y); }
+    return 2.0 * u.proj.y / u.res.y;
+}
 fn path(px: vec2f) -> vec4f {
     let w = u.res.x; let h = u.res.y;
     let jx = rnd(); let jy = rnd();
     let ndc = vec2f((px.x + jx) / w * 2.0 - 1.0, 1.0 - (px.y + jy) / h * 2.0);
     var dc = normalize(vec3f(ndc.x * u.cam.x, ndc.y * u.cam.y, -1.0));
+    if (u.proj.x > 0.5) { dc = cam_dir_panoramic(px, jx, jy); }
     var oc = vec3f(0.0);
-    if (u.cam.z > 0.0) {   // lente fina: profundidade de campo
+    if (u.proj.x < 0.5 && u.cam.z > 0.0) {   // lente fina: profundidade de campo (só pinhole, como o EEVEE panorâmico)
         let fp = dc * (u.cam.w / -dc.z);
         let r = sqrt(rnd()) * u.cam.z; let ph = 2.0 * PI * rnd();
         oc = vec3f(r * cos(ph), r * sin(ph), 0.0);
@@ -1301,7 +1329,7 @@ fn path(px: vec2f) -> vec4f {
     var ro = (u.cam_to_world * vec4f(oc, 1.0)).xyz;
     var rd = normalize((u.cam_to_world * vec4f(dc, 0.0)).xyz);
     r_tau = 1.0;
-    if (u.mb0.w > 0.0) {   // borrão de movimento: instante da amostra e câmera nele (olho e alvo lineares)
+    if (u.mb0.w > 0.0 && u.proj.x < 0.5) {   // borrão de movimento: instante da amostra e câmera nele (olho e alvo lineares)
         r_tau = rnd();
         let e = mix(u.mb0.xyz, u.mb2.xyz, r_tau);
         let f = normalize(mix(u.mb1.xyz, u.mb3.xyz, r_tau) - e);
@@ -1312,7 +1340,8 @@ fn path(px: vec2f) -> vec4f {
         rd = normalize(sx * dc.x + sy * dc.y - f * dc.z);
     }
     cone_w = 0.0;
-    cone_sp = 2.0 * u.cam.y / h;   // um pixel
+    cone_sp = 2.0 * u.cam.y / u.res.y;
+    if (u.proj.x > 0.5) { cone_sp = cam_cone_panoramic(); }
     var thr = vec3f(1.0);
     var col = vec3f(0.0);
     var alpha = 1.0;
@@ -1652,6 +1681,104 @@ fn aov_main(@builtin(global_invocation_id) gid: vec3u) {
     let rd = normalize((u.cam_to_world * vec4f(dc, 0.0)).xyz);
     cone_w = 0.0;
     cone_sp = 2.0 * u.cam.y / u.res.y;
+    var dist = 0.0;
+    var o0 = vec4f(-1.0, 0.0, 0.0, 0.0); var o1 = vec4f(0.0); var o2 = vec4f(0.0);
+    var o3 = vec4f(0.0); var o4 = vec4f(0.0); var o5 = vec4f(0.0);
+    var hit_any = false;
+    for (var k = 0; k < 32; k++) {
+        let hh = trace(ro, rd, 1e-5, BIG, F_CAM, false);
+        if (hh.tri == 0xffffffffu) { break; }
+        let s = surface(hh, ro, rd, true);
+        cone_w += cone_sp * hh.t;
+        dist += hh.t;
+        if (s.cut) { ro = s.p + rd * 1e-4; dist += 1e-4; continue; }
+        hit_any = true;
+        // AO (4 raios cosseno-ponderados até 1 m)
+        let orig = s.p + s.ng * 1e-3 * max(1.0, length(s.p) * 1e-3);
+        var ao_v = 0.0;
+        for (var ai = 0; ai < 4; ai++) {
+            let ad = cos_dir(s.n);
+            if (trace(orig, ad, 1e-4, 1.0, F_SHADOW, true).tri == 0xffffffffu) { ao_v += 1.0; }
+        }
+        ao_v *= 0.25;
+        // Shadow pass (visibilidade média direta das luzes)
+        let nl = u32(u.res.w);
+        var sh_sum = 0.0; var sh_cnt = 0.0;
+        for (var li = 0u; li < min(nl, 8u); li++) {
+            let l = lights[li];
+            let lt = u32(l.pos.w);
+            if (lt == 4u) { continue; }
+            var ld = -l.dir.xyz; var ldist = BIG;
+            if (lt != 2u) {
+                let dv = l.pos.xyz - orig;
+                ldist = length(dv);
+                ld = dv / max(ldist, 1e-6);
+            }
+            if (dot(s.n, ld) > 0.0) {
+                var vis = 1.0;
+                if (l.col.w > -1.5) { let tv = shadow_tr(orig, ld, ldist); vis = (tv.x + tv.y + tv.z) / 3.0; }
+                sh_sum += vis; sh_cnt += 1.0;
+            }
+        }
+        let sh_v = select(1.0, sh_sum / sh_cnt, sh_cnt > 0.0);
+        // Motion vector (pixels: posição projetada na abertura − fechamento)
+        var mv = vec2f(0.0);
+        let q1 = tpos[hh.tri * 3u + 1u];
+        if (u.mb0.w > 0.0 || q1.w != 0.0) {
+            var p_open = s.p;
+            if (q1.w != 0.0) {
+                let b0 = 1.0 - hh.b1 - hh.b2;
+                p_open += tdel[hh.tri * 3u].xyz * b0 + tdel[hh.tri * 3u + 1u].xyz * hh.b1 + tdel[hh.tri * 3u + 2u].xyz * hh.b2;
+            }
+            var e0 = (u.cam_to_world * vec4f(0.0, 0.0, 0.0, 1.0)).xyz;
+            var f0 = normalize((u.cam_to_world * vec4f(0.0, 0.0, -1.0, 0.0)).xyz);
+            if (u.mb0.w > 0.0) {
+                e0 = u.mb0.xyz;
+                f0 = normalize(u.mb1.xyz - e0);
+            }
+            let up0 = select(vec3f(0.0, 0.0, 1.0), vec3f(0.0, 1.0, 0.0), abs(f0.z) > 0.999);
+            let sx0 = normalize(cross(f0, up0));
+            let sy0 = cross(sx0, f0);
+            let rel = p_open - e0;
+            let cz = dot(rel, f0);
+            if (cz > 1e-4) {
+                let ndc_o = vec2f(dot(rel, sx0) / (cz * u.cam.x), dot(rel, sy0) / (cz * u.cam.y));
+                let px_o = vec2f((ndc_o.x * 0.5 + 0.5) * u.res.x, (0.5 - ndc_o.y * 0.5) * u.res.y);
+                mv = px_o - vec2f(f32(gid.x) + 0.5, f32(gid.y) + 0.5);
+            }
+        }
+        o0 = vec4f(dist * -dc.z, s.obj + 1.0, f32(s.mat) + 1.0, 1.0);
+        o1 = vec4f(s.n, ao_v);
+        o2 = vec4f(s.albedo, sh_v);
+        o3 = vec4f(s.emission, 0.0);
+        o5 = vec4f(mv, 0.0, 0.0);
+        break;
+    }
+    if (!hit_any) {
+        o4 = vec4f(sky(rd), 0.0);
+    }
+    let b6 = ix * 6u;
+    aovb[b6] = o0; aovb[b6 + 1u] = o1; aovb[b6 + 2u] = o2;
+    aovb[b6 + 3u] = o3; aovb[b6 + 4u] = o4; aovb[b6 + 5u] = o5;
+}
+
+// contorno de tinta (como o `post.outline` do raster): descontinuidade da profundidade do centro do pixel (passe
+// aov_main rodado antes), 4 vizinhos a `prm2.w` px; o céu conta como muito longe
+@compute @workgroup_size(8, 8)
+fn aov_main_pano(@builtin(global_invocation_id) gid: vec3u) {
+    let w = u32(u.res.x); let h = u32(u.res.y);
+    if (gid.x >= w || gid.y >= h) { return; }
+    let ix = gid.y * w + gid.x;
+    rng = pcg(gid.x + pcg(gid.y + pcg(u32(u.prm.z))));
+    r_tau = 1.0;
+    r_flags = 1u;
+    r_depth = 0.0;
+    let ndc = vec2f((f32(gid.x) + 0.5) / u.res.x * 2.0 - 1.0, 1.0 - (f32(gid.y) + 0.5) / u.res.y * 2.0);
+    let dc = cam_dir_panoramic(vec2f(f32(gid.x) + 0.5, f32(gid.y) + 0.5), 0.0, 0.0);
+    var ro = (u.cam_to_world * vec4f(0.0, 0.0, 0.0, 1.0)).xyz;
+    let rd = normalize((u.cam_to_world * vec4f(dc, 0.0)).xyz);
+    cone_w = 0.0;
+    cone_sp = cam_cone_panoramic();
     var dist = 0.0;
     var o0 = vec4f(-1.0, 0.0, 0.0, 0.0); var o1 = vec4f(0.0); var o2 = vec4f(0.0);
     var o3 = vec4f(0.0); var o4 = vec4f(0.0); var o5 = vec4f(0.0);

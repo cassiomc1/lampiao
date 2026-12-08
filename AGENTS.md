@@ -60,5 +60,10 @@ Tips:
   identical either way — if they aren't, that is a bug worth a golden fixture.
 - Need light values (compositing, exposure checks, comparing with Cycles)? `"format": "exr"` writes scene-linear EXR
   with the `post.aov` passes as layers in the same file.
+- Panoramic cameras: `camera.projection: "equirect"` (360°×180°) or `"fisheye"` (equidistant; `fov` in degrees, 180
+  default) — `path` engine only (the raster warns once and renders perspective; no DoF/motion blur in panoramic, as
+  in EEVEE's). One equirect frame is a full 360° review. Also from Blender 5.3: `prim: "quadsphere"` (all-quad
+  sphere), `curve_to_mesh` `miter_scale` (constant tube width at bends), material `aniso` also on glass/transmission
+  (`path`), and `kind: "splat"` accepts `.spz` (v1–4; band-1 SH decoded, not yet rendered).
 - Relative paths in `scene.json` are relative to its folder.
 - Never write outputs inside production folders another process is using; use your own `--out`.

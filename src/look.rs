@@ -328,7 +328,7 @@ pub fn run_look(opts: LookOpts<'_>) -> Result<Value> {
                 vf.cam = Some(c.clone());
             } else {
                 let (pos, target) = frame_camera(bounds, angle_dir("iso").unwrap(), 50.0, 1.3);
-                vf.cam = Some(scene::Cam { pos, target, lens: 50.0, clip: [0.02, 500.0], fstop: None, focus: None });
+                vf.cam = Some(scene::Cam { pos, target, lens: 50.0, clip: [0.02, 500.0], fstop: None, focus: None, projection: scene::Proj::Persp, fov: None });
             }
         } else {
             let dir = angle_dir(v).unwrap();
@@ -341,6 +341,8 @@ pub fn run_look(opts: LookOpts<'_>) -> Result<Value> {
                 clip: [(max_dim * 0.001).clamp(0.005, 0.2), (max_dim * 50.0).max(400.0)],
                 fstop: None,
                 focus: None,
+                projection: scene::Proj::Persp,
+                fov: None,
             });
         }
         view_frames.push((v.clone(), vf.clone()));
@@ -366,6 +368,8 @@ pub fn run_look(opts: LookOpts<'_>) -> Result<Value> {
                     clip: [(max_dim * 0.001).clamp(0.005, 0.2), (max_dim * 50.0).max(400.0)],
                     fstop: None,
                     focus: None,
+                projection: scene::Proj::Persp,
+                fov: None,
                 });
             }
         }

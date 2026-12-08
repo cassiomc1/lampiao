@@ -131,6 +131,9 @@ from height texture (UV or box), procedural plaster, and GLB normal maps. Same l
 | motion blur (`post.motion_blur`) | yes | yes |
 | ink outline (`post.outline`) | yes | yes |
 | depth of field (`fstop`) | approx. (post blur by depth) | yes |
+| panoramic cameras (`camera.projection`: "equirect", "fisheye" + `fov`, Blender 5.3) | **no** (warn) | yes |
+| roughness anisotropy (`aniso`) — specular | **no** (warn) | yes |
+| roughness anisotropy — glass/transmission (Blender 5.3) | **no** (warn) | yes |
 | `vis.cam`, `vis.shadow`, `vis.holdout`, `vis.shadow_catcher`, `light_group` | approx. (`cam`/`shadow` only) | yes |
 | `vis.diffuse`, `vis.glossy` | yes | **no** (warn) |
 | primitives, GLB (skin, shape keys), OBJ/PLY/STL/USDA/FBX, raw, text, grass, hair, rain, particles, simulations, instances | yes | yes |
@@ -215,7 +218,7 @@ Useful for checking framing and occlusion by number: "how many pixels does objec
 | `ior`, `spec_tint` | 1.45, `[1,1,1]` | dielectric index of refraction (glass refraction + specular `f0`) and specular tint |
 | `coat`, `coat_rough` | 0, 0.03 | layered clearcoat weight (0..1) and roughness (car paint, lacquer) |
 | `sheen`, `sheen_tint` | 0, `[1,1,1]` | grazing microfibre sheen weight (0..1) and tint (velvet, cloth) |
-| `aniso` | 0 | anisotropic GGX specular (0..0.99, brushed metal; `path`) |
+| `aniso` | 0 | anisotropic GGX specular and glass/transmission (0..0.99, brushed metal; `path`) |
 | `thin_film` | 0 | thin-film interference thickness in nm (0 = off, iridescent soap/oil; `path`) |
 | `nodes` | — | material node graph: name → `{"type":…, inputs:…}` (see table below) |
 | `out` | — | graph outputs: `base`/`alpha`/`rough`/`metal`/`emit`/`height`/`transm`/`normal` → `"node.output"` or literal number/color |
@@ -390,7 +393,7 @@ The object's index in the list is the id used in `frames.jsonl`.
 | `kind` | fields |
 |---|---|
 | `empty` | — (group / pivot) |
-| `mesh` | `mesh`: `{"prim":"box","size":[x,y,z]}` · `{"prim":"plane","size":[x,y]}` · `{"prim":"cyl","r":..,"r2":..,"h":..,"v":12}` · `{"prim":"sphere","r":..,"segs":24}` · `{"prim":"raw","path":"meshes/x.bin"}` (raw mesh: u32 nv, u32 ni, nv×(pos3,nrm3,uv2) f32, ni×u32, little-endian; UV origin top); `{"prim":"obj","path":"chair.obj"}` · `{"prim":"ply","path":..}` · `{"prim":"stl","path":..}` (files, below); `mat`; `modifiers` (below) |
+| `mesh` | `mesh`: `{"prim":"box","size":[x,y,z]}` · `{"prim":"plane","size":[x,y]}` · `{"prim":"cyl","r":..,"r2":..,"h":..,"v":12}` · `{"prim":"sphere","r":..,"segs":24}` · `{"prim":"quadsphere","r":..,"segs":8}` (Quad-Sphere da Blender 5.3: cubo projetado na esfera, toda quadrilátero, sem leque nos polos) · `{"prim":"raw","path":"meshes/x.bin"}` (raw mesh: u32 nv, u32 ni, nv×(pos3,nrm3,uv2) f32, ni×u32, little-endian; UV origin top); `{"prim":"obj","path":"chair.obj"}` · `{"prim":"ply","path":..}` · `{"prim":"stl","path":..}` (files, below); `mat`; `modifiers` (below) |
 | `glb` | `path`; `anim` (name or index of file animation: skeleton/skin and node animation), `anim_speed` (1), `anim_offset` (s), `anim_loop` (true); `nla` (list of NLA strips `{"action", "start", "end", "speed", "repeat", "blend_in", "blend_out", "influence", "blend": "replace"|"add"}`); `ik` (list of IK chains `{"bone", "target"|[x,y,z], "target_obj"|idx, "pole"|[x,y,z], "pole_obj"|idx, "chain_len": 2, "influence": 1, "stretch": false}`: 2-bone analytic for `chain_len == 2`, FABRIK for `>= 3`); `retarget` (`{"from": "other.glb", "anim": .., "preset": "auto"|"mixamo"|"vrm", "map": {"dst": "src"}}` with rest-pose compensation); `flame`: `[bright0, bright1, height0, height1]` makes the light-and-high part of the texture become emission (painted flame) with strength `emit_k`. Materials: base color/normal/metal-roughness textures, emission (with `KHR_materials_emissive_strength`), `BLEND`, and `MASK` as alpha test with a fixed 0.5 cutoff (`alphaCutoff` is not read) |
 | `light` | `type` POINT/SPOT/SUN/AREA, `energy` (W), `color`, `size`, `size_y` (AREA rect/ellipse), `shape` (`square`/`rect`/`disk`/`ellipse`, AREA), `spread` (beam angle in rad, AREA), `visible` (AREA visible to camera and reflections in `path`), `spot` (total angle, rad), `blend`, `shadow` — calibrated against reference (1/(d²+r²) falloff, area = lambertian emitter P/π); emissive meshes are also importance-sampled with NEE + MIS in `path` |
 | `fog` | volumetric fog box: `size`, `dens` [min, max] (extinction; homogeneous when equal, 3D fbm noise when different), `col` (scattering albedo; absorption is `(1 − col) · d`), `aniso` (Henyey-Greenstein g), `noise` (fbm scale), `emit` (optional volumetric emission `[r, g, b]` per meter); works in both `raster` (ray-march) and `path` (delta/ratio tracking, multiple scattering, NEE through volumes) |
@@ -426,7 +429,7 @@ like Blender's modifier stack. Parameters and defaults are Blender's; angles in 
 | `curve` | `points` (Bezier/polyline points), `cyclic` (false), `axis` (`"x"`/`"y"`/`"z"`) — deform mesh along curve |
 | `skin` | `radius` (0.05 m) — wrap mesh edges into square tubes |
 | `uv_unwrap` | `angle` (1.1519 rad = 66°), `margin` (0.02) — Smart UV Project chart segmentation (respecting seams) + shelf packing in `[0,1]²` |
-| `nodes` | `nodes` (map of node name → `{"type": ...}`), `out` (output node name) — CPU Geometry Nodes graph supporting `input`, `cube`, `grid`, `cylinder`, `uv_sphere`, `icosphere`, `transform`, `set_position` (with 3D fbm noise), `join`, `subdivide`, `extrude`, `inset`, `delete`, `set_shade_smooth`, `boolean`, `volume_remesh`, `store_named_attribute`, `distribute_points_on_faces` (Poisson-disc `min_dist`), `instance_on_points`, `curve_line`, `curve_circle`, `curve_spiral`, `curve_to_mesh`, and `repeat` |
+| `nodes` | `nodes` (map of node name → `{"type": ...}`), `out` (output node name) — CPU Geometry Nodes graph supporting `input`, `cube`, `grid`, `cylinder`, `uv_sphere`, `icosphere`, `transform`, `set_position` (with 3D fbm noise), `join`, `subdivide`, `extrude`, `inset`, `delete`, `set_shade_smooth`, `boolean`, `volume_remesh`, `store_named_attribute`, `distribute_points_on_faces` (Poisson-disc `min_dist`), `instance_on_points`, `curve_line`, `curve_circle`, `curve_spiral`, `curve_to_mesh` (with `miter_scale`: the Blender 5.3 miter — at bends the section stretches along the bisector by `min(√(2/(1+cos turn)), limit)` to keep tube width visually constant; omitted = old behavior), and `repeat` |
 | `cloth` | `steps` (30), `dt`, `gravity` (1), `wind`, `stiffness` (0.85), `pin_y_above`, `pin_z_above`, `floor_z`, `collider_sphere` (`[cx,cy,cz,r]`) — deterministic XPBD cloth simulation |
 | `soft_body` | `steps` (30), `dt`, `gravity` (1), `stiffness` (0.5), `floor_z` (0) — deterministic XPBD shape-matching soft body |
 | `smoke` | `size`, `res` (16), `steps` (30), `buoyancy` (2.5), `threshold` (0.2) — 3D Eulerian smoke/fire grid extracted as isosurface |
@@ -515,7 +518,7 @@ One line per frame. Everything that changes **persists** in following frames.
 
 ```json
 {"f": 120, "t": 6.0,
- "cam": {"pos": [x,y,z], "target": [x,y,z], "lens": 35, "fstop": 2.8, "focus": 4.0},
+ "cam": {"pos": [x,y,z], "target": [x,y,z], "lens": 35, "fstop": 2.8, "focus": 4.0, "projection": "equirect"|"fisheye" (motor path), "fov": 180 (fisheye, graus)},
  "env": {"world": 0.08, "exposure": 1.0, "dawn": 0.0, "env_rot": 2.09},
  "set": {"17": {"loc": [..], "rot": [..], "hide": false, "energy": 40, "emit_k": 28, "body": "obri", "anim_t": 1.5},
          "30": {"bones": {"Braco.L": {"rot": [0.8, 0, 0.3], "loc": [0, 0, 0], "scale": [1, 1, 1]}}, "morph": {"Sorriso": 0.7}}},
@@ -603,7 +606,7 @@ Limits: animated modifiers other than armature/shape keys come out frozen; arbit
 - **Relational Placement (`Object.place`):** `"place": {"on": "floor", "align": {"x": "center", "y": "min"}, "gap": 0.0, "offset": [0,0,0]}` (also supports `"under"` and `"target"`). Resolved topologically before rendering/export.
 - **Semantic Selectors (`bevel` / `crease`):** Optional `"selector"` (`all`, `top`, `bottom`, `sides`, `vertical`, `top_rim`, `bottom_rim`, `outer_rim`) selects edges geometrically without fragile vertex indices.
 - **Procedural SDF Rock (`prim: "rock"` / Geometry Node `rock`):** `{"prim": "rock", "radius": 0.6, "seed": 7, "detail": 2, "fractures": 3}`.
-- **3D Gaussian Splatting (`kind: "splat"`):** `{"kind": "splat", "path": "scene.ply", "style": "gaussian"|"brush", "scale_mult": 1.0, "max_splats": 10000}` (or inline `splats`).
+- **3D Gaussian Splatting (`kind: "splat"`):** `{"kind": "splat", "path": "scene.ply", "style": "gaussian"|"brush", "scale_mult": 1.0, "max_splats": 10000}` (or inline `splats`). `path` accepts `.ply` 3DGS or `.spz` (Niantic v1–4, gzip legacy and zstd multi-stream; imported by Blender 5.3). SPZ coordinates are converted from RUB to the PLY/RDF convention; band-0 (DC) color decodes like PLY, and band-1+ spherical-harmonics coefficients are decoded but not yet rendered (the generated disc geometry has no per-vertex color channel — Blender evaluates SH per pixel).
 - **CoR Skinning & CoACD Colliders:** Set `"skinning": "cor"` on `kind: "glb"` for Center-of-Rotation skinning (avoids LBS candy-wrapper collapse), and `"shape": "convex_hulls", "max_hulls": 8` on `rigid` for CoACD-style compound colliders.
 - **Upgraded Deformables (`cloth` & `soft_body`):** `cloth` supports opt-in `bending` (0..1), `self_collision` (deterministic 3D spatial hash vertex–triangle repulsion with smooth C² contact), `thickness` (m), C¹ IPC tangential `friction`, and panel `stitches` (`[[v0, v1], ...]`, `stitch_stiffness`). `soft_body` supports opt-in `polar: true` (Müller polar rotation extraction), `volume_preserve` (0..1), and C¹ `friction`.
 - **Post-Processing Extensions:** `post.gi_mode: "ssgi"|"sdf"`, `post.reconstruct: true` (low-spp guided denoising), `post.upscale: true` (2× spatial upscaling in `path`).

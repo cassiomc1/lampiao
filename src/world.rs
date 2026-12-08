@@ -1,7 +1,7 @@
 //! Cena em execução: estado dos objetos, fusão da geometria estática, materiais na GPU e montagem de cada quadro.
 use crate::geom::{self, MeshData, Vertex};
 use crate::gpu::{Draw, FogU, FrameU, Gpu, GpuMat, Instance, LightU, MatU, MAX_FOGS, MAX_LIGHTS, SHADOW_LAYERS};
-use crate::scene::{Delta, Frame, Kind, Material, Prim, Scene};
+use crate::scene::{Delta, Frame, Kind, Material, Prim, Proj, Scene};
 use crate::tex;
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use std::collections::{BTreeMap, HashMap};
@@ -96,6 +96,8 @@ pub struct World {
     prev_cam: crate::scene::Cam,
     prev_sig: u64,
     have_prev: bool,
+    /// aviso de câmera panorâmica no raster já emitido (uma vez por execução)
+    proj_warned: bool,
     /// motor "path": cópia da geometria em CPU (para a BVH), imagens por material e o traçador
     path: bool,
     cpu_v: Vec<Vertex>,
@@ -629,7 +631,12 @@ impl World {
                     let mut items = splats.clone();
                     if let Some(sp) = path {
                         let full = std::path::PathBuf::from(resolve(sp));
-                        items.extend(crate::splat::load_ply_splats(&full, *max_splats)?);
+                        let is_spz = full.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("spz")).unwrap_or(false);
+                        if is_spz {
+                            items.extend(crate::splat::load_spz_splats(&full, *max_splats)?);
+                        } else {
+                            items.extend(crate::splat::load_ply_splats(&full, *max_splats)?);
+                        }
                     }
                     let (v, tris) = crate::splat::build_splat_mesh(&items, style, *scale_mult);
                     let idx: Vec<u32> = tris.into_iter().flat_map(|t| t).collect();
@@ -844,7 +851,7 @@ impl World {
         );
         let sc_aov = sc.post.aov.clone();
         Ok(World {
-            cam: crate::scene::Cam { pos: [0.0, -5.0, 1.6], target: [0.0; 3], lens: 50.0, clip: [0.02, 400.0], fstop: None, focus: None },
+            cam: crate::scene::Cam { pos: [0.0, -5.0, 1.6], target: [0.0; 3], lens: 50.0, clip: [0.02, 400.0], fstop: None, focus: None, projection: Proj::Persp, fov: None },
             env: [1.0, 0.0, 0.0, 0.0],
             cam_bg: match sc.world.cam_color { Some(c) => [c[0], c[1], c[2], 1.0], None => [0.0; 4] },
             sc,
@@ -866,9 +873,10 @@ impl World {
             sim,
             prev_world: Vec::new(),
             mb_open: None,
-            prev_cam: crate::scene::Cam { pos: [0.0; 3], target: [0.0; 3], lens: 50.0, clip: [0.02, 400.0], fstop: None, focus: None },
+            prev_cam: crate::scene::Cam { pos: [0.0; 3], target: [0.0; 3], lens: 50.0, clip: [0.02, 400.0], fstop: None, focus: None, projection: Proj::Persp, fov: None },
             prev_sig: 0,
             have_prev: false,
+            proj_warned: false,
             path,
             cpu_v: if use_pt { all_v } else { Vec::new() },
             cpu_i: if use_pt { all_i } else { Vec::new() },
@@ -1248,6 +1256,11 @@ impl World {
         let ss = sc.ss.clamp(1, 2);
         // ---- câmera (sensor 36 mm no lado maior, como o Blender em AUTO)
         let cam = &self.cam;
+        if cam.projection != Proj::Persp && !self.proj_warned {
+            self.proj_warned = true;
+            eprintln!("{{\"ev\":\"warn\",\"msg\":\"câmera panorâmica ({}) só é suportada no motor path; o raster usou perspectiva\",\"frame\":{}}}",
+                match cam.projection { Proj::Equirect => "equirect", Proj::Fisheye => "fisheye", Proj::Persp => "persp" }, f.f);
+        }
         let aspect = w as f32 / h as f32;
         let half = (18.0 / cam.lens).atan();
         let fovy = if w >= h { 2.0 * (half.tan() / aspect).atan() } else { 2.0 * half };
@@ -1631,6 +1644,8 @@ impl World {
             lens: self.cam.lens,
             fstop: self.cam.fstop,
             focus: self.cam.focus,
+            proj: self.cam.projection,
+            fov: self.cam.fov,
             samples: sc.post.samples,
             max_bounces: if sc.post.caustics { sc.post.max_bounces.max(12) } else { sc.post.max_bounces },
             clamp: sc.post.clamp,
@@ -1894,6 +1909,7 @@ fn prim_mesh(mesh: &Prim, resolve: &dyn Fn(&str) -> String) -> MeshData {
         Prim::Plane { size } => geom::make_plane(*size),
         Prim::Cyl { r, r2, h, v } => geom::make_cyl(*r, r2.unwrap_or(*r), *h, *v),
         Prim::Sphere { r, segs } => geom::make_sphere(*r, *segs),
+        Prim::QuadSphere { r, segs } => geom::make_quad_sphere(*r, *segs),
         Prim::Rock { radius, seed, detail, fractures } => geom::make_rock(*radius, *seed, *detail, *fractures),
         Prim::Raw { path } => geom::load_raw(&resolve(path)).unwrap_or_else(|e| {
             eprintln!("{{\"ev\":\"warn\",\"msg\":\"malha {path}: {e}\"}}");

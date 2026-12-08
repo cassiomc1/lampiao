@@ -58,6 +58,7 @@ fn shape(sc: &Scene, i: usize) -> Option<(SharedShape, Isometry<f32>)> {
             (SharedShape::cuboid(size[0] * s.x / 2.0, size[1] * s.y / 2.0, t), Isometry::translation(0.0, 0.0, -t))
         }
         Prim::Sphere { r, .. } => (SharedShape::ball(r * s.max_element()), iso(None)),
+        Prim::QuadSphere { r, .. } => (SharedShape::ball(r * s.max_element()), iso(None)),
         Prim::Rock { radius, seed, detail, fractures } => {
             let md = crate::geom::make_rock(*radius, *seed, *detail, *fractures);
             let pts: Vec<Point<f32>> = md.v.iter().map(|v| Point::new(v.pos[0] * s.x, v.pos[1] * s.y, v.pos[2] * s.z)).collect();

@@ -162,6 +162,42 @@ pub fn make_sphere(r: f32, segs: u32) -> MeshData {
     md.finish_gen()
 }
 
+/// Quad-sphere (primitiva da Blender 5.3): as seis faces do cubo (−1..1) subdivididas em `segs×segs` e projetadas
+/// na esfera de raio `r`. Toda a topologia é quadrilátero (dois triângulos por quad) e os polos não têm leque de
+/// triângulos — a malha preferida de modelagem por subdivisão.
+pub fn make_quad_sphere(r: f32, segs: u32) -> MeshData {
+    let segs = segs.max(1) as usize;
+    let mut md = MeshData::default();
+    let faces: [(Vec3, Vec3, Vec3); 6] = [
+        (Vec3::X, Vec3::Y, Vec3::Z),
+        (-Vec3::X, -Vec3::Y, Vec3::Z),
+        (Vec3::Y, -Vec3::X, Vec3::Z),
+        (-Vec3::Y, Vec3::X, Vec3::Z),
+        (Vec3::Z, Vec3::X, Vec3::Y),
+        (-Vec3::Z, Vec3::X, -Vec3::Y),
+    ];
+    for (c, u_axis, v_axis) in faces {
+        let base = md.v.len() as u32;
+        for j in 0..=segs {
+            for i in 0..=segs {
+                let s = 2.0 * i as f32 / segs as f32 - 1.0;
+                let t = 2.0 * j as f32 / segs as f32 - 1.0;
+                let cube = c + u_axis * s + v_axis * t;
+                let n = cube.normalize();
+                md.push(n * r, n, Vec2::new(i as f32 / segs as f32, j as f32 / segs as f32));
+            }
+        }
+        let w = segs as u32 + 1;
+        for j in 0..segs as u32 {
+            for i in 0..segs as u32 {
+                let a = base + j * w + i;
+                md.i.extend_from_slice(&[a, a + 1, a + w + 1, a, a + w + 1, a + w]);
+            }
+        }
+    }
+    md.finish_gen()
+}
+
 /// Rocha procedural SDF com rede de fraturas planas (joint-set fractures + erosão fbm, inspirado em `loverocks`).
 pub fn make_rock(radius: f32, seed: u32, detail: u32, fractures: u32) -> MeshData {
     let segs = (16 + detail.clamp(1, 5) * 8).min(64);
@@ -600,4 +636,37 @@ pub fn load_raw(path: &str) -> anyhow::Result<MeshData> {
         v.opos = v.pos;
     }
     Ok(md)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quad_sphere_tem_topologia_quadrada_e_raio_constante() {
+        let md = make_quad_sphere(2.0, 3);
+        // 6 faces × 3×3 quads × 2 triângulos; vértices compartilhados dentro da face
+        assert_eq!(md.i.len(), 6 * 9 * 2 * 3);
+        assert_eq!(md.v.len(), 6 * 4 * 4);
+        for v in &md.v {
+            assert!((Vec3::from(v.pos).length() - 2.0).abs() < 1e-4, "raio {}", Vec3::from(v.pos).length());
+            assert!((Vec3::from(v.nrm).length() - 1.0).abs() < 1e-4);
+        }
+        // os 8 cantos do cubo projetado ficam em |cada eixo| = r/√3; como os vértices não são compartilhados
+        // entre faces, cada canto aparece nas 3 faces que o tocam (24 instâncias)
+        let d = 2.0 / 3f32.sqrt();
+        let corners = md.v.iter().filter(|v| {
+            Vec3::from(v.pos).abs().distance(Vec3::splat(d)) < 1e-3
+        }).count();
+        assert_eq!(corners, 24);
+        assert!(md.i.iter().all(|&i| (i as usize) < md.v.len()));
+        // sem leque de polos: nenhum vértice é compartilhado por mais de 4 quads (grau ≤ 4+1 por face)
+        let mut deg = vec![0u32; md.v.len()];
+        for tri in md.i.chunks_exact(3) {
+            for &k in tri {
+                deg[k as usize] += 1;
+            }
+        }
+        assert!(deg.iter().all(|&d| d <= 6), "grau máximo {}", deg.iter().max().unwrap());
+    }
 }

@@ -1457,7 +1457,7 @@ pub fn apply(sc: &Scene, frames: &mut [Frame]) -> anyhow::Result<()> {
             cam = Some(c.clone());
         }
         if has_cam {
-            let mut c = cam.clone().unwrap_or(Cam { pos: [0.0, -5.0, 1.6], target: [0.0; 3], lens: 50.0, clip: [0.02, 400.0], fstop: None, focus: None });
+            let mut c = cam.clone().unwrap_or(Cam { pos: [0.0, -5.0, 1.6], target: [0.0; 3], lens: 50.0, clip: [0.02, 400.0], fstop: None, focus: None, projection: crate::scene::Proj::Persp, fov: None });
             for cv in curves.iter() {
                 if let Target::Cam(f) = cv.target {
                     let v = cv.eval(x);

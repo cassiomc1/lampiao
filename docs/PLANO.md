@@ -28,6 +28,15 @@ Newest first. Each entry names the plan items it moves; tables below carry a ✅
     hardcoding `lvp_icd.x86_64.json` and fails with the `vulkaninfo` text when no software device exists; the base
     worktree builds with the head `Cargo.lock` (main's tracked lock lacks `symphonia-bundle-mp3`) only when no
     `Cargo.toml` differs between revisions. Linux unit suites (`default` and `gui`) pass.
+  - ⚠️ Second run reached `tools/ci_visual.py`: 23 raster fixtures compare byte-identical and the shadow cache
+    off/on matches, but the 10 fixtures that build a `Pt` (the 9 `path_*` scenes and `exr`, whose `post.aov`
+    passes route through the path BVH) lose the Vulkan device inside `Pt::new` on lavapipe — identically in
+    base and head, so it is a driver gap in `main`, not a regression from this branch. The script now
+    classifies both-side failures as `unsupported` (never a silent pass) and keeps one-side failures as
+    errors; see [`AUDIT.md`](AUDIT.md) §6.
+  - ⬜ 7.6c Path engine on lavapipe: reproduce and fix the device loss (`dn_step` pipeline creation fails after
+    the device is already gone), so `post.engine: "path"` and `post.aov` render on the CPU backend at all —
+    `docs/PLANO.md` 0.1 assumed lavapipe CI would cover path with a tolerance compare.
   - ✅ Added `mcp::tests::compact_schema_budget`: the compact tool array is capped at 3200 UTF-8 bytes and each tool at
     700, with oversized negative controls.
   - 182 unit tests (189 with `gui`) and the golden suite pass; all 24 raster goldens render byte-identical with the

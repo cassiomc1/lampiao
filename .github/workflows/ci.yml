@@ -10,6 +10,24 @@ permissions:
   contents: read
 
 jobs:
+  english:
+    # The codebase is English-only: lines added by a PR (and its title) must not be Portuguese.
+    # A line that must keep Portuguese (compatibility alias, test data) carries `pt-ok`.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: No Portuguese in added lines
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: python3 tools/check_english.py --base "$BASE_SHA" --head "$HEAD_SHA" --text "$PR_TITLE"
+
   tests:
     strategy:
       fail-fast: false

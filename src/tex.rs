@@ -409,7 +409,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nishita_gera_ceu_azul_e_por_do_sol_quente() {
+    fn nishita_makes_a_blue_sky_and_a_warm_sunset() {
         let dia: crate::scene::Sky = serde_json::from_str(r#"{"sun_elevation":0.7,"sun_rotation":0.0}"#).unwrap();
         let (w, h, px) = nishita_sky(&dia);
         assert_eq!((w, h), (512, 256));
@@ -425,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn cdf_do_ambiente_soma_um_e_concentra_no_sol() {
+    fn environment_cdf_sums_to_one_and_peaks_at_the_sun() {
         // a 2×1 solid color turns the CDF off
         let (_, on) = build_env_cdf(2, 1, &[[0.5; 3], [0.5; 3]]);
         assert!(!on);
@@ -444,6 +444,6 @@ mod tests {
         let pdf = &cdf[pdf_off..pdf_off + (w * h) as usize];
         let sum: f32 = pdf.iter().sum();
         assert!((sum - 1.0).abs() < 1e-4, "PDF sum = {sum}");
-        assert!(pdf[(2 * w + 8) as usize] > 0.9, "sol deveria concentrar a PDF");
+        assert!(pdf[(2 * w + 8) as usize] > 0.9, "the sun should concentrate the PDF");
     }
 }

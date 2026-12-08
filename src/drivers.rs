@@ -356,7 +356,7 @@ impl Parser {
                 ensure!(self.next() == Some(Tok::RParen), "expected ')'");
                 Ok(e)
             }
-            t => bail!("token inesperado {t:?}"),
+            t => bail!("unexpected token {t:?}"),
         }
     }
 }
@@ -445,7 +445,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn expressoes_matematicas_e_ternario() {
+    fn math_expressions_and_ternary() {
         let e = parse_expr("clamp(sin(pi * 0.5) * 2.0 + a, 0.0, 2.5)").unwrap();
         let mut env = HashMap::new();
         env.insert("a", 1.0);
@@ -459,22 +459,22 @@ mod tests {
     }
 
     #[test]
-    fn compila_driver_de_objeto_material_e_morph() {
+    fn compiles_object_material_and_morph_drivers() {
         let sc: Scene = serde_json::from_str(r#"{
             "width": 64, "height": 64,
             "materials": {"m": {"base": [1, 0, 0]}},
             "objects": [
                 {"name": "ctrl", "kind": "empty"},
-                {"name": "rosto", "kind": "empty"}
+                {"name": "face", "kind": "empty"}
             ],
             "drivers": [
-                {"path": "objects.rosto.morph.sorriso", "expr": "clamp(a * 2, 0, 1)", "vars": {"a": "objects.ctrl.loc.z"}},
+                {"path": "objects.face.morph.smile", "expr": "clamp(a * 2, 0, 1)", "vars": {"a": "objects.ctrl.loc.z"}},
                 {"path": "materials.m.emit_k", "expr": "sin(t) * 0.5 + 0.5"}
             ]
         }"#).unwrap();
         let ds = compile(&sc).unwrap();
         assert_eq!(ds.len(), 2);
-        assert_eq!(ds[0].target, Prop::ObjMorph(1, "sorriso".into()));
+        assert_eq!(ds[0].target, Prop::ObjMorph(1, "smile".into()));
         assert_eq!(ds[1].target, Prop::MatEmitK("m".into()));
     }
 }

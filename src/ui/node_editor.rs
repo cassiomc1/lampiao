@@ -117,13 +117,13 @@ impl NodeEditorState {
 
         ui.separator();
 
-        // Canvas interativo pan/zoom
+        // Interactive pan/zoom canvas
         let avail = ui.available_size();
         let (rect, resp) = ui.allocate_exact_size(avail.max(Vec2::new(200.0, 140.0)), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::BG_VIEWPORT);
 
-        // Grid pontilhado do canvas
+        // Dotted canvas grid
         let step = (24.0 * self.zoom).max(10.0);
         let ox = self.pan.x.rem_euclid(step);
         let oy = self.pan.y.rem_euclid(step);
@@ -434,7 +434,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn node_editor_adiciona_conecta_e_define_saida() {
+    fn node_editor_adds_connects_and_sets_output() {
         let mut doc = SceneDoc::default_scene();
         let mut ed = NodeEditorState::default();
         ed.add_node(&mut doc, Some(1), "noise");

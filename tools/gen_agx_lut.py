@@ -1,5 +1,5 @@
 """Builds assets/agx_lut.bin from Blender's own OCIO (AgX base and AgX - Punchy, sRGB).
-Uso: blender -b -P tools/gerar_lut_agx.py -- <config.ocio> <saida.bin>
+Usage: blender -b -P tools/gen_agx_lut.py -- <config.ocio> <out.bin>
 Format: f16 RGBA, N×N×(K·N): one slice of N layers per look, in LOOKS order (same as src/world.rs),
 input with a log2 shaper in [LO, HI]."""
 import PyOpenColorIO as OCIO, sys, struct

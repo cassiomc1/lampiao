@@ -363,7 +363,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn uv_unwrap_empacota_caixa_em_0_1() {
+    fn uv_unwrap_packs_a_box_into_0_1() {
         let mut m = Mesh::from_meshdata(&crate::geom::make_box([1.0, 2.0, 3.0]));
         for uv in &mut m.corner_uv { *uv = Vec2::ZERO; }
         uv_unwrap(&mut m, 66f32.to_radians(), 0.02);
@@ -378,7 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn bake_normal_e_ao_preenchem_textura_uv() {
+    fn bake_normal_and_ao_fill_the_uv_texture() {
         let mut m = Mesh::from_meshdata(&crate::geom::make_box([1.0, 1.0, 1.0]));
         uv_unwrap(&mut m, 66f32.to_radians(), 0.02);
         let md = m.to_meshdata();
@@ -391,7 +391,7 @@ mod tests {
         let nrm = bake_mesh(&md, &occ, &mat, "normal", 64).unwrap();
         let ao = bake_mesh(&md, &occ, &mat, "ao", 64).unwrap();
         let filled = nrm.chunks_exact(4).filter(|p| p[3] == 255).count();
-        assert!(filled > 500, "poucos texels preenchidos: {filled}");
+        assert!(filled > 500, "too few texels filled: {filled}");
         let bright_ao = ao.chunks_exact(4).filter(|p| p[3] == 255 && p[0] > 180).count();
         assert!(bright_ao > 400, "an isolated box should have high AO: {bright_ao}");
     }

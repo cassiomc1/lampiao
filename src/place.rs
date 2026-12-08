@@ -170,7 +170,7 @@ pub fn resolve_placements(sc: &mut Scene, base_dir: &Path) -> Result<()> {
             return Ok(());
         }
         if state[i] == 1 {
-            bail!("place: ciclo detectado envolvendo \"{}\"", sc.objects[i].name);
+            bail!("place: cycle detected involving \"{}\"", sc.objects[i].name);
         }
         state[i] = 1;
         if let Some(p) = &sc.objects[i].place {

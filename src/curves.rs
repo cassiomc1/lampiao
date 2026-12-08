@@ -34,7 +34,7 @@ pub struct CurveSpec {
     /// handle type of keys without their own: "auto_clamped" (default), "auto", "vector", "aligned" or "free"
     #[serde(default)]
     pub handles: Option<String>,
-    /// modificadores, em ordem: cycles e noise
+    /// modifiers, in order: cycles and noise
     #[serde(default)]
     pub mods: Vec<ModSpec>,
 }
@@ -1547,7 +1547,7 @@ mod tests {
     }
 
 
-    /// Builds the curve of a case from the Blender fixtures (tools/gerar_curvas_blender.py).
+    /// Builds the curve of a case from the Blender fixtures (tools/gen_blender_curves.py).
     fn case(c: &Value) -> Curve {
         let keys: Vec<Value> = c["keys"]
             .as_array()
@@ -1595,7 +1595,7 @@ mod tests {
     }
 
     #[test]
-    fn igual_ao_blender() {
+    fn same_as_blender() {
         let d: Value = serde_json::from_str(include_str!("../tests/curves/blender.json")).unwrap();
         let mut failures = Vec::new();
         let (mut eh, mut ev) = (0.0f32, 0.0f32);
@@ -1635,7 +1635,7 @@ mod tests {
 
 
     #[test]
-    fn chaves_objeto_alcas_e_modificadores() {
+    fn keys_object_handles_and_modifiers() {
         // explicit free handles on a vector: each component has its own
         let c = curve(
             r#"{"path": "objects.c.loc", "keys": [{"f": 0, "v": [0, 0, 0], "handles": "free", "right": [3, [3, -3, 0]]},
@@ -1701,7 +1701,7 @@ mod tests {
     }
 
     #[test]
-    fn linear_constante_e_extrapolacao() {
+    fn linear_constant_and_extrapolation() {
         let c = curve(r#"{"path": "objects.c.energy", "keys": [[1, 0], [11, 10]], "interp": "linear"}"#);
         assert_eq!(c.eval(6.0), vec![5.0]);
         assert_eq!(c.eval(0.0), vec![0.0]);
@@ -1717,7 +1717,7 @@ mod tests {
     }
 
     #[test]
-    fn bezier_suave_sem_ultrapassar() {
+    fn smooth_bezier_without_overshoot() {
         let c = curve(r#"{"path": "objects.c.loc", "keys": [[0, [0, 0, 0]], [10, [10, 5, 0]], [20, [10, 0, 0]]]}"#);
         // at the ends the slope is 0 (slow in and out) and the y peak does not exceed 5 (clamped)
         assert!(c.eval(1.0)[0] < 1.0);
@@ -1730,7 +1730,7 @@ mod tests {
     }
 
     #[test]
-    fn easings_vao_de_0_a_1() {
+    fn easings_go_from_0_to_1() {
         for (_, e) in EASES {
             for d in [Dir::In, Dir::Out, Dir::InOut] {
                 assert!(ease_legacy(*e, d, 0.0).abs() < 1e-4, "{e:?} {d:?} at 0");
@@ -1747,7 +1747,7 @@ mod tests {
     }
 
     #[test]
-    fn alvos_e_erros() {
+    fn targets_and_errors() {
         assert_eq!(curve(r#"{"path": "objects.a.b.loc", "keys": [[0, [1, 2, 3]]]}"#).target, Target::Obj(0, ObjField::Loc));
         assert_eq!(curve(r#"{"path": "objects.1.rot", "keys": [[0, [1, 2, 3]]]}"#).target, Target::Obj(1, ObjField::Rot));
         assert_eq!(curve(r#"{"path": "objects.c.bones.mão.L.rot", "keys": [[0, [0, 0, 1]]]}"#).target, Target::Obj(1, ObjField::BoneRot("mão.L".into())));
@@ -1760,7 +1760,7 @@ mod tests {
     }
 
     #[test]
-    fn aplica_nos_quadros_e_vence_o_jsonl() {
+    fn applies_to_frames_and_wins_over_jsonl() {
         let sc = scene(
             r#"[{"path": "objects.c.loc", "keys": [[0, [0, 0, 0]], [24, [24, 0, 0]]], "interp": "linear"},
                 {"path": "camera.lens", "keys": [[0, 20], [24, 44]], "interp": "linear"},

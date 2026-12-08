@@ -276,7 +276,7 @@ fn point_tri_dist_sq(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> f32 {
 pub fn run_check_level_cli(args: &[String]) -> Result<()> {
     anyhow::ensure!(
         args.len() >= 3,
-        "uso: lampiao check-level <scene.json> [--voxel 0.25] [--player-height 1.8] [--seed x,y,z] [--reach objA:objB]"
+        "usage: lampiao check-level <scene.json> [--voxel 0.25] [--player-height 1.8] [--seed x,y,z] [--reach objA:objB]"
     );
     let scene_path = &args[2];
     let get = |k: &str| args.iter().position(|x| x == k).and_then(|i| args.get(i + 1).cloned());

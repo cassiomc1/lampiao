@@ -637,7 +637,7 @@ mod tests {
     }
 
     #[test]
-    fn entradas_animadas_leem_ngp() {
+    fn animated_inputs_read_ngp() {
         let m = mat(r#"{"nodes": {"n": {"type": "noise", "scale": 3}, "c": {"type": "rgb", "color": [1, 0.5, 0]},
             "v": {"type": "value"}, "mx": {"type": "mix", "fac": "n", "a": "c", "b": [0, 0, 1]}},
             "out": {"base": "mx", "rough": "v"}}"#);
@@ -645,7 +645,7 @@ mod tests {
         let anim: Anim = [("m", "n", "scale"), ("m", "c", "color"), ("m", "v", "value")].iter().map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())).collect();
         let c = compile(&[(&name, &m)], &anim).unwrap();
         validate(&c.wgsl);
-        // ordem do conjunto: (c, color), (n, scale), (v, value)
+        // order of the set: (c, color), (n, scale), (v, value)
         assert_eq!(c.params.iter().map(|p| (p.node.as_str(), p.dim, p.init)).collect::<Vec<_>>(), vec![("c", 3, [1.0, 0.5, 0.0, 0.0]), ("n", 1, [3.0, 3.0, 3.0, 0.0]), ("v", 1, [0.5, 0.5, 0.5, 0.0])]);
         assert!(c.wgsl.contains("ngp[0u].xyz") && c.wgsl.contains("ngp[1u].x") && c.wgsl.contains("ngp[2u].x"));
         // without animation, no ngp reads (the code stays the same as before)
@@ -660,12 +660,12 @@ mod tests {
     }
 
     #[test]
-    fn grafo_vazio_valida() {
+    fn empty_graph_validates() {
         validate(&empty());
     }
 
     #[test]
-    fn todos_os_nos_compilam() {
+    fn all_nodes_compile() {
         let m = mat(r#"{"albedo_tex": "a.png", "nodes": {
             "co": {"type": "coord"}, "t": {"type": "time"}, "v": {"type": "value", "value": 2},
             "c": {"type": "rgb", "color": [1, 0, 0]},
@@ -693,7 +693,7 @@ mod tests {
     }
 
     #[test]
-    fn erros_claros() {
+    fn clear_errors() {
         let names = [String::from("x")];
         let err = |j: &str| format!("{:#}", compile(&[(&names[0], &mat(j))], &Anim::new()).err().expect("should fail"));
         assert!(err(r#"{"nodes": {"a": {"type": "math", "a": "b"}, "b": {"type": "math", "a": "a"}}, "out": {"rough": "a"}}"#).contains("cycle"));
@@ -708,7 +708,7 @@ mod tests {
     }
 
     #[test]
-    fn conversoes_e_padroes() {
+    fn conversions_and_defaults() {
         let names = [String::from("x")];
         let m = mat(r#"{"nodes": {"p": {"type": "coord"}, "n": {"type": "noise"}}, "out": {"rough": "p.position", "base": "n.fac", "metal": "n.color", "emit": 2}}"#);
         let c = compile(&[(&names[0], &m)], &Anim::new()).unwrap();
@@ -722,7 +722,7 @@ mod tests {
     }
 
     #[test]
-    fn nos_extras_3_7_validam() {
+    fn extra_nodes_3_7_validate() {
         let names = [String::from("x")];
         let m = mat(r#"{"nodes": {
             "oi": {"type": "object_info"},

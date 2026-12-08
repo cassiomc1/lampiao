@@ -49,7 +49,7 @@ cargo build --release
 
 # Optional minimalist dark-theme 3D GUI (mouse + keyboard modeling)
 cargo run --release --features gui -- ui
-cargo run --release --features gui -- ui tests/golden/basico/scene.json
+cargo run --release --features gui -- ui tests/golden/basic/scene.json
 ```
 
 `lampiao init <dir> --preset product|arch|anim` creates `scene.json` and `frames.jsonl` without overwriting either existing path (including symlinks). Choose another directory if either already exists; unrelated files are left untouched. Invalid preset names fail before creating the directory.

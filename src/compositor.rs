@@ -52,7 +52,7 @@ pub enum CompNode {
         #[serde(default = "d_blur")]
         radius: f32,
     },
-    /// vinheta radial (escurece as bordas)
+    /// radial vignette (darkens the edges)
     Vignette {
         #[serde(default = "d_vig")]
         strength: f32,
@@ -420,7 +420,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compositor_exposicao_vinheta_e_glare() {
+    fn compositor_exposure_vignette_and_glare() {
         let mut raw = vec![0u8; 32 * 32 * 4];
         for p in raw.chunks_exact_mut(4) { p.copy_from_slice(&[128, 128, 128, 255]); }
         let nodes = vec![
@@ -430,14 +430,14 @@ mod tests {
         let Pix::U8(out) = apply(Pix::U8(raw), 32, 32, &nodes, 1.0) else { panic!() };
         let center = out[(16 * 32 + 16) * 4];
         let corner = out[0];
-        assert!(center > 150, "centro deveria clarear: {center}");
+        assert!(center > 150, "the center should brighten: {center}");
         assert!(corner < center, "the corner should be darkened by the vignette: corner={corner} center={center}");
     }
 
     /// A point light blurred with radius 120: the progressive path must follow the exact Gaussian of σ = 60
     /// (the radius used to be silently capped at 32) and conserve energy.
     #[test]
-    fn blur_grande_segue_o_gaussiano_exato() {
+    fn large_blur_follows_the_exact_gaussian() {
         let (w, h) = (257usize, 129usize);
         let mut img = vec![[0.0f32; 4]; w * h];
         img[64 * w + 128] = [1000.0, 500.0, 250.0, 1.0];
@@ -449,7 +449,7 @@ mod tests {
         let max_err = fast.iter().zip(&exact).map(|(a, b)| (a[0] - b[0]).abs()).fold(0.0f32, f32::max);
         assert!(max_err < peak * 0.05, "max error {max_err} vs peak {peak}");
         let (sf, se): (f32, f32) = (fast.iter().map(|p| p[1]).sum(), exact.iter().map(|p| p[1]).sum());
-        assert!((sf - se).abs() < se * 0.02, "energia {sf} vs {se}");
+        assert!((sf - se).abs() < se * 0.02, "energy {sf} vs {se}");
         // and the width is that of σ = 60, not the σ = 16 of the radius capped at 32
         let capped = gaussian_exact(&img, w, h, 32, 16.0);
         let at = |b: &[[f32; 4]]| b[64 * w + 188][0];
@@ -457,7 +457,7 @@ mod tests {
     }
 
     #[test]
-    fn blur_ate_32_px_e_o_kernel_exato_de_antes() {
+    fn blur_up_to_32_px_is_the_previous_exact_kernel() {
         let (w, h) = (40usize, 30usize);
         let img: Vec<[f32; 4]> = (0..w * h).map(|i| [(i % 7) as f32, (i % 5) as f32, (i % 3) as f32, 1.0]).collect();
         for r in [0.5f32, 3.0, 17.5, 32.0] {

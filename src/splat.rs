@@ -151,7 +151,7 @@ pub fn load_ply_splats(path: &Path, max_splats: usize) -> Result<Vec<SplatItem>>
         }
         let _ = &mut off;
     } else {
-        let body = std::str::from_utf8(&bytes[body_start..]).context("splat: corpo ASCII")?;
+        let body = std::str::from_utf8(&bytes[body_start..]).context("splat: ASCII body")?;
         let step = (count / limit).max(1);
         for line in body.lines().step_by(step).take(limit) {
             let vals: Vec<f32> = line.split_whitespace().filter_map(|s| s.parse().ok()).collect();
@@ -263,7 +263,7 @@ fn fixed24_triple(bytes: &[u8], frac_bits: u32) -> [f32; 3] {
     (0..3).map(|i| {
         let mut v = bytes[i * 3] as i32 | (bytes[i * 3 + 1] as i32) << 8 | (bytes[i * 3 + 2] as i32) << 16;
         if v & 0x80_0000 != 0 {
-            v |= !0 << 24; // sinal em 24 bits
+            v |= !0 << 24; // sign in 24 bits
         }
         v as f32 * scale
     }).collect::<Vec<_>>().try_into().unwrap()
@@ -281,7 +281,7 @@ struct RawPoint<'a> {
 
 fn decode_point(p: &RawPoint, version: u32, frac_bits: u32, sh_dim: usize) -> SplatItem {
     let pos_spz = if version == 1 { f16_pair(p.pos) } else { fixed24_triple(p.pos, frac_bits) };
-    let fdc = p.color.map(|c| ((c as f32 / 255.0) - 0.5) / 0.15); // colorScale do SPZ
+    let fdc = p.color.map(|c| ((c as f32 / 255.0) - 0.5) / 0.15); // SPZ's colorScale
     let color = [(0.5 + SH_C0 * fdc[0]).clamp(0.0, 1.0), (0.5 + SH_C0 * fdc[1]).clamp(0.0, 1.0), (0.5 + SH_C0 * fdc[2]).clamp(0.0, 1.0)];
     let rot_spz = if version >= 3 { unpack_quat_smallest_three(p.rot) } else { unpack_quat_first_three(p.rot) };
     let sh1 = if sh_dim >= 3 {
@@ -345,7 +345,7 @@ fn load_spz_legacy(raw: &[u8], max_splats: usize) -> Result<Vec<SplatItem>> {
     for sz in sizes {
         let end = off + sz;
         if end > raw.len() {
-            bail!("splat: stream SPZ legado cortado ({end} > {})", raw.len());
+            bail!("splat: truncated legacy SPZ stream ({end} > {})", raw.len());
         }
         slices.push(&raw[off..end]);
         off = end;
@@ -376,7 +376,7 @@ fn load_spz_v4(bytes: &[u8], max_splats: usize) -> Result<Vec<SplatItem>> {
     let mut out: Vec<Vec<u8>> = Vec::with_capacity(num_streams);
     for (si, want) in dests.iter().enumerate() {
         if toc_off + 16 > bytes.len() {
-            bail!("splat: TOC cortado");
+            bail!("splat: truncated TOC");
         }
         let csize = u64::from_le_bytes(bytes[toc_off..toc_off + 8].try_into().unwrap()) as usize;
         let usize_ = u64::from_le_bytes(bytes[toc_off + 8..toc_off + 16].try_into().unwrap()) as usize;
@@ -385,7 +385,7 @@ fn load_spz_v4(bytes: &[u8], max_splats: usize) -> Result<Vec<SplatItem>> {
             bail!("splat: stream {si} has {} B, expected {want}", usize_);
         }
         if toc_off + csize > bytes.len() {
-            bail!("splat: stream {si} cortado");
+            bail!("splat: stream {si} truncated");
         }
         let mut dec = ruzstd::decoding::StreamingDecoder::new(std::io::Cursor::new(&bytes[toc_off..toc_off + csize]))
             .map_err(|e| anyhow::anyhow!("zstd of stream {si}: {e}"))?;
@@ -503,7 +503,7 @@ mod tests {
         raw.push(1); // shDegree
         raw.push(4); // fractionalBits
         raw.push(0); // flags
-        raw.push(0); // reservado
+        raw.push(0); // reserved
         let pts: [[f32; 3]; 2] = [[1.0, 2.0, 3.0], [-0.5, 0.25, 0.125]];
         let rots: [[f32; 4]; 2] = [[1.0, 0.0, 0.0, 0.0], [0.0, 0.7071, 0.0, 0.7071]]; // [w,x,y,z]
         // separate streams, like the legacy format: positions, alphas, colors, scales, rotations, SH
@@ -599,7 +599,7 @@ mod tests {
     }
 
     #[test]
-    fn spz_v4_cabecalho_cortado_da_erro_clara() {
+    fn spz_v4_truncated_header_gives_a_clear_error() {
         let mut b = Vec::new();
         b.extend_from_slice(&NGSP_MAGIC.to_le_bytes());
         b.extend_from_slice(&4u32.to_le_bytes());
@@ -615,7 +615,7 @@ mod tests {
     }
 
     #[test]
-    fn spz_magic_desconhecido_da_erro() {
+    fn spz_unknown_magic_is_an_error() {
         let path = std::env::temp_dir().join(format!("lampiao-spzx-{}.spz", std::process::id()));
         std::fs::write(&path, [0u8; 8]).unwrap();
         let err = load_spz_splats(&path, 16).unwrap_err().to_string();
@@ -624,7 +624,7 @@ mod tests {
     }
 
     #[test]
-    fn quaternion_smallest_three_vai_e_volta() {
+    fn quaternion_smallest_three_round_trips() {
         // (w,x,y,z) = (0.9, 0.3, 0.2, 0.25) normalized; the largest is w (index 0)
         let q = [0.9f32, 0.3, 0.2, 0.25];
         let n = q.map(|x| x / q.iter().map(|v| v * v).sum::<f32>().sqrt());

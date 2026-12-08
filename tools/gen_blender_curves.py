@@ -1,6 +1,6 @@
 """Generates tests/curves/blender.json: F-Curve cases evaluated by Blender, used by the tests in src/curves.rs.
 
-    blender -b --factory-startup -P tools/gerar_curvas_blender.py -- tests/curves/blender.json
+    blender -b --factory-startup -P tools/gen_blender_curves.py -- tests/curves/blender.json
 
 Each case records Blender's version, the curve settings, the handles Blender computed and `fc.evaluate()` samples.
 """

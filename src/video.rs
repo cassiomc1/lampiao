@@ -399,7 +399,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn grava_avi_mjpeg_e_mixa_audio_wav() {
+    fn writes_avi_mjpeg_and_mixes_wav_audio() {
         let dir = std::env::temp_dir().join(format!("lampiao_vid_{}", std::process::id()));
         let avi = dir.join("out.avi");
         let mut vw = VideoWriter::create(avi.to_str().unwrap(), 32, 24, 24.0, 85).unwrap();

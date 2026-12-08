@@ -237,7 +237,7 @@ impl Mesh {
         self.to_meshdata_where(None)
     }
 
-    /// Materiais (`Face.mat`) usados, em ordem crescente.
+    /// Materials (`Face.mat`) in use, in ascending order.
     pub fn mat_slots(&self) -> Vec<u32> {
         let mut v: Vec<u32> = self.faces.iter().map(|f| f.mat).collect();
         v.sort_unstable();
@@ -486,7 +486,7 @@ mod tests {
     }
 
     #[test]
-    fn ida_e_volta_das_primitivas_e_identica() {
+    fn primitive_round_trip_is_identical() {
         for md in [
             geom::make_box([1.0, 2.0, 3.0]),
             geom::make_plane([4.0, 2.0]),
@@ -503,7 +503,7 @@ mod tests {
     }
 
     #[test]
-    fn caixa_vira_8_vertices_e_6_quadrilateros_fechados() {
+    fn box_becomes_8_vertices_and_6_closed_quads() {
         let m = Mesh::from_meshdata(&geom::make_box([1.0, 1.0, 1.0]));
         assert_eq!((m.pos.len(), m.faces.len()), (8, 6));
         assert!(m.faces.iter().all(|f| f.len == 4));
@@ -520,7 +520,7 @@ mod tests {
     }
 
     #[test]
-    fn normais_recalculadas() {
+    fn recomputed_normals() {
         // the imported box knows it is flat: recomputing (with or without an angle) returns the face normals
         let mut m = Mesh::from_meshdata(&geom::make_box([1.0, 1.0, 1.0]));
         assert!(m.faces.iter().all(|f| !f.smooth));
@@ -573,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn malha_bruta_fora_do_centro_volta_identica() {
+    fn off_center_raw_mesh_round_trips_identically() {
         // load_raw format: nv, ni, nv × (pos, nrm, uv), ni × index; a shifted, non-cubic box
         let src = geom::make_box([0.3, 2.0, 0.7]).transformed(&glam::Mat4::from_translation(Vec3::new(5.3, -1.7, 0.21)));
         let mut b = Vec::new();
@@ -598,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    fn ngono_concavo_triangula_com_a_mesma_area() {
+    fn concave_ngon_triangulates_with_the_same_area() {
         // L shape with 6 vertices
         let pts = [[0., 0.], [2., 0.], [2., 1.], [1., 1.], [1., 2.], [0., 2.]];
         let mut m = Mesh { pos: pts.iter().map(|p| Vec3::new(p[0], p[1], 0.0)).collect(), gen: vec![Vec3::ZERO; 6], ..Default::default() };
@@ -621,7 +621,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_acusa_problemas() {
+    fn validate_reports_problems() {
         let mut m = Mesh::from_meshdata(&geom::make_plane([1.0, 1.0]));
         m.corner_vert[0] = 99;
         assert!(m.validate().unwrap_err().contains("99"));

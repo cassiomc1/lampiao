@@ -246,7 +246,7 @@ fn tokenize(src: &str) -> Result<Vec<Tok>> {
                 }
                 out.push(Tok::Ident(src[s..i].to_string()));
             }
-            other => bail!("shader: caractere inesperado '{other}'"),
+            other => bail!("shader: unexpected character '{other}'"),
         }
     }
     out.push(Tok::Eof);
@@ -458,7 +458,7 @@ impl Compiler {
                     other => bail!("shader: unknown identifier '{other}'"),
                 }
             }
-            other => bail!("shader: token inesperado {other:?}"),
+            other => bail!("shader: unexpected token {other:?}"),
         }
     }
 
@@ -508,7 +508,7 @@ impl Compiler {
                 Ok(SVal::Ref(format!("{n}.{out_sock}"), false))
             }
             "mix" => {
-                anyhow::ensure!(args.len() >= 3, "shader: mix(a, b, fac) exige 3 argumentos");
+                anyhow::ensure!(args.len() >= 3, "shader: mix(a, b, fac) needs 3 arguments");
                 let is_v = args[0].is_vec() || args[1].is_vec();
                 let n = self.fresh("mix");
                 if is_v {
@@ -518,7 +518,7 @@ impl Compiler {
                     );
                     Ok(SVal::Ref(format!("{n}.color"), true))
                 } else {
-                    // mix escalar via map_range(fac, 0, 1, a, b)
+                    // scalar mix via map_range(fac, 0, 1, a, b)
                     self.nodes.insert(
                         n.clone(),
                         json!({"type": "map_range", "value": args[2].to_json(), "from_min": 0.0, "from_max": 1.0, "to_min": args[0].to_json(), "to_max": args[1].to_json(), "clamp": false}),

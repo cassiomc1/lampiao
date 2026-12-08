@@ -428,14 +428,14 @@ mod tests {
     use crate::pathcurve::CurvePtIn;
 
     #[test]
-    fn ciclo_de_constraints_da_erro() {
+    fn constraint_cycle_is_an_error() {
         let c0 = vec![Constraint::CopyLocation { target: 1, axes: [true; 3], offset: false, influence: 1.0 }];
         let c1 = vec![Constraint::CopyLocation { target: 0, axes: [true; 3], offset: false, influence: 1.0 }];
         assert!(dep_order(2, &[None, None], &[&c0, &c1]).is_err());
     }
 
     #[test]
-    fn follow_path_e_track_to_funcionam() {
+    fn follow_path_and_track_to_work() {
         let curve = PathCurve::from_input(&[CurvePtIn::Simple([0.0, 0.0, 0.0]), CurvePtIn::Simple([4.0, 0.0, 0.0])], false, 16).unwrap();
         let curves = vec![Some(curve), None];
         let world = vec![Mat4::from_translation(Vec3::new(0.0, 2.0, 0.0)), Mat4::IDENTITY];
@@ -451,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn locked_track_gira_so_no_eixo_travado() {
+    fn locked_track_rotates_only_on_the_locked_axis() {
         // target above and ahead: with Z locked, +Y comes to point at (1, 0) in the XY plane and Z does not move
         let world = vec![Mat4::from_translation(Vec3::new(3.0, 0.0, 5.0))];
         let lt = vec![Constraint::LockedTrack { target: 0, track_axis: "+y".into(), lock_axis: "+z".into(), influence: 1.0 }];
@@ -470,7 +470,7 @@ mod tests {
     }
 
     #[test]
-    fn child_of_com_inversa_cancela_o_alvo_no_set_inverse() {
+    fn child_of_with_inverse_cancels_the_target_at_set_inverse() {
         // "Set Inverse" at the frame where the target is at T: the child stays where it was; then it follows the target's offset
         let t0 = Mat4::from_scale_rotation_translation(Vec3::ONE, Quat::from_rotation_z(0.7), Vec3::new(2.0, 1.0, 0.0));
         let inv = t0.inverse().to_cols_array();

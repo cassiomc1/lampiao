@@ -255,7 +255,7 @@ impl SceneDoc {
                         self.last_mtime = Some(mt);
                         self.dirty = false;
                         self.version += 1;
-                        self.log(format!("Hot-reload aplicado: {}", p.display()));
+                        self.log(format!("Hot-reload applied: {}", p.display()));
                         return true;
                     }
                 }
@@ -471,7 +471,7 @@ impl SceneDoc {
         };
         self.objects_mut().push(obj);
         self.mark_changed();
-        self.log(format!("Importado {} (#{n})", file_path.display()));
+        self.log(format!("Imported {} (#{n})", file_path.display()));
         n
     }
 
@@ -650,7 +650,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_scene_valida_e_undo_redo_funciona() {
+    fn default_scene_validates_and_undo_redo_works() {
         let mut doc = SceneDoc::default_scene();
         assert!(doc.validate_scene().is_ok(), "the default scene must validate");
         let n0 = doc.objects().len();
@@ -666,7 +666,7 @@ mod tests {
     }
 
     #[test]
-    fn patch_e_todos_modificadores_e_keyframes() {
+    fn patch_and_all_modifiers_and_keyframes() {
         let mut doc = SceneDoc::default_scene();
         doc.apply_patch(&json!({"post": {"samples": 48, "caustics": true}})).unwrap();
         assert_eq!(doc.root["post"]["samples"], 48);

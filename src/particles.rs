@@ -259,7 +259,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn particulas_sobem_caem_e_quicam_deterministico() {
+    fn particles_rise_fall_and_bounce_deterministically() {
         let spec: ParticleSpec = serde_json::from_str(r#"{
             "count": 40, "start": 0.0, "end": 0.5, "lifetime": 2.0,
             "vel": [0.0, 0.0, 4.0], "vel_rand": 0.5, "wind": [1.0, 0.0, 0.0],

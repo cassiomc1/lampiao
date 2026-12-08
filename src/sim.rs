@@ -555,7 +555,7 @@ pub fn simulate_smoke_mesh(size: [f32; 3], res: u32, steps: u32, buoyancy: f32, 
 
     let dt = 0.08f32;
     for _ in 0..steps.clamp(1, 80) {
-        // fonte na base central
+        // source at the center of the base
         let c = n / 2;
         for dy in -1isize..=1 {
             for dx in -1isize..=1 {
@@ -781,13 +781,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cloth_soft_body_smoke_e_liquid_simulam_deterministico() {
+    fn cloth_soft_body_smoke_and_liquid_are_deterministic() {
         // Cloth: a cloth pinned at the top falls under gravity and drapes over a sphere
         let mut m = Mesh::from_meshdata(&crate::geom::make_plane([1.6, 1.6]));
         crate::subdiv::subdivide(&mut m, crate::subdiv::Opts { levels: 3, simple: true, limit: false, creases: false, keep_corners: false, uv_smooth: false, quality: 1 }).unwrap();
         for p in &mut m.pos { p.z += 1.0; }
         let c = simulate_cloth(&m, 25, 1.0 / 24.0, 1.0, Vec3::new(1.5, 0.0, 0.0), 0.9, Some(0.75), None, Some(0.0), Some([0.0, 0.0, 0.4, 0.35]));
-        assert!(c.pos.iter().any(|p| p.z < 0.8), "pano deveria cair sob gravidade");
+        assert!(c.pos.iter().any(|p| p.z < 0.8), "the cloth should fall under gravity");
         assert!(c.pos.iter().all(|p| p.z >= -1e-4), "the cloth does not go through the floor");
 
         // Soft body: a sphere falls and flattens on the floor
@@ -808,7 +808,7 @@ mod tests {
     }
 
     #[test]
-    fn cloth_bending_stitches_self_collision_e_soft_body_polar() {
+    fn cloth_bending_stitches_self_collision_and_polar_soft_body() {
         // 1. Stitches: two separate vertices are pulled together
         let mut p1 = Mesh::from_meshdata(&crate::geom::make_plane([1.0, 1.0]));
         let n1 = p1.pos.len() as u32;

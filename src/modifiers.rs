@@ -579,7 +579,7 @@ pub fn merge_by_distance(m: &mut Mesh, dist: f32, mask: Option<&[bool]>) {
             None => grid.entry((x, y, z)).or_default().push(v as u32),
         }
     }
-    // compacta
+    // compact
     let mut newi = vec![u32::MAX; n];
     let mut pos = Vec::new();
     let mut gen = Vec::new();
@@ -881,7 +881,7 @@ mod tests {
     }
 
     #[test]
-    fn json_com_padroes_do_blender() {
+    fn json_with_blender_defaults() {
         let v: Vec<Modifier> = serde_json::from_str(
             r#"[{"type":"mirror"},{"type":"array","count":3},{"type":"solidify"},{"type":"weld"},{"type":"triangulate"},{"type":"smooth_by_angle"}]"#,
         )
@@ -894,12 +894,12 @@ mod tests {
     }
 
     #[test]
-    fn weld_fecha_a_esfera() {
+    fn weld_closes_the_sphere() {
         let mut s = Mesh::from_meshdata(&geom::make_sphere(1.0, 16));
         assert!(!closed(&s));
         merge_by_distance(&mut s, 1e-4, None);
         s.validate().unwrap();
-        assert!(closed(&s), "costura e polos soldados");
+        assert!(closed(&s), "seam and poles welded");
         // 16 segments × 7 inner rings + 2 poles
         assert_eq!(s.pos.len(), 16 * 7 + 2);
         let t = s.topo();
@@ -907,7 +907,7 @@ mod tests {
     }
 
     #[test]
-    fn mirror_dobra_e_solda_no_plano() {
+    fn mirror_doubles_and_welds_at_the_plane() {
         // half box touching the X = 0 plane (a 1 m box moved +0.5 in X), open at x = 0: removes the -X face
         let mut md = geom::make_box([1.0, 1.0, 1.0]).transformed(&glam::Mat4::from_translation(Vec3::X * 0.5));
         md.i.drain(6..12); // face -X (2nd quad of make_box)
@@ -930,7 +930,7 @@ mod tests {
     }
 
     #[test]
-    fn array_relativo_e_merge() {
+    fn relative_array_and_merge() {
         let mut m = Mesh::from_meshdata(&geom::make_box([1.0, 1.0, 1.0]));
         apply(&mut m, &[Modifier::Array { count: 3, relative: [1.0, 0.0, 0.0], constant: [0.0, 0.0, 0.5], merge: false, merge_dist: 0.01 }]).unwrap();
         assert_eq!((m.pos.len(), m.faces.len()), (24, 18));
@@ -943,7 +943,7 @@ mod tests {
     }
 
     #[test]
-    fn solidify_do_plano_vira_caixa_fina() {
+    fn solidify_turns_a_plane_into_a_thin_box() {
         let mut m = Mesh::from_meshdata(&geom::make_plane([2.0, 2.0]));
         apply(&mut m, &[Modifier::Solidify { thickness: 0.1, offset: -1.0, even: false, rim: true }]).unwrap();
         assert_eq!((m.pos.len(), m.faces.len()), (8, 6));
@@ -975,7 +975,7 @@ mod tests {
     /// Blender 5 numbers (`blender -b`, modifiers with the same parameters, cylinder with a TRIFAN cap):
     /// vertices, faces and box of the evaluated result.
     #[test]
-    fn bate_com_o_blender() {
+    fn matches_blender() {
         let mut half = geom::make_box([1.0, 1.0, 1.0]).transformed(&glam::Mat4::from_translation(Vec3::X * 0.5));
         half.i.drain(6..12);
         let solid = |t, o| Modifier::Solidify { thickness: t, offset: o, even: false, rim: true };
@@ -1001,7 +1001,7 @@ mod tests {
 
     /// `displace` with constant height 1 (what Blender uses without a texture) against Blender 5: mesh box.
     #[test]
-    fn displace_bate_com_o_blender() {
+    fn displace_matches_blender() {
         let um = |_: &str, inp: &[crate::heighteval::HIn]| -> anyhow::Result<Vec<f32>> { Ok(vec![1.0; inp.len()]) };
         let d = |dir, strength, midlevel| Modifier::Displace { material: "m".into(), strength, midlevel, direction: dir, adaptive_levels: 0 };
         let cases: Vec<(geom::MeshData, Modifier, usize, [f32; 3], [f32; 3])> = vec![
@@ -1029,7 +1029,7 @@ mod tests {
     }
 
     #[test]
-    fn primitivas_redondas_ficam_fechadas() {
+    fn round_primitives_stay_closed() {
         for md in [geom::make_sphere(1.0, 16), geom::make_cyl(0.5, 0.5, 1.0, 12), geom::make_cyl(0.5, 0.0, 1.0, 8)] {
             let mut m = Mesh::from_meshdata(&md);
             apply(&mut m, &[Modifier::Solidify { thickness: 0.05, offset: 1.0, even: false, rim: true }]).unwrap();

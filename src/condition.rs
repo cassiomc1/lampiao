@@ -88,7 +88,7 @@ pub fn polyhedral_inertia(pos: &[Vec3], tris: &[[u32; 3]], mass: f64) -> PolyIne
     }
 }
 
-// ------------------------------------------------------------------ Estabilidade (Make-It-Stand)
+// ------------------------------------------------------------------ Stability (Make-It-Stand)
 
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
@@ -772,11 +772,11 @@ pub fn run_batch_cli(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Executa `lampiao condition <scene.json> --out <out.glb|out.3mf|out.usdz|out.obj> [--weld 0.001] [--lods 0.5,0.25] [--hulls 8] [--quantize]`.
+/// Runs `lampiao condition <scene.json> --out <out.glb|out.3mf|out.usdz|out.obj> [--weld 0.001] [--lods 0.5,0.25] [--hulls 8] [--quantize]`.
 pub fn run_condition_cli(args: &[String]) -> Result<()> {
     anyhow::ensure!(
         args.len() >= 3,
-        "uso: lampiao condition <scene.json> [--out <x.glb|x.3mf|x.usdz|x.obj>] [--weld 0.001] [--lods 0.5,0.25] [--hulls 8] [--quantize]"
+        "usage: lampiao condition <scene.json> [--out <x.glb|x.3mf|x.usdz|x.obj>] [--weld 0.001] [--lods 0.5,0.25] [--hulls 8] [--quantize]"
     );
     let scene_path = &args[2];
     let get = |k: &str| args.iter().position(|x| x == k).and_then(|i| args.get(i + 1).cloned());

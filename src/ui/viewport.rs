@@ -41,9 +41,9 @@ impl AxisConstraint {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Free => "Livre",
-            Self::X => "Eixo X",
-            Self::Y => "Eixo Y",
-            Self::Z => "Eixo Z",
+            Self::X => "X Axis",
+            Self::Y => "Y Axis",
+            Self::Z => "Z Axis",
             Self::PlaneYZ => "Plano YZ",
             Self::PlaneXZ => "Plano XZ",
             Self::PlaneXY => "Plano XY",
@@ -619,7 +619,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn orbit_cam_projeta_origem_no_centro() {
+    fn orbit_cam_projects_the_origin_at_the_center() {
         let cam = OrbitCam { target: Vec3::ZERO, yaw: 0.0, pitch: 0.0, dist: 5.0, lens: 50.0, ortho: false };
         let rect = Rect::from_min_size(Pos2::ZERO, EguiVec2::new(800.0, 600.0));
         let p = cam.project(Vec3::ZERO, rect).expect("origin visible");
@@ -628,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn modal_transform_numerico_trava_eixo() {
+    fn numeric_modal_transform_locks_the_axis() {
         let cam = OrbitCam::default();
         let mt = ModalTransform {
             op: TransformOp::Move,

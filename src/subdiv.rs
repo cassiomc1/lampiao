@@ -478,7 +478,7 @@ mod tests {
     /// Blender 5 numbers (`blender -b`, Subdivision Surface with the same parameters and a crease on every edge
     /// when indicated): vertices, faces, box (symmetric) and mean distance to the center.
     #[test]
-    fn bate_com_o_blender() {
+    fn matches_blender() {
         let with = |f: &dyn Fn(&mut Modifier)| {
             let mut m = sub(2);
             f(&mut m);
@@ -525,7 +525,7 @@ mod tests {
     /// L-shaped mesh (three squares of a 2×2 grid and a loose vertex): boundary corners with a single face and the inner
     /// corner with three; all positions from Blender 5 (level 1).
     #[test]
-    fn bate_com_o_blender_em_l() {
+    fn matches_blender_on_an_l_shape() {
         let mut m = Mesh::default();
         for y in 0..3 {
             for x in 0..3 {
@@ -553,7 +553,7 @@ mod tests {
 
     /// UV of a 2×2 grid (UV skewed so the smoothing shows) against Blender 5, in both `uv_smooth` modes.
     #[test]
-    fn uv_bate_com_o_blender() {
+    fn uv_matches_blender() {
         let grade = |lv, us| {
             let mut m = Mesh::default();
             for y in 0..3 {
@@ -594,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn esfera_e_cone_fechados() {
+    fn closed_sphere_and_cone() {
         for md in [geom::make_sphere(1.0, 16), geom::make_cyl(0.5, 0.0, 1.0, 8)] {
             let mut m = Mesh::from_meshdata(&md);
             apply(&mut m, &[sub(2)]).unwrap();
@@ -605,7 +605,7 @@ mod tests {
     }
 
     #[test]
-    fn uv_segue_linear_na_costura_e_suave_dentro() {
+    fn uv_stays_linear_at_the_seam_and_smooth_inside() {
         // 2×2 plane subdivided once beforehand (4 quads, continuous UV): the middle vertex has a smoothable UV
         let mut m = Mesh::from_meshdata(&geom::make_plane([2.0, 2.0]));
         subdivide(&mut m, Opts { levels: 1, simple: true, limit: false, creases: true, keep_corners: false, uv_smooth: true, quality: 3 }).unwrap();
@@ -630,7 +630,7 @@ mod tests {
     }
 
     #[test]
-    fn vinco_vai_e_volta_e_quinas_seguem() {
+    fn crease_round_trips_and_corners_follow() {
         assert!((sharpness_to_crease(crease_to_sharpness(0.3)) - 0.3).abs() < 1e-6);
         let mut m = Mesh::from_meshdata(&geom::make_box([1.0; 3]));
         let e0 = m.topo().edges[0];
@@ -650,7 +650,7 @@ mod tests {
     }
 
     #[test]
-    fn crease_por_angulo_e_json() {
+    fn crease_by_angle_and_json() {
         let v: Vec<Modifier> = serde_json::from_str(r#"[{"type":"crease","weight":0.5},{"type":"subdivision","levels":2}]"#).unwrap();
         assert_eq!(v[1], sub(2));
         let mut m = Mesh::from_meshdata(&geom::make_box([1.0; 3]));
@@ -661,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn limites() {
+    fn face_limits() {
         let mut m = Mesh::from_meshdata(&geom::make_box([1.0; 3]));
         assert!(apply(&mut m, &[sub(12)]).is_err());
         // quality counts in the size when it forces refining beyond levels (the plane's smooth corner)

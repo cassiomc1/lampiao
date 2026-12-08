@@ -8,10 +8,10 @@ use std::ffi::c_void;
 
 pub const TAXA: u32 = 48000;
 
-/// Sinal planar: um Vec por canal.
+/// Planar signal: one Vec per channel.
 pub type Planar = Vec<Vec<f32>>;
 
-pub fn carregar(path: &str) -> Result<(u32, Planar)> {
+pub fn load(path: &str) -> Result<(u32, Planar)> {
     use symphonia::core::audio::SampleBuffer;
     use symphonia::core::codecs::DecoderOptions;
     use symphonia::core::formats::FormatOptions;
@@ -24,11 +24,11 @@ pub fn carregar(path: &str) -> Result<(u32, Planar)> {
     if let Some(e) = std::path::Path::new(path).extension().and_then(|e| e.to_str()) { hint.with_extension(e); }
     let pr = symphonia::default::get_probe().format(&hint, mss, &FormatOptions { enable_gapless: true, ..Default::default() }, &MetadataOptions::default()).with_context(|| format!("format of {path}"))?;
     let mut fmt = pr.format;
-    let trilha = fmt.default_track().context("no audio track")?;
-    let id = trilha.id;
-    let mut dec = symphonia::default::get_codecs().make(&trilha.codec_params, &DecoderOptions::default())?;
-    let mut taxa = trilha.codec_params.sample_rate.unwrap_or(0);
-    let mut canais: Planar = Vec::new();
+    let track = fmt.default_track().context("no audio track")?;
+    let id = track.id;
+    let mut dec = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
+    let mut rate = track.codec_params.sample_rate.unwrap_or(0);
+    let mut channels: Planar = Vec::new();
     loop {
         let pkt = match fmt.next_packet() {
             Ok(p) => p,
@@ -42,17 +42,17 @@ pub fn carregar(path: &str) -> Result<(u32, Planar)> {
             Err(e) => return Err(e.into()),
         };
         let spec = *buf.spec();
-        taxa = spec.rate;
+        rate = spec.rate;
         let nc = spec.channels.count();
-        if canais.is_empty() { canais = vec![Vec::new(); nc]; }
+        if channels.is_empty() { channels = vec![Vec::new(); nc]; }
         let mut sb = SampleBuffer::<f32>::new(buf.capacity() as u64, spec);
         sb.copy_planar_ref(buf);
         let s = sb.samples();
         let n = s.len() / nc;
-        for c in 0..nc { canais[c].extend_from_slice(&s[c * n..(c + 1) * n]); }
+        for c in 0..nc { channels[c].extend_from_slice(&s[c * n..(c + 1) * n]); }
     }
-    if canais.is_empty() { bail!("{path}: no samples"); }
-    Ok((taxa, canais))
+    if channels.is_empty() { bail!("{path}: no samples"); }
+    Ok((rate, channels))
 }
 
 fn bessel_i0(x: f64) -> f64 {
@@ -65,34 +65,34 @@ fn bessel_i0(x: f64) -> f64 {
     s
 }
 
-fn mdc(a: u32, b: u32) -> u32 { if b == 0 { a } else { mdc(b, a % b) } }
+fn gcd(a: u32, b: u32) -> u32 { if b == 0 { a } else { gcd(b, a % b) } }
 
 /// Polyphase sinc resampling with a Kaiser window (β=9, 32 lobes per side, cutoff 0.97),
 /// parameters close to ffmpeg's default `aresample`.
-pub fn reamostrar(x: &[f32], de: u32, para: u32) -> Vec<f32> {
-    if de == para { return x.to_vec(); }
-    let g = mdc(de, para);
-    let (l, m) = ((para / g) as usize, (de / g) as usize); // output = input * l / m
-    let corte = 0.97 * (para.min(de) as f64 / de as f64);
-    let meia = 16usize; // taps on each side (in input samples), scaled when downsampling
-    let meia = ((meia as f64) / (corte / 0.97)).ceil() as usize;
-    let taps = 2 * meia;
+pub fn resample(x: &[f32], from_hz: u32, to_hz: u32) -> Vec<f32> {
+    if from_hz == to_hz { return x.to_vec(); }
+    let g = gcd(from_hz, to_hz);
+    let (l, m) = ((to_hz / g) as usize, (from_hz / g) as usize); // output = input * l / m
+    let cutoff = 0.97 * (to_hz.min(from_hz) as f64 / from_hz as f64);
+    let half = 16usize; // taps on each side (in input samples), scaled when downsampling
+    let half = ((half as f64) / (cutoff / 0.97)).ceil() as usize;
+    let taps = 2 * half;
     let beta = 9.0;
     let i0b = bessel_i0(beta);
     // phase p: fractional position p/l
-    let mut tabela = vec![0f32; l * taps];
+    let mut table = vec![0f32; l * taps];
     for p in 0..l {
         let frac = p as f64 / l as f64;
         let mut soma = 0.0;
         for t in 0..taps {
-            let x = (t as f64 - (meia as f64 - 1.0)) - frac;
-            let sinc = if x == 0.0 { 1.0 } else { (std::f64::consts::PI * corte * x).sin() / (std::f64::consts::PI * corte * x) } * corte;
-            let r = x / meia as f64;
+            let x = (t as f64 - (half as f64 - 1.0)) - frac;
+            let sinc = if x == 0.0 { 1.0 } else { (std::f64::consts::PI * cutoff * x).sin() / (std::f64::consts::PI * cutoff * x) } * cutoff;
+            let r = x / half as f64;
             let w = if r.abs() >= 1.0 { 0.0 } else { bessel_i0(beta * (1.0 - r * r).sqrt()) / i0b };
-            tabela[p * taps + t] = (sinc * w) as f32;
+            table[p * taps + t] = (sinc * w) as f32;
             soma += sinc * w;
         }
-        for t in 0..taps { tabela[p * taps + t] /= soma as f32; }
+        for t in 0..taps { table[p * taps + t] /= soma as f32; }
     }
     let n_out = (x.len() as u64 * l as u64 / m as u64) as usize;
     let mut y = Vec::with_capacity(n_out);
@@ -100,8 +100,8 @@ pub fn reamostrar(x: &[f32], de: u32, para: u32) -> Vec<f32> {
         let pos = o * m; // in units of 1/l
         let i = pos / l;
         let p = pos % l;
-        let k = &tabela[p * taps..(p + 1) * taps];
-        let base = i as isize - (meia as isize - 1);
+        let k = &table[p * taps..(p + 1) * taps];
+        let base = i as isize - (half as isize - 1);
         let mut acc = 0f32;
         for t in 0..taps {
             let j = base + t as isize;
@@ -113,13 +113,13 @@ pub fn reamostrar(x: &[f32], de: u32, para: u32) -> Vec<f32> {
 }
 
 /// Loads already at 48 kHz.
-pub fn carregar_48k(path: &str) -> Result<Planar> {
-    let (taxa, c) = carregar(path)?;
-    Ok(c.into_iter().map(|ch| reamostrar(&ch, taxa, TAXA)).collect())
+pub fn load_48k(path: &str) -> Result<Planar> {
+    let (rate, c) = load(path)?;
+    Ok(c.into_iter().map(|ch| resample(&ch, rate, TAXA)).collect())
 }
 
 /// Mono → stereo like swresample (center at -3 dB on both sides).
-pub fn estereo(c: Planar) -> Planar {
+pub fn stereo(c: Planar) -> Planar {
     if c.len() == 1 {
         let m: Vec<f32> = c[0].iter().map(|s| s * std::f32::consts::FRAC_1_SQRT_2).collect();
         vec![m.clone(), m]
@@ -129,17 +129,17 @@ pub fn estereo(c: Planar) -> Planar {
 }
 
 /// Adds `src` into `dst` starting at `ini` samples, with gain.
-pub fn somar(dst: &mut [f32], src: &[f32], ini: usize, ganho: f32) {
-    if ini >= dst.len() { return; }
-    for (d, s) in dst[ini..].iter_mut().zip(src) { *d += s * ganho; }
+pub fn add_into(dst: &mut [f32], src: &[f32], start: usize, gain: f32) {
+    if start >= dst.len() { return; }
+    for (d, s) in dst[start..].iter_mut().zip(src) { *d += s * gain; }
 }
 
 /// RBJ biquad (like ffmpeg's `highpass`/`lowpass` with 2 poles and Q=0.707).
-pub fn biquad(x: &mut [f32], f: f64, passa_altas: bool) {
+pub fn biquad(x: &mut [f32], f: f64, high_pass: bool) {
     let w0 = 2.0 * std::f64::consts::PI * f / TAXA as f64;
     let alpha = w0.sin() / (2.0 * 0.707);
     let c = w0.cos();
-    let (b0, b1, b2) = if passa_altas { ((1.0 + c) / 2.0, -(1.0 + c), (1.0 + c) / 2.0) } else { ((1.0 - c) / 2.0, 1.0 - c, (1.0 - c) / 2.0) };
+    let (b0, b1, b2) = if high_pass { ((1.0 + c) / 2.0, -(1.0 + c), (1.0 + c) / 2.0) } else { ((1.0 - c) / 2.0, 1.0 - c, (1.0 - c) / 2.0) };
     let (a0, a1, a2) = (1.0 + alpha, -2.0 * c, 1.0 - alpha);
     let (b0, b1, b2, a1, a2) = (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
     let (mut x1, mut x2, mut y1, mut y2) = (0f64, 0f64, 0f64, 0f64);
@@ -165,7 +165,7 @@ pub struct Comp {
 
 /// Port of `compressor()` from af_sidechaincompress.c (RMS detection, mean link, knee 2.82843,
 /// downward mode, mix 1). `chave` = detection signal (the signal itself in acompressor).
-pub fn comprimir(sinal: &mut [Vec<f32>], chave: &[Vec<f32>], p: Comp) {
+pub fn compress(sinal: &mut [Vec<f32>], key: &[Vec<f32>], p: Comp) {
     let knee: f64 = 2.82843;
     let thres = p.threshold.ln();
     let lin_knee_start = p.threshold / knee.sqrt();
@@ -186,28 +186,28 @@ pub fn comprimir(sinal: &mut [Vec<f32>], chave: &[Vec<f32>], p: Comp) {
         ct3 * t3 + ct2 * t2 + m0 * t + p0
     };
     let n = sinal[0].len();
-    let nk = chave.len() as f64;
+    let nk = key.len() as f64;
     let mut lin_slope = 0f64;
     for i in 0..n {
-        let mut abs: f64 = chave.iter().map(|c| (c[i] as f64).abs()).sum::<f64>() / nk;
+        let mut abs: f64 = key.iter().map(|c| (c[i] as f64).abs()).sum::<f64>() / nk;
         abs *= abs;
         lin_slope += (abs - lin_slope) * if abs > lin_slope { ac } else { rc };
-        let mut ganho = 1.0;
+        let mut gain = 1.0;
         if lin_slope > 0.0 && lin_slope > adj_knee_start {
             let slope = lin_slope.ln() * 0.5;
             let mut g = (slope - thres) / p.ratio + thres;
             let delta = 1.0 / p.ratio;
             if knee > 1.0 && slope < knee_stop { g = herm(slope, knee_start, knee_stop, knee_start, compressed_knee_stop, 1.0, delta); }
-            ganho = (g - slope).exp();
+            gain = (g - slope).exp();
         }
-        let gm = (ganho * p.makeup) as f32;
+        let gm = (gain * p.makeup) as f32;
         for c in sinal.iter_mut() { c[i] *= gm; }
     }
 }
 
 /// Brown noise like `anoisesrc=color=brown` (own fixed-seed generator → deterministic).
-pub fn ruido_marrom(n: usize, amp: f64, semente: u64) -> Vec<f32> {
-    let mut s = semente.wrapping_mul(0x9E3779B97F4A7C15) | 1;
+pub fn brown_noise(n: usize, amp: f64, seed: u64) -> Vec<f32> {
+    let mut s = seed.wrapping_mul(0x9E3779B97F4A7C15) | 1;
     let mut buf = 0f64;
     (0..n)
         .map(|_| {
@@ -223,7 +223,7 @@ pub fn ruido_marrom(n: usize, amp: f64, semente: u64) -> Vec<f32> {
         .collect()
 }
 
-pub fn medir(l: &[f32], r: &[f32]) -> Result<(f64, f64)> {
+pub fn measure(l: &[f32], r: &[f32]) -> Result<(f64, f64)> {
     use ebur128::{EbuR128, Mode};
     let mut e = EbuR128::new(2, TAXA, Mode::I | Mode::TRUE_PEAK).map_err(|e| anyhow::anyhow!("{e:?}"))?;
     e.add_frames_planar_f32(&[l, r]).map_err(|e| anyhow::anyhow!("{e:?}"))?;
@@ -233,8 +233,8 @@ pub fn medir(l: &[f32], r: &[f32]) -> Result<(f64, f64)> {
 }
 
 /// Peak limiter with lookahead (5 ms), 4× oversampled detection and an 80 ms release.
-pub fn limitar(c: &mut [Vec<f32>], teto_db: f64) {
-    let teto = 10f64.powf(teto_db / 20.0) as f32;
+pub fn limit(c: &mut [Vec<f32>], ceiling_db: f64) {
+    let ceiling = 10f64.powf(ceiling_db / 20.0) as f32;
     let n = c[0].len();
     // interpolated peak: max of the samples and 3 intermediate points (Catmull-Rom)
     let mut pico = vec![0f32; n];
@@ -253,20 +253,20 @@ pub fn limitar(c: &mut [Vec<f32>], teto_db: f64) {
             pico[i] = pico[i].max(m);
         }
     }
-    let alvo: Vec<f32> = pico.iter().map(|&p| if p > teto { teto / p } else { 1.0 }).collect();
+    let target: Vec<f32> = pico.iter().map(|&p| if p > ceiling { ceiling / p } else { 1.0 }).collect();
     let la = (TAXA as usize * 5) / 1000;
     // forward sliding minimum (window la) → the gain is already low when the peak arrives
     let mut g = vec![1f32; n];
-    let mut fila: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
+    let mut queue: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
     for j in 0..n + la {
         if j < n {
-            while let Some(&b) = fila.back() { if alvo[b] >= alvo[j] { fila.pop_back(); } else { break; } }
-            fila.push_back(j);
+            while let Some(&b) = queue.back() { if target[b] >= target[j] { queue.pop_back(); } else { break; } }
+            queue.push_back(j);
         }
         if j >= la {
             let i = j - la;
-            while let Some(&f) = fila.front() { if f < i { fila.pop_front(); } else { break; } }
-            g[i] = fila.front().map(|&f| alvo[f]).unwrap_or(1.0);
+            while let Some(&f) = queue.front() { if f < i { queue.pop_front(); } else { break; } }
+            g[i] = queue.front().map(|&f| target[f]).unwrap_or(1.0);
         }
     }
     // moving average (attack ramp inside the lookahead; never above what is needed, since every
@@ -274,35 +274,35 @@ pub fn limitar(c: &mut [Vec<f32>], teto_db: f64) {
     let rel = (-1.0 / (0.080 * TAXA as f64)).exp() as f32;
     let mut suave = vec![1f32; n];
     let mut soma = 0f64;
-    let mut atual = 1f32;
+    let mut current = 1f32;
     for i in 0..n {
         soma += g[i] as f64;
         if i >= la { soma -= g[i - la] as f64; }
         let m = if i + 1 >= la { (soma / la as f64) as f32 } else { ((soma + (la - i - 1) as f64) / la as f64) as f32 };
-        atual = if m < atual { m } else { m + (atual - m) * rel };
-        suave[i] = atual;
+        current = if m < current { m } else { m + (current - m) * rel };
+        suave[i] = current;
     }
     for ch in c.iter_mut() { for (s, k) in ch.iter_mut().zip(&suave) { *s *= k; } }
 }
 
 pub struct Aac {
-    pub pacotes: Vec<Vec<u8>>,
+    pub packets: Vec<Vec<u8>>,
     pub priming: u32,
 }
 
-struct Fonte {
-    dados: Vec<f32>, // interleaved stereo
+struct Source {
+    data: Vec<f32>, // interleaved stereo
     pos: usize,      // in frames
     lote: Vec<f32>,
 }
 
-extern "C" fn entrada_aac(_c: AudioConverterRef, n: *mut u32, io: *mut AudioBufferList, _d: *mut *mut AudioStreamPacketDescription, user: *mut c_void) -> OSStatus {
+extern "C" fn aac_input(_c: AudioConverterRef, n: *mut u32, io: *mut AudioBufferList, _d: *mut *mut AudioStreamPacketDescription, user: *mut c_void) -> OSStatus {
     unsafe {
-        let f = &mut *(user as *mut Fonte);
-        let total = f.dados.len() / 2;
+        let f = &mut *(user as *mut Source);
+        let total = f.data.len() / 2;
         let k = ((*n) as usize).min(total - f.pos).min(4096);
         f.lote.clear();
-        f.lote.extend_from_slice(&f.dados[f.pos * 2..(f.pos + k) * 2]);
+        f.lote.extend_from_slice(&f.data[f.pos * 2..(f.pos + k) * 2]);
         f.pos += k;
         *n = k as u32;
         let b = &mut (*io).mBuffers[0];
@@ -327,10 +327,10 @@ pub fn aac(l: &[f32], r: &[f32], bitrate: u32) -> Result<Aac> {
         mReserved: 0,
     };
     let sai = AudioStreamBasicDescription { mSampleRate: TAXA as f64, mFormatID: kAudioFormatMPEG4AAC, mFramesPerPacket: 1024, mChannelsPerFrame: 2, ..Default::default() };
-    let mut dados = Vec::with_capacity(l.len() * 2);
-    for (a, b) in l.iter().zip(r) { dados.push(*a); dados.push(*b); }
-    let mut fonte = Box::new(Fonte { dados, pos: 0, lote: Vec::new() });
-    let mut pacotes = Vec::new();
+    let mut data = Vec::with_capacity(l.len() * 2);
+    for (a, b) in l.iter().zip(r) { data.push(*a); data.push(*b); }
+    let mut source = Box::new(Source { data, pos: 0, lote: Vec::new() });
+    let mut packets = Vec::new();
     unsafe {
         let mut conv: AudioConverterRef = std::ptr::null_mut();
         ok(AudioConverterNew(&ent, &sai, &mut conv), "AudioConverterNew")?;
@@ -346,20 +346,20 @@ pub fn aac(l: &[f32], r: &[f32], bitrate: u32) -> Result<Aac> {
             let mut abl = AudioBufferList { mNumberBuffers: 1, mBuffers: [AudioBuffer { mNumberChannels: 2, mDataByteSize: buf.len() as u32, mData: buf.as_mut_ptr() as *mut c_void }] };
             let mut npk: u32 = 1;
             let mut desc = AudioStreamPacketDescription::default();
-            let st = AudioConverterFillComplexBuffer(conv, entrada_aac, &mut *fonte as *mut Fonte as *mut c_void, &mut npk, &mut abl, &mut desc);
+            let st = AudioConverterFillComplexBuffer(conv, aac_input, &mut *source as *mut Source as *mut c_void, &mut npk, &mut abl, &mut desc);
             if st != 0 { AudioConverterDispose(conv); bail!("AudioConverterFillComplexBuffer: {st}"); }
             if npk == 0 { break; }
             let off = desc.mStartOffset as usize;
             let len = if desc.mDataByteSize > 0 { desc.mDataByteSize as usize } else { abl.mBuffers[0].mDataByteSize as usize };
-            pacotes.push(buf[off..off + len].to_vec());
+            packets.push(buf[off..off + len].to_vec());
         }
         AudioConverterDispose(conv);
-        Ok(Aac { pacotes, priming: if prime.leadingFrames > 0 { prime.leadingFrames } else { 2112 } })
+        Ok(Aac { packets, priming: if prime.leadingFrames > 0 { prime.leadingFrames } else { 2112 } })
     }
 }
 
 /// 16-bit PCM mono 48 kHz WAV (saturates at ±1, like ffmpeg's `-c:a pcm_s16le`).
-pub fn gravar_wav16_mono(path: &str, x: &[f32]) -> Result<()> {
+pub fn write_wav16_mono(path: &str, x: &[f32]) -> Result<()> {
     let n = x.len() as u32;
     let mut b = Vec::with_capacity(44 + x.len() * 2);
     b.extend_from_slice(b"RIFF");

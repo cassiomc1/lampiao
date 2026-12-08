@@ -157,7 +157,7 @@ pub struct Post {
     /// path: fast edge-preserving reconstruction for few samples (1–8 spp)
     #[serde(default)]
     pub reconstruct: bool,
-    /// path: upscaling espacial 2x guiado por bordas
+    /// path: edge-guided 2x spatial upscaling
     #[serde(default)]
     pub upscale: bool,
     /// transparent film (Cycles: Film > Transparent): the PNG background comes out with alpha 0
@@ -639,7 +639,7 @@ pub struct Object {
     /// constraints evaluated after parenting in topological order
     #[serde(default)]
     pub constraints: Vec<crate::constraints::Constraint>,
-    /// posicionamento relacional (ex.: {"on": "floor", "align": {"x": "center"}})
+    /// relational placement (e.g. {"on": "floor", "align": {"x": "center"}})
     #[serde(default)]
     pub place: Option<crate::place::PlaceSpec>,
     #[serde(flatten)]
@@ -869,7 +869,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn subsurface_visibilidade_e_instancias_sao_lidos() {
+    fn subsurface_visibility_and_instances_are_read() {
         let s: Scene = serde_json::from_str(
             r#"{"width": 64, "height": 64, "objects": [{"name": "a", "kind": "mesh", "mesh": {"prim": "box", "size": [1, 1, 1]}}]}"#,
         )

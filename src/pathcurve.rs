@@ -166,7 +166,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn curva_linear_tem_comprimento_e_parametrizacao_uniforme() {
+    fn linear_curve_has_length_and_uniform_parametrization() {
         let c = PathCurve::from_input(
             &[
                 CurvePtIn::Full { co: [0.0, 0.0, 0.0], left: Some([0.0, 0.0, 0.0]), right: Some([1.0, 0.0, 0.0]), tilt: 0.0, radius: 1.0 },
@@ -184,7 +184,7 @@ mod tests {
     }
 
     #[test]
-    fn curva_ciclica_e_ponto_mais_proximo() {
+    fn cyclic_curve_and_closest_point() {
         let c = PathCurve::from_input(
             &[
                 CurvePtIn::Simple([1.0, 0.0, 0.0]),

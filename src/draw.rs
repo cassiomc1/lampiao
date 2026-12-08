@@ -107,7 +107,7 @@ pub fn run_draw(scene_path: &str, frames_path: Option<&str>, frame: Option<i64>,
             dim_h,
             dim_v
         )?;
-        // Eixos centrais pontilhados
+        // Dotted center axes
         writeln!(
             svg,
             r##"    <line x1="{:.1}" y1="{:.1}" x2="{:.1}" y2="{:.1}" stroke="#1e293b" stroke-dasharray="4 4"/>"##,
@@ -260,7 +260,7 @@ pub fn trace_image_to_curves(img_path: &str, threshold: f32, simplify_eps: f32, 
         }
     }
 
-    // Encadeia segmentos em polilinhas fechadas/abertas
+    // Chains segments into closed/open polylines
     let key = |p: [f32; 2]| -> (i32, i32) { ((p[0] * 2.0).round() as i32, (p[1] * 2.0).round() as i32) };
     let mut adj: HashMap<(i32, i32), Vec<(usize, [f32; 2])>> = HashMap::new();
     for (i, &(a, b)) in segs.iter().enumerate() {
@@ -324,7 +324,7 @@ pub fn trace_image_to_curves(img_path: &str, threshold: f32, simplify_eps: f32, 
 pub fn run_trace_cli(args: &[String]) -> Result<()> {
     anyhow::ensure!(
         args.len() >= 3,
-        "uso: lampiao trace <img.png> --out <curve.json> [--threshold 0.5] [--simplify 1.2] [--scale 1.0]"
+        "usage: lampiao trace <img.png> --out <curve.json> [--threshold 0.5] [--simplify 1.2] [--scale 1.0]"
     );
     let img_path = &args[2];
     let get = |k: &str| args.iter().position(|x| x == k).and_then(|i| args.get(i + 1).cloned());

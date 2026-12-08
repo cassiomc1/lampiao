@@ -3,7 +3,7 @@
 //! CAS sharpening (port of `vf_cas.c`, 3 planes) and RGBA layer overlay.
 
 #[derive(Clone)]
-pub struct Quadro {
+pub struct Frame {
     pub w: usize,
     pub h: usize,
     pub y: Vec<u8>,
@@ -11,15 +11,15 @@ pub struct Quadro {
     pub v: Vec<u8>,
 }
 
-impl Quadro {
-    pub fn novo(w: usize, h: usize) -> Self {
-        Quadro { w, h, y: vec![0; w * h], u: vec![128; (w / 2) * (h / 2)], v: vec![128; (w / 2) * (h / 2)] }
+impl Frame {
+    pub fn new(w: usize, h: usize) -> Self {
+        Frame { w, h, y: vec![0; w * h], u: vec![128; (w / 2) * (h / 2)], v: vec![128; (w / 2) * (h / 2)] }
     }
 }
 
 /// Weights of one axis: for each output sample, the start index and `taps` weights (sum 1).
 struct Eixo {
-    ini: Vec<i32>,
+    start: Vec<i32>,
     pesos: Vec<f32>,
     taps: usize,
 }
@@ -33,17 +33,17 @@ fn lanczos(x: f64, a: f64) -> f64 {
 
 /// Resampling axis: `n_in` → `n_esc` (scaled size), cropped to `n_out` centered
 /// starting `corte` samples in. Lanczos a=3; when downscaling, the kernel widens (antialias).
-fn eixo(n_in: usize, n_esc: usize, n_out: usize, corte: usize) -> Eixo {
+fn axis(n_in: usize, n_esc: usize, n_out: usize, cutoff: usize) -> Eixo {
     let a = 3.0;
     let esc = n_esc as f64 / n_in as f64;
-    let largura = if esc < 1.0 { a / esc } else { a };
-    let taps = (largura.ceil() as usize) * 2;
-    let mut ini = Vec::with_capacity(n_out);
+    let width = if esc < 1.0 { a / esc } else { a };
+    let taps = (width.ceil() as usize) * 2;
+    let mut start = Vec::with_capacity(n_out);
     let mut pesos = Vec::with_capacity(n_out * taps);
     for o in 0..n_out {
-        let centro = (o + corte) as f64 + 0.5;
-        let src = centro / esc - 0.5;
-        let i0 = (src - largura).floor() as i32 + 1;
+        let center = (o + cutoff) as f64 + 0.5;
+        let src = center / esc - 0.5;
+        let i0 = (src - width).floor() as i32 + 1;
         let mut w = vec![0f64; taps];
         let mut soma = 0.0;
         for t in 0..taps {
@@ -52,14 +52,14 @@ fn eixo(n_in: usize, n_esc: usize, n_out: usize, corte: usize) -> Eixo {
             w[t] = k;
             soma += k;
         }
-        ini.push(i0);
+        start.push(i0);
         pesos.extend(w.iter().map(|k| (k / soma) as f32));
     }
-    Eixo { ini, pesos, taps }
+    Eixo { start, pesos, taps }
 }
 
 /// Separable scaler for one plane, with precomputed weights.
-pub struct Escala {
+pub struct Scaler {
     win: usize,
     hin: usize,
     pub wout: usize,
@@ -68,9 +68,9 @@ pub struct Escala {
     vy: Eixo,
 }
 
-impl Escala {
+impl Scaler {
     /// Same as `scale=W:H:force_original_aspect_ratio=increase:flags=lanczos,crop=W:H`.
-    pub fn cobrir(win: usize, hin: usize, wout: usize, hout: usize, sub: usize) -> Escala {
+    pub fn cover(win: usize, hin: usize, wout: usize, hout: usize, sub: usize) -> Scaler {
         // luma plane dimensions
         let (wl, hl) = (win * sub, hin * sub);
         let (wo, ho) = (wout * sub, hout * sub);
@@ -80,10 +80,10 @@ impl Escala {
         let he = (((hl as f64 * r) / 2.0).round() as usize * 2).max(ho);
         let (cx, cy) = ((we - wo) / 2, (he - ho) / 2);
         let (we, he, cx, cy) = (we / sub, he / sub, cx / sub, cy / sub);
-        Escala { win, hin, wout, hout, hx: eixo(win, we, wout, cx), vy: eixo(hin, he, hout, cy) }
+        Scaler { win, hin, wout, hout, hx: axis(win, we, wout, cx), vy: axis(hin, he, hout, cy) }
     }
 
-    pub fn aplicar(&self, src: &[u8], dst: &mut [u8], tmp: &mut Vec<f32>) {
+    pub fn apply(&self, src: &[u8], dst: &mut [u8], tmp: &mut Vec<f32>) {
         let (win, hin, wout, hout) = (self.win, self.hin, self.wout, self.hout);
         tmp.resize(wout * hin, 0.0);
         let tx = self.hx.taps;
@@ -92,7 +92,7 @@ impl Escala {
             let lin = &src[r * win..(r + 1) * win];
             let out = &mut tmp[r * wout..(r + 1) * wout];
             for o in 0..wout {
-                let i0 = self.hx.ini[o];
+                let i0 = self.hx.start[o];
                 let p = &self.hx.pesos[o * tx..(o + 1) * tx];
                 let mut acc = 0f32;
                 if i0 >= 0 && (i0 as usize + tx) <= win {
@@ -111,7 +111,7 @@ impl Escala {
         let ty = self.vy.taps;
         let mut acc = vec![0f32; wout];
         for o in 0..hout {
-            let i0 = self.vy.ini[o];
+            let i0 = self.vy.start[o];
             let p = &self.vy.pesos[o * ty..(o + 1) * ty];
             acc.iter_mut().for_each(|a| *a = 0.0);
             for t in 0..ty {
@@ -127,8 +127,8 @@ impl Escala {
 }
 
 /// Port of `cas_slice8` (vf_cas.c), applied to an 8-bit plane.
-pub fn cas(src: &[u8], dst: &mut [u8], w: usize, h: usize, forca: f32) {
-    let s = -(16.0f32 + forca * (4.01 - 16.0));
+pub fn cas(src: &[u8], dst: &mut [u8], w: usize, h: usize, strength: f32) {
+    let s = -(16.0f32 + strength * (4.01 - 16.0));
     let (w1, h1) = (w - 1, h - 1);
     for y in 0..h {
         let y0 = y.saturating_sub(1);
@@ -157,7 +157,7 @@ pub fn cas(src: &[u8], dst: &mut [u8], w: usize, h: usize, forca: f32) {
 }
 
 /// RGBA layer converted to YUVA 4:2:0 and cropped to the rows with alpha.
-pub struct Camada {
+pub struct Layer {
     pub y0: usize,
     pub y1: usize,
     w: usize,
@@ -168,9 +168,9 @@ pub struct Camada {
     ac: Vec<u8>,
 }
 
-impl Camada {
+impl Layer {
     /// BT.601; `limitada` = 16–235 range (the assembler's default is full range, like the base video).
-    pub fn de_rgba(rgba: &[u8], w: usize, h: usize, limitada: bool) -> Option<Camada> {
+    pub fn from_rgba(rgba: &[u8], w: usize, h: usize, limited: bool) -> Option<Layer> {
         let mut y0 = h;
         let mut y1 = 0;
         for r in 0..h {
@@ -195,7 +195,7 @@ impl Camada {
                 let yl = 0.299 * rr + 0.587 * gg + 0.114 * bb;
                 let (ub, vr) = (bb - yl, rr - yl);
                 let i = r * w + c;
-                if limitada {
+                if limited {
                     cy[i] = (16.0 + yl * 219.0 / 255.0 + 0.5) as u8;
                     fu[i] = 128.0 + ub * 0.5 / 0.886 * 224.0 / 255.0;
                     fv[i] = 128.0 + vr * 0.5 / 0.701 * 224.0 / 255.0;
@@ -221,12 +221,12 @@ impl Camada {
                 ac[r * cw + c] = (sa >> 2) as u8;
             }
         }
-        Some(Camada { y0, y1, w, y: cy, a: ca, u, v, ac })
+        Some(Layer { y0, y1, w, y: cy, a: ca, u, v, ac })
     }
 
-    pub fn sobrepor(&self, q: &mut Quadro) {
+    pub fn overlay(&self, q: &mut Frame) {
         let w = self.w;
-        let mistura = |d: &mut u8, s: u8, a: u8| {
+        let mixed = |d: &mut u8, s: u8, a: u8| {
             if a == 0 { return; }
             let a = a as u32;
             *d = ((s as u32 * a + *d as u32 * (255 - a) + 127) / 255) as u8;
@@ -234,45 +234,45 @@ impl Camada {
         for r in 0..(self.y1 - self.y0) {
             let dl = &mut q.y[(r + self.y0) * w..(r + self.y0 + 1) * w];
             let (sl, al) = (&self.y[r * w..(r + 1) * w], &self.a[r * w..(r + 1) * w]);
-            for c in 0..w { mistura(&mut dl[c], sl[c], al[c]); }
+            for c in 0..w { mixed(&mut dl[c], sl[c], al[c]); }
         }
         let cw = w / 2;
         for r in 0..(self.y1 - self.y0) / 2 {
             let o = (r + self.y0 / 2) * cw;
             for c in 0..cw {
                 let a = self.ac[r * cw + c];
-                mistura(&mut q.u[o + c], self.u[r * cw + c], a);
-                mistura(&mut q.v[o + c], self.v[r * cw + c], a);
+                mixed(&mut q.u[o + c], self.u[r * cw + c], a);
+                mixed(&mut q.v[o + c], self.v[r * cw + c], a);
             }
         }
     }
 }
 
 /// Scale + CAS of a whole frame, with reused buffers.
-pub struct Processador {
-    ey: Escala,
-    ec: Escala,
-    nitidez: f32,
+pub struct Processor {
+    ey: Scaler,
+    ec: Scaler,
+    sharpness: f32,
     tmp: Vec<f32>,
     meio: Vec<u8>,
 }
 
-impl Processador {
-    pub fn novo(win: usize, hin: usize, wout: usize, hout: usize, nitidez: f32) -> Self {
-        Processador { ey: Escala::cobrir(win, hin, wout, hout, 1), ec: Escala::cobrir(win / 2, hin / 2, wout / 2, hout / 2, 2), nitidez, tmp: Vec::new(), meio: Vec::new() }
+impl Processor {
+    pub fn new(win: usize, hin: usize, wout: usize, hout: usize, sharpness: f32) -> Self {
+        Processor { ey: Scaler::cover(win, hin, wout, hout, 1), ec: Scaler::cover(win / 2, hin / 2, wout / 2, hout / 2, 2), sharpness, tmp: Vec::new(), meio: Vec::new() }
     }
 
-    pub fn processar(&mut self, q: &Quadro) -> Quadro {
+    pub fn process(&mut self, q: &Frame) -> Frame {
         let (w, h) = (self.ey.wout, self.ey.hout);
-        let mut o = Quadro::novo(w, h);
-        let planos: [(&[u8], &mut Vec<u8>, &Escala); 3] = [(&q.y, &mut o.y, &self.ey), (&q.u, &mut o.u, &self.ec), (&q.v, &mut o.v, &self.ec)];
-        for (src, dst, e) in planos {
-            if self.nitidez > 0.0 {
+        let mut o = Frame::new(w, h);
+        let planes: [(&[u8], &mut Vec<u8>, &Scaler); 3] = [(&q.y, &mut o.y, &self.ey), (&q.u, &mut o.u, &self.ec), (&q.v, &mut o.v, &self.ec)];
+        for (src, dst, e) in planes {
+            if self.sharpness > 0.0 {
                 self.meio.resize(e.wout * e.hout, 0);
-                e.aplicar(src, &mut self.meio, &mut self.tmp);
-                cas(&self.meio, dst, e.wout, e.hout, self.nitidez);
+                e.apply(src, &mut self.meio, &mut self.tmp);
+                cas(&self.meio, dst, e.wout, e.hout, self.sharpness);
             } else {
-                e.aplicar(src, dst, &mut self.tmp);
+                e.apply(src, dst, &mut self.tmp);
             }
         }
         o
@@ -284,12 +284,12 @@ mod testes {
     use super::*;
 
     #[test]
-    fn escala_preserva_plano_constante_e_cas_nao_mexe_em_plano_liso() {
-        let e = Escala::cobrir(720, 1280, 1080, 1920, 1);
+    fn scale_keeps_a_flat_plane_and_cas_leaves_it_alone() {
+        let e = Scaler::cover(720, 1280, 1080, 1920, 1);
         let src = vec![77u8; 720 * 1280];
         let mut dst = vec![0u8; 1080 * 1920];
         let mut tmp = Vec::new();
-        e.aplicar(&src, &mut dst, &mut tmp);
+        e.apply(&src, &mut dst, &mut tmp);
         assert!(dst.iter().all(|&v| v == 77));
         let mut out = vec![0u8; dst.len()];
         cas(&dst, &mut out, 1080, 1920, 0.25);
@@ -297,9 +297,9 @@ mod testes {
     }
 
     #[test]
-    fn cobrir_recorta_no_centro() {
+    fn cover_crops_at_the_center() {
         // 16:9 → 9:16: scale by height and crop the sides
-        let e = Escala::cobrir(1280, 720, 1080, 1920, 1);
+        let e = Scaler::cover(1280, 720, 1080, 1920, 1);
         assert_eq!((e.wout, e.hout), (1080, 1920));
     }
 }

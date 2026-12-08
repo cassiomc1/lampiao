@@ -308,7 +308,7 @@ fn mtl(text: &str, dir: &Path, lib: &mut HashMap<String, (GlbMat, Option<String>
     }
 }
 
-/// Separador do Windows (comum em modelos baixados) → `/`.
+/// Windows separator (common in downloaded models) → `/`.
 fn slash(p: &str) -> String {
     p.replace('\\', "/")
 }
@@ -778,7 +778,7 @@ mod usda_fbx_tests {
     use super::*;
 
     #[test]
-    fn importa_usda_e_fbx_ascii() {
+    fn imports_ascii_usda_and_fbx() {
         let u = r#"#usda 1.0
 def Mesh "Quad" {
     int[] faceVertexCounts = [4]
@@ -821,7 +821,7 @@ mod tests {
     const ORIG: [[f32; 3]; 9] = [[0., 0., 0.], [2., 0., 0.], [2., 1., 0.], [0., 1., 0.], [0., 0., 3.], [2., 0., 3.], [2., 1., 3.], [0., 1., 3.], [1., -1., 1.5]];
 
     #[test]
-    fn obj_bate_com_o_blender() {
+    fn obj_matches_blender() {
         let im = ld("a.obj", Fmt::Obj, Up::Y);
         let m = &im.mesh;
         // Blender reimports 9 vertices and 9 faces (quads, triangles) in file order; Y up → Z
@@ -847,7 +847,7 @@ mod tests {
     }
 
     #[test]
-    fn mtl_segue_as_regras_do_blender() {
+    fn mtl_follows_blender_rules() {
         let im = ld("u.obj", Fmt::Obj, Up::Y);
         let exp = std::fs::read_to_string(format!("{D}/u.expect")).unwrap();
         for l in exp.lines() {
@@ -865,13 +865,13 @@ mod tests {
     }
 
     #[test]
-    fn grupos_s_decidem_suave() {
+    fn s_groups_decide_smoothing() {
         let im = ld("s.obj", Fmt::Obj, Up::Y);
         assert_eq!(im.mesh.faces.iter().map(|f| f.smooth).collect::<Vec<_>>(), vec![true, true, false]);
     }
 
     #[test]
-    fn ply_e_stl_batem_com_o_blender() {
+    fn ply_and_stl_match_blender() {
         for f in ["a.ply", "ab.ply"] {
             let m = ld(f, Fmt::Ply, Up::Z).mesh;
             // Blender does not weld the PLY: 21 vertices (one per UV), 9 faces, flat without normals in the file
@@ -894,12 +894,12 @@ mod tests {
             srt(&mut p);
             srt(&mut o);
             assert_eq!(p, o, "{f}");
-            assert_eq!(m.topo().boundary_edges(), 0, "{f}: fechado");
+            assert_eq!(m.topo().boundary_edges(), 0, "{f}: closed");
         }
     }
 
     #[test]
-    fn ply_com_normais_fica_suave() {
+    fn ply_with_normals_is_smooth() {
         let im = ld("n.ply", Fmt::Ply, Up::Z);
         assert!(im.mesh.faces[0].smooth);
         assert!(im.mesh.corner_nrm[2].distance(Vec3::new(0.6, 0.0, 0.8)) < 1e-5);
@@ -907,9 +907,9 @@ mod tests {
     }
 
     #[test]
-    fn arquivos_da_cena_dourada_batem_com_o_blender() {
+    fn golden_scene_files_match_blender() {
         // counts, box and the frontmost vertex (−Y) after importing in Blender 5.3
-        let g = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/importar");
+        let g = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/import");
         let casos: [(&str, Fmt, Up, usize, usize, [f32; 3], [f32; 3], [f32; 3]); 3] = [
             ("macaco.stl", Fmt::Stl, Up::Z, 505, 968, [-0.547, -0.341, -0.394], [0.547, 0.341, 0.394], [0.081, -0.341, 0.247]),
             ("toro.obj", Fmt::Obj, Up::Y, 392, 390, [-0.95, -0.95, -0.7], [0.95, 0.95, 0.25], [-0.25, -0.25, -0.7]),
@@ -920,7 +920,7 @@ mod tests {
             assert_eq!((m.pos.len(), m.faces.len()), (nv, nf), "{f}");
             let a = m.pos.iter().fold(Vec3::splat(f32::MAX), |a, p| a.min(*p));
             let b = m.pos.iter().fold(Vec3::splat(f32::MIN), |a, p| a.max(*p));
-            assert!(a.distance(Vec3::from(lo)) < 2e-3 && b.distance(Vec3::from(hi)) < 2e-3, "{f}: caixa {a} {b}");
+            assert!(a.distance(Vec3::from(lo)) < 2e-3 && b.distance(Vec3::from(hi)) < 2e-3, "{f}: box {a} {b}");
         }
         let m = load(&format!("{g}/macaco.stl"), Fmt::Stl, Up::Z).unwrap().mesh;
         let nose = m.pos.iter().copied().min_by(|a, b| a.y.partial_cmp(&b.y).unwrap()).unwrap();
@@ -936,7 +936,7 @@ mod tests {
     }
 
     #[test]
-    fn obj_aceita_variacoes() {
+    fn obj_accepts_variants() {
         // CRLF, continuation, negative indices, v//vn, no vt, n-gon, vertex with color
         let s = "v 0 0 0 1 0 0\r\nv 1 0 0\r\nv 1 1 0\r\nv 0.5 1.5 0\r\nv 0 1 \\\n 0\r\nvn 0 1 0\r\nf -5//1 -4//1 -3//1 -2//1 -1//1\r\nf 1 2 3\r\n";
         let im = load(&tmp("v.obj", s.as_bytes()), Fmt::Obj, Up::Y).unwrap();
@@ -951,7 +951,7 @@ mod tests {
     }
 
     #[test]
-    fn arquivo_ruim_e_erro_sem_panico() {
+    fn bad_file_is_an_error_without_panic() {
         let bad: [(&str, &[u8], Fmt); 9] = [
             ("i.obj", b"v 0 0 0\nv 1 0 0\nf 1 2 3\n", Fmt::Obj),
             ("z.obj", b"v 0 0 0\nf 0 1 1\n", Fmt::Obj),
@@ -974,7 +974,7 @@ mod tests {
     }
 
     #[test]
-    fn mtl_e_textura_faltando_viram_aviso() {
+    fn missing_mtl_and_texture_become_warnings() {
         let d = std::env::temp_dir().join(format!("lampiao_import_m{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("m.mtl"), "newmtl x\nKd 1 0 0\nmap_Kd -s 2 2 1 does not exist.png\nmap_Ks k.png\n").unwrap();
@@ -987,7 +987,7 @@ mod tests {
     }
 
     #[test]
-    fn mtllib_com_espaco_e_textura_na_pasta_do_mtl() {
+    fn mtllib_with_space_and_texture_in_the_mtl_folder() {
         let d = std::env::temp_dir().join(format!("lampiao_import_t{}", std::process::id()));
         std::fs::create_dir_all(d.join("mat/tex")).unwrap();
         image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255])).save(d.join("mat/tex/c.png")).unwrap();
@@ -1002,8 +1002,8 @@ mod tests {
     }
 
     #[test]
-    fn materiais_sobrevivem_aos_modificadores() {
-        let g = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/importar/toro.obj");
+    fn materials_survive_the_modifiers() {
+        let g = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/import/toro.obj");
         let mut m = load(g, Fmt::Obj, Up::Y).unwrap().mesh;
         let sub: crate::modifiers::Modifier = serde_json::from_str(r#"{"type": "subdivision", "levels": 1}"#).unwrap();
         crate::modifiers::apply(&mut m, &[sub]).unwrap();
@@ -1016,7 +1016,7 @@ mod tests {
     }
 
     #[test]
-    fn opcoes_do_map() {
+    fn map_options() {
         assert_eq!(map_file(&["-bm", "0.5", "a b.png"]), Some("a b.png".into()));
         assert_eq!(map_file(&["-s", "1", "2", "x.png"]), Some("x.png".into()));
         assert_eq!(map_file(&["-o", "1", "2", "3", "-mm", "0", "1", "y", "z.png"]), Some("y z.png".into()));

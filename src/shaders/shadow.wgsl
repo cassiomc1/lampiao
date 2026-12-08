@@ -1,16 +1,16 @@
-// ---------------------------------------------------------------- mapa de sombra (profundidade + recorte pelo alfa)
-// Folhas, grades e cartões recortam a sombra pelo alfa da textura, como as sombras "Alpha" do Cycles.
+// ---------------------------------------------------------------- shadow map (depth + alpha cutout)
+// Leaves, grilles and cards cut their shadow by the texture alpha, like Cycles' "Alpha" shadows.
 struct Mat {
     base: vec4f,
     emit: vec4f,
-    p0: vec4f,    // rugosidade, metal, transmissão, escala da textura
+    p0: vec4f,    // roughness, metal, transmission, texture scale
     p1: vec4f,
     tint: vec4f,
     plaster: vec4f,
     f: vec4f,
     flame: vec4f,
-    g: vec4f,     // x: recorte pelo alfa (alpha test)
-    x: vec4f,     // grafo de nós (não usado aqui; mantém o passo igual ao MatU)
+    g: vec4f,     // x: alpha cutout (alpha test)
+    x: vec4f,     // node graph (unused here; keeps the stride equal to MatU)
     p2: vec4f,
     p3: vec4f,
     p4: vec4f,
@@ -51,7 +51,7 @@ fn vs(v: VIn) -> VOut {
 @fragment
 fn fs(i: VOut) {
     let m = mats[u32(i.prm.x)];
-    if (m.g.x < 0.5) { return; }   // material sem recorte: a malha inteira faz sombra
+    if (m.g.x < 0.5) { return; }   // material without cutout: the whole mesh casts shadow
     let a = m.base.a * textureSampleLevel(t_albedo, s_rep, i.uv * m.p0.w, 0.0).a;
     if (a < 0.5) { discard; }
 }

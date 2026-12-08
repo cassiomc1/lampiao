@@ -1,5 +1,5 @@
-//! Escritor MP4 (ISO BMFF): trilha H.264 (avc1/avcC + colr nclx) e trilha AAC (mp4a/esds) com
-//! lista de edição para o priming do encoder. `moov` antes do `mdat` (faststart), chunks intercalados.
+//! MP4 (ISO BMFF) writer: H.264 track (avc1/avcC + colr nclx) and AAC track (mp4a/esds) with an
+//! edit list for the encoder priming. `moov` before `mdat` (faststart), interleaved chunks.
 
 use anyhow::Result;
 use std::io::Write;
@@ -10,7 +10,7 @@ pub struct TrilhaVideo<'a> {
     pub fps: u32,
     pub sps: &'a [u8],
     pub pps: &'a [u8],
-    /// AVCC (prefixo de 4 bytes), em ordem de apresentação = decodificação
+    /// AVCC (4-byte prefix), in presentation order = decoding order
     pub amostras: Vec<(&'a [u8], bool)>,
     pub faixa_cheia: bool,
 }
@@ -21,7 +21,7 @@ pub struct TrilhaAudio<'a> {
     pub asc: Vec<u8>,
     pub pacotes: Vec<&'a [u8]>,
     pub priming: u32,
-    /// amostras úteis (após o priming)
+    /// useful samples (after the priming)
     pub amostras_validas: u64,
     pub bitrate: u32,
 }
@@ -121,15 +121,15 @@ pub fn asc_aac_lc(taxa: u32, canais: u16) -> Vec<u8> {
 }
 
 pub fn escrever(path: &str, v: &TrilhaVideo, a: &TrilhaAudio) -> Result<()> {
-    // ---- intercalação: chunks de ~0,5 s
+    // ---- interleaving: chunks of ~0.5 s
     let ts_v = v.fps * 512;
     let dur_q = 512u32;
-    let qpc = (v.fps / 2).max(1) as usize; // quadros por chunk
+    let qpc = (v.fps / 2).max(1) as usize; // frames per chunk
     let ppc = ((a.taxa / 1024) / 2).max(1) as usize; // pacotes por chunk
     let nv = v.amostras.len();
     let na = a.pacotes.len();
-    // ordem dos chunks por tempo
-    let mut ordem: Vec<(f64, bool, usize, usize)> = Vec::new(); // (t, é_vídeo, ini, n)
+    // chunk order by time
+    let mut ordem: Vec<(f64, bool, usize, usize)> = Vec::new(); // (t, is_video, ini, n)
     let mut i = 0;
     while i < nv { let n = qpc.min(nv - i); ordem.push((i as f64 / v.fps as f64, true, i, n)); i += n; }
     let mut i = 0;
@@ -142,11 +142,11 @@ pub fn escrever(path: &str, v: &TrilhaVideo, a: &TrilhaAudio) -> Result<()> {
     let dur_ms = dur_v_ms.max(dur_a_ms);
 
     let monta_moov = |offs_v: &[u64], offs_a: &[u64]| -> Vec<u8> {
-        // ---- vídeo
+        // ---- video
         let mut avcc = Cx::new();
         avcc.u8(1).u8(v.sps[1]).u8(v.sps[2]).u8(v.sps[3]).u8(0xff).u8(0xe1).u16(v.sps.len() as u16).b(v.sps).u8(1).u16(v.pps.len() as u16).b(v.pps);
         if v.sps[1] >= 100 {
-            // High: chroma_format 4:2:0, 8 bits, sem SPS ext
+            // High: chroma_format 4:2:0, 8 bits, no SPS ext
             avcc.u8(0xfc | 1).u8(0xf8).u8(0xf8).u8(0);
         }
         let mut colr = Cx::new();
@@ -175,7 +175,7 @@ pub fn escrever(path: &str, v: &TrilhaVideo, a: &TrilhaAudio) -> Result<()> {
         let minf_v = caixa(b"minf", &[full(b"vmhd", 0, 1, &vmhd.0), dinf(), stbl_v]);
         let trak_v = caixa(b"trak", &[tkhd(1, dur_v_ms, v.w, v.h, 0), caixa(b"mdia", &[mdhd(ts_v, dur_v_media), hdlr(b"vide", "VideoHandler"), minf_v])]);
 
-        // ---- áudio
+        // ---- audio
         let dsi = desc(0x05, &a.asc);
         let mut dcd = Cx::new();
         dcd.u8(0x40).u8(0x15).u8(0).u16(0).u32(a.bitrate).u32(a.bitrate).b(&dsi);
@@ -193,8 +193,8 @@ pub fn escrever(path: &str, v: &TrilhaVideo, a: &TrilhaAudio) -> Result<()> {
             stsc(&pc_a),
             stsz(&a.pacotes.iter().map(|p| p.len() as u32).collect::<Vec<_>>()),
             stco(offs_a),
-            // grupo 'roll' (distância -1), como o ffmpeg: sem ele o AVFoundation assume o priming
-            // padrão da Apple além do elst e adianta o áudio em 2112 amostras
+            // 'roll' group (distance -1), like ffmpeg: without it AVFoundation assumes Apple's default
+            // priming on top of the elst and moves the audio 2112 samples earlier
             full(b"sgpd", 1, 0, &[b'r', b'o', b'l', b'l', 0, 0, 0, 2, 0, 0, 0, 1, 0xff, 0xff]),
             { let mut g = Cx::new(); g.b(b"roll").u32(1).u32(na as u32).u32(1); full(b"sbgp", 0, 0, &g.0) },
         ]);
@@ -232,7 +232,7 @@ pub fn escrever(path: &str, v: &TrilhaVideo, a: &TrilhaAudio) -> Result<()> {
             pos += a.pacotes[o.2..o.2 + o.3].iter().map(|p| p.len() as u64).sum::<u64>();
         }
     }
-    anyhow::ensure!(pos <= u32::MAX as u64, "arquivo > 4 GB: co64 ainda não implementado");
+    anyhow::ensure!(pos <= u32::MAX as u64, "file > 4 GB: co64 not implemented yet");
     let moov = monta_moov(&offs_v, &offs_a);
     debug_assert_eq!(moov.len(), tam_moov);
     let mut f = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(path)?);

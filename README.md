@@ -56,9 +56,8 @@ cargo run --release --features gui -- ui tests/golden/basico/scene.json
 
 `lampiao watch scene.json --out preview.jpg --once` renders once and exits nonzero on load or render errors, including strict-oracle failures with `--strict`. Without `--once`, errors emit a `watch_error` JSON event and the watcher continues waiting for scene/frame file changes.
 
-- **Scene Format:** [`docs/FORMATO.md`](docs/FORMATO.md) (or `lampiao spec`) — meters, Z-up, radians, lens in mm.
+- **3D Studio GUI Guide:** [`docs/GUI.md`](docs/GUI.md) — Blender-style shortcuts (`G`/`R`/`S`, `Tab` mesh editing, pixel-exact picking with amber outline, 3D navigation cube, visual Shader & Geometry Node editor, Timeline, Sequencer, Undo/Redo, and explicit `Light`/`Balanced`/`Final` preview profiles).
 - **3D Studio GUI Guide:** [`docs/GUI.md`](docs/GUI.md) — Blender-style shortcuts (`G`/`R`/`S`, `Tab` mesh editing, pixel-exact picking with amber outline, 3D navigation cube, visual Shader & Geometry Node editor, Timeline, Sequencer, Undo/Redo, and explicit `Leve`/`Balanceado`/`Final` preview profiles).
-- **Architecture & Roadmap:** [`docs/ROTEIRO.md`](docs/ROTEIRO.md) and [`docs/PLANO.md`](docs/PLANO.md) (100% of Phases 0–7 implemented).
 
 ## Minimalist Dark-Theme 3D GUI (`--features gui`)
 

@@ -1,8 +1,8 @@
-//! Simulações pesadas determinísticas (Fase 4 — itens 4.2, 4.3, 4.4 e 4.5 do PLANO):
-//! - 4.2 `cloth`: XPBD (restrições de distância em arestas, pinning, gravidade, vento, colisão com piso/esfera)
-//! - 4.3 `soft_body`: XPBD shape-matching + molas estruturais, gravidade e colisão com piso
-//! - 4.4 `smoke_grid`: grade Euleriana 3D (advecção semi-Lagrangiana, empuxo térmico, dissipação) -> voxels/malha
-//! - 4.5 `liquid`: partículas SPH (pressão + viscosidade + gravidade + tanque) -> malha Surface Nets
+//! Deterministic heavy simulations:
+//! - `cloth`: XPBD (distance constraints on edges, pinning, gravity, wind, floor/sphere collision)
+//! - `soft_body`: XPBD shape matching + structural springs, gravity and floor collision
+//! - `smoke_grid`: 3D Eulerian grid (semi-Lagrangian advection, thermal buoyancy, dissipation) -> voxels/mesh
+//! - `liquid`: SPH particles (pressure + viscosity + gravity + tank) -> Surface Nets mesh
 
 use crate::mesh::{Face, Mesh};
 use glam::{Mat3, Quat, Vec2, Vec3};
@@ -15,10 +15,10 @@ fn push_corner(m: &mut Mesh, v: u32, uv: Vec2) {
 }
 
 // ============================================================================
-// Auxiliares de contato C², atrito suave C¹ (IPC / NeDO) e decomposição polar
+// C² contact helpers, smooth C¹ friction (IPC / NeDO) and polar decomposition
 // ============================================================================
 
-/// Atrito tangencial suave C¹ (Li et al. IPC / NeDO `friction_work`): evita jitter em velocidades baixas.
+/// Smooth C¹ tangential friction (Li et al. IPC / NeDO `friction_work`): avoids jitter at low speeds.
 #[inline]
 fn apply_c1_friction(pos: &mut Vec3, prev: Vec3, normal: Vec3, penetration: f32, mu: f32, eps: f32) {
     if mu <= 0.0 || penetration <= 0.0 {
@@ -31,14 +31,14 @@ fn apply_c1_friction(pos: &mut Vec3, prev: Vec3, normal: Vec3, penetration: f32,
         return;
     }
     let ratio = (dist / eps.max(1e-5)).min(1.0);
-    // Derivada suave C¹: f1(r) = r * (2 - r) em [0, 1], 1 acima de eps
+    // Smooth C¹ derivative: f1(r) = r * (2 - r) on [0, 1], 1 above eps
     let smooth_scale = if dist < eps { ratio * (2.0 - ratio) } else { 1.0 };
     let max_corr = (mu * penetration * 4.0).min(dist);
     let corr = max_corr * smooth_scale;
     *pos -= tang * (corr / dist);
 }
 
-/// Ponto mais próximo em um triângulo (a, b, c) e coordenadas baricêntricas (u, v, w).
+/// Closest point on a triangle (a, b, c) and barycentric coordinates (u, v, w).
 #[inline]
 fn closest_point_tri(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, [f32; 3]) {
     let ab = b - a;
@@ -83,7 +83,7 @@ fn closest_point_tri(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, [f32; 3]) {
     (a + ab * v + ac * w, [u, v, w])
 }
 
-/// Extração iterativa da rotação ótima (Müller et al. 2016 — decomposição polar rápida via quaternion).
+/// Iterative extraction of the optimal rotation (Müller et al. 2016 — fast polar decomposition via quaternion).
 fn extract_rotation(a: Mat3, mut q: Quat, iters: usize) -> Quat {
     for _ in 0..iters {
         let r = Mat3::from_quat(q);
@@ -100,7 +100,7 @@ fn extract_rotation(a: Mat3, mut q: Quat, iters: usize) -> Quat {
 }
 
 // ============================================================================
-// 4.2 CLOTH (XPBD + Bending + Self-Collision Spatial Hash + Atrito C¹ + Stitches)
+// CLOTH (XPBD + Bending + Self-Collision Spatial Hash + C¹ Friction + Stitches)
 // ============================================================================
 
 #[derive(Clone, Debug)]
@@ -110,17 +110,17 @@ pub struct ClothOpts {
     pub gravity: f32,
     pub wind: Vec3,
     pub stiffness: f32,
-    /// rigidez de dobra (bending) entre triângulos adjacentes (0..1)
+    /// bending stiffness between adjacent triangles (0..1)
     pub bending: f32,
-    /// ativa auto-colisão vértice-triângulo via spatial hash 3D determinístico
+    /// enables vertex-triangle self-collision via a deterministic 3D spatial hash
     pub self_collision: bool,
-    /// espessura mínima de contato do tecido em metros (padrão 0.015)
+    /// minimum cloth contact thickness in meters (default 0.015)
     pub thickness: f32,
-    /// coeficiente de atrito tangencial suave C¹ (0..1)
+    /// smooth C¹ tangential friction coefficient (0..1)
     pub friction: f32,
-    /// costuras (pares de vértices `[v0, v1]` puxados juntos como painéis de roupa)
+    /// stitches (vertex pairs `[v0, v1]` pulled together like garment panels)
     pub stitches: Vec<[u32; 2]>,
-    /// rigidez das costuras (0..1)
+    /// stitch stiffness (0..1)
     pub stitch_stiffness: f32,
     pub pin_y_above: Option<f32>,
     pub pin_z_above: Option<f32>,
@@ -194,7 +194,7 @@ pub fn simulate_cloth_opts(m: &Mesh, opts: &ClothOpts) -> Mesh {
         }
     }
 
-    // Extrai triângulos, arestas estruturais + diagonais e pares de dobra (bending) entre triângulos adjacentes
+    // Extract triangles, structural + diagonal edges and bending pairs between adjacent triangles
     let mut tris: Vec<[usize; 3]> = Vec::new();
     let mut edge_set: HashSet<(usize, usize)> = HashSet::new();
     let mut edge_opp: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
@@ -248,7 +248,7 @@ pub fn simulate_cloth_opts(m: &Mesh, opts: &ClothOpts) -> Mesh {
         bend_pairs.dedup_by_key(|x| (x.0, x.1));
     }
 
-    // Vizinhança 1-ring para evitar falsos positivos na auto-colisão
+    // 1-ring neighbourhood to avoid false positives in self-collision
     let mut nbrs: Vec<HashSet<usize>> = if opts.self_collision {
         let mut nb = vec![HashSet::new(); nv];
         for &(a, b, _) in &edges {
@@ -280,7 +280,7 @@ pub fn simulate_cloth_opts(m: &Mesh, opts: &ClothOpts) -> Mesh {
                 pos[i] += vel + (g + opts.wind) * (h * h);
             }
             for _iter in 0..4 {
-                // 1. Restrições estruturais (alongamento / cisalhamento)
+                // 1. Structural constraints (stretch / shear)
                 for &(a, b, rest) in &edges {
                     let (wa, wb) = (inv_m[a], inv_m[b]);
                     let wsum = wa + wb;
@@ -293,7 +293,7 @@ pub fn simulate_cloth_opts(m: &Mesh, opts: &ClothOpts) -> Mesh {
                     pos[a] += corr * wa;
                     pos[b] -= corr * wb;
                 }
-                // 2. Restrições de dobra (bending) entre triângulos adjacentes
+                // 2. Bending constraints between adjacent triangles
                 if opts.bending > 1e-4 {
                     for &(a, b, rest) in &bend_pairs {
                         let (wa, wb) = (inv_m[a], inv_m[b]);
@@ -308,7 +308,7 @@ pub fn simulate_cloth_opts(m: &Mesh, opts: &ClothOpts) -> Mesh {
                         pos[b] -= corr * wb;
                     }
                 }
-                // 3. Costuras entre painéis (stitches, inspirado em NeDO StitchEnergy)
+                // 3. Stitches between panels (inspired by NeDO StitchEnergy)
                 for &[ia, ib] in &opts.stitches {
                     let (a, b) = (ia as usize, ib as usize);
                     if a >= nv || b >= nv || a == b { continue; }
@@ -322,7 +322,7 @@ pub fn simulate_cloth_opts(m: &Mesh, opts: &ClothOpts) -> Mesh {
                 }
             }
 
-            // 4. Auto-colisão vértice-triângulo via spatial hash 3D determinístico + contato C² + atrito C¹
+            // 4. Vertex-triangle self-collision via a deterministic 3D spatial hash + C² contact + C¹ friction
             if opts.self_collision && !tris.is_empty() {
                 let mut grid: HashMap<(i32, i32, i32), Vec<usize>> = HashMap::new();
                 for (ti, &[a, b, c]) in tris.iter().enumerate() {
@@ -353,7 +353,7 @@ pub fn simulate_cloth_opts(m: &Mesh, opts: &ClothOpts) -> Mesh {
                         if dist < thickness && dist > 1e-7 {
                             let pen = thickness - dist;
                             let nrm = sep / dist;
-                            // Peso C² suave (pen / thickness)² para contato estável sem explosões
+                            // Smooth C² weight (pen / thickness)² for stable contact without explosions
                             let push = pen * (0.5 + 0.5 * (pen / thickness));
                             let wv = inv_m[vi];
                             let wt = inv_m[a] * bary[0] * bary[0] + inv_m[b] * bary[1] * bary[1] + inv_m[c] * bary[2] * bary[2];
@@ -368,7 +368,7 @@ pub fn simulate_cloth_opts(m: &Mesh, opts: &ClothOpts) -> Mesh {
                 }
             }
 
-            // 5. Colisores externos (piso e esfera) com atrito suave C¹
+            // 5. External colliders (floor and sphere) with smooth C¹ friction
             for i in 0..nv {
                 if inv_m[i] == 0.0 { continue; }
                 if let Some(fz) = opts.floor_z {
@@ -401,7 +401,7 @@ pub fn simulate_cloth_opts(m: &Mesh, opts: &ClothOpts) -> Mesh {
 }
 
 // ============================================================================
-// 4.3 SOFT BODY (Shape Matching Rotacional Polar + Preservação de Volume + Atrito C¹)
+// SOFT BODY (Polar Rotational Shape Matching + Volume Preservation + C¹ Friction)
 // ============================================================================
 
 #[allow(dead_code)]
@@ -436,7 +436,7 @@ pub fn simulate_soft_body_opts(
     let rest_cm: Vec3 = rest_pos.iter().copied().sum::<Vec3>() / nv as f32;
     let rest_rel: Vec<Vec3> = rest_pos.iter().map(|&p| p - rest_cm).collect();
 
-    // Triângulos para preservação de volume assinado
+    // Triangles for signed volume preservation
     let mut tris: Vec<[usize; 3]> = Vec::new();
     for f in &m.faces {
         let s = f.start as usize;
@@ -482,7 +482,7 @@ pub fn simulate_soft_body_opts(
                     }
                 }
             }
-            // Shape matching: com extração polar de rotação (Müller et al.) quando `polar: true`
+            // Shape matching: with polar rotation extraction (Müller et al.) when `polar: true`
             let cm: Vec3 = pos.iter().copied().sum::<Vec3>() / nv as f32;
             let rot_m = if polar {
                 let mut apq = Mat3::ZERO;
@@ -504,7 +504,7 @@ pub fn simulate_soft_body_opts(
                 pos[i] = pos[i].lerp(goal, stiff * 0.25);
             }
 
-            // Preservação de volume (pressão interna ao longo das normais de vértice)
+            // Volume preservation (internal pressure along the vertex normals)
             if vp > 1e-4 && rest_vol > 1e-6 && !tris.is_empty() {
                 let cur_vol = signed_vol(&pos).abs();
                 let diff = rest_vol - cur_vol;
@@ -543,7 +543,7 @@ pub fn simulate_soft_body_opts(
 }
 
 // ============================================================================
-// 4.4 SMOKE & FIRE (Grade Euleriana 3D -> superfície de isodensidade)
+// SMOKE & FIRE (3D Eulerian grid -> isodensity surface)
 // ============================================================================
 
 pub fn simulate_smoke_mesh(size: [f32; 3], res: u32, steps: u32, buoyancy: f32, threshold: f32) -> Mesh {
@@ -566,7 +566,7 @@ pub fn simulate_smoke_mesh(size: [f32; 3], res: u32, steps: u32, buoyancy: f32, 
                 temp[i] = (temp[i] + 1.2).min(2.5);
             }
         }
-        // empuxo térmico + turbulência leve
+        // thermal buoyancy + light turbulence
         for z in 1..n - 1 {
             for y in 1..n - 1 {
                 for x in 1..n - 1 {
@@ -575,7 +575,7 @@ pub fn simulate_smoke_mesh(size: [f32; 3], res: u32, steps: u32, buoyancy: f32, 
                 }
             }
         }
-        // advecção semi-Lagrangiana vertical + difusão lateral
+        // vertical semi-Lagrangian advection + lateral diffusion
         let mut nd = vec![0.0f32; n * n * n];
         let mut nt = vec![0.0f32; n * n * n];
         for z in 1..n - 1 {
@@ -598,12 +598,12 @@ pub fn simulate_smoke_mesh(size: [f32; 3], res: u32, steps: u32, buoyancy: f32, 
         temp = nt;
     }
 
-    // converte campo escalar em isosuperfície Surface Nets
+    // convert the scalar field into a Surface Nets isosurface
     scalar_field_to_mesh(&dens, n, Vec3::from(size), threshold.max(0.05), true)
 }
 
 // ============================================================================
-// 4.5 LIQUIDS (Partículas SPH + superfície Surface Nets)
+// LIQUIDS (SPH particles + Surface Nets surface)
 // ============================================================================
 
 pub fn simulate_liquid_mesh(size: [f32; 3], count: u32, steps: u32, res: u32) -> Mesh {
@@ -611,7 +611,7 @@ pub fn simulate_liquid_mesh(size: [f32; 3], count: u32, steps: u32, res: u32) ->
     let half = Vec3::from(size) * 0.5;
     let mut pos = Vec::with_capacity(np);
     let mut vel = vec![Vec3::ZERO; np];
-    // bloco inicial de fluido no topo esquerdo do tanque
+    // initial fluid block at the top left of the tank
     let side = ((np as f32).cbrt().ceil() as usize).max(2);
     for i in 0..np {
         let ix = i % side;
@@ -667,7 +667,7 @@ pub fn simulate_liquid_mesh(size: [f32; 3], count: u32, steps: u32, res: u32) ->
         }
     }
 
-    // avalia campo de metaballs na grade 3D e extrai superfície suave
+    // evaluate the metaball field on the 3D grid and extract a smooth surface
     let n = res.clamp(8, 32) as usize;
     let mut field = vec![0.0f32; n * n * n];
     let r = h * 0.85;
@@ -694,12 +694,12 @@ pub fn simulate_liquid_mesh(size: [f32; 3], count: u32, steps: u32, res: u32) ->
     scalar_field_to_mesh(&field, n, span, 0.35, true)
 }
 
-/// Extrai isosuperfície (`field >= iso` é dentro) via Surface Nets centrada na origem.
+/// Extracts an isosurface (`field >= iso` is inside) via Surface Nets centered at the origin.
 fn scalar_field_to_mesh(field: &[f32], n: usize, span: Vec3, iso: f32, smooth: bool) -> Mesh {
     let origin = -span * 0.5;
     let step = span / (n - 1) as f32;
     let idx = |x: usize, y: usize, z: usize| x + n * (y + n * z);
-    let sdf = |x: usize, y: usize, z: usize| iso - field[idx(x, y, z)]; // < 0 dentro
+    let sdf = |x: usize, y: usize, z: usize| iso - field[idx(x, y, z)]; // < 0 inside
 
     let mut out = Mesh::default();
     let mut cell_v: HashMap<(usize, usize, usize), u32> = HashMap::new();
@@ -782,22 +782,22 @@ mod tests {
 
     #[test]
     fn cloth_soft_body_smoke_e_liquid_simulam_deterministico() {
-        // Cloth: pano com topo preso cai sob gravidade e dobra sobre esfera
+        // Cloth: a cloth pinned at the top falls under gravity and drapes over a sphere
         let mut m = Mesh::from_meshdata(&crate::geom::make_plane([1.6, 1.6]));
         crate::subdiv::subdivide(&mut m, crate::subdiv::Opts { levels: 3, simple: true, limit: false, creases: false, keep_corners: false, uv_smooth: false, quality: 1 }).unwrap();
         for p in &mut m.pos { p.z += 1.0; }
         let c = simulate_cloth(&m, 25, 1.0 / 24.0, 1.0, Vec3::new(1.5, 0.0, 0.0), 0.9, Some(0.75), None, Some(0.0), Some([0.0, 0.0, 0.4, 0.35]));
         assert!(c.pos.iter().any(|p| p.z < 0.8), "pano deveria cair sob gravidade");
-        assert!(c.pos.iter().all(|p| p.z >= -1e-4), "pano não atravessa o chão");
+        assert!(c.pos.iter().all(|p| p.z >= -1e-4), "the cloth does not go through the floor");
 
-        // Soft body: esfera cai e achata no chão
+        // Soft body: a sphere falls and flattens on the floor
         let mut s = Mesh::from_meshdata(&crate::geom::make_sphere(0.4, 12));
         for p in &mut s.pos { p.z += 0.9; }
         let sb = simulate_soft_body(&s, 20, 1.0 / 24.0, 1.0, 0.5, 0.0);
         let min_z = sb.pos.iter().map(|p| p.z).fold(f32::MAX, f32::min);
         assert!(min_z < 0.25 && min_z >= -1e-4, "soft body min_z={min_z}");
 
-        // Smoke & Liquid: produzem malhas de isosuperfície não-vazias e válidas
+        // Smoke & Liquid: produce non-empty, valid isosurface meshes
         let sm = simulate_smoke_mesh([1.5, 1.5, 2.0], 14, 15, 2.5, 0.2);
         assert!(sm.faces.len() > 20, "smoke faces={}", sm.faces.len());
         sm.validate().unwrap();
@@ -809,12 +809,12 @@ mod tests {
 
     #[test]
     fn cloth_bending_stitches_self_collision_e_soft_body_polar() {
-        // 1. Stitches: dois vértices separados são puxados juntos
+        // 1. Stitches: two separate vertices are pulled together
         let mut p1 = Mesh::from_meshdata(&crate::geom::make_plane([1.0, 1.0]));
         let n1 = p1.pos.len() as u32;
         let mut p2 = Mesh::from_meshdata(&crate::geom::make_plane([1.0, 1.0]));
         for p in &mut p2.pos { p.x += 1.3; }
-        // Funde os dois painéis manualmente em uma malha
+        // Merge the two panels manually into one mesh
         p1.pos.extend_from_slice(&p2.pos);
         p1.gen.extend_from_slice(&p2.gen);
         for f in &p2.faces {
@@ -838,9 +838,9 @@ mod tests {
             ..Default::default()
         });
         let d_after = (stitched.pos[1] - stitched.pos[n1 as usize]).length();
-        assert!(d_after < d_before * 0.5, "stitch deveria aproximar painéis: {d_before} -> {d_after}");
+        assert!(d_after < d_before * 0.5, "stitches should pull the panels together: {d_before} -> {d_after}");
 
-        // 2. Polar rotation extraction: extrai rotação exata de uma matriz rotacionada em 45°
+        // 2. Polar rotation extraction: extracts the exact rotation from a matrix rotated by 45°
         let q_true = Quat::from_rotation_z(std::f32::consts::FRAC_PI_4);
         let q_est = extract_rotation(Mat3::from_quat(q_true) * 2.5, Quat::IDENTITY, 12);
         assert!(q_true.dot(q_est).abs() > 0.9999, "polar rotation err: dot={}", q_true.dot(q_est));

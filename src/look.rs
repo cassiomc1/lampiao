@@ -1,6 +1,6 @@
-//! Inspeção visual multi-ângulo (`lampiao look`): renderiza a cena (ou objetos filtrados)
-//! a partir de ângulos nomeados (`iso`, `front`, `right`, `top`, `back`, `left`, `bottom`,
-//! `iso_back`, `camera`) e compõe um contact sheet JPEG com rótulos embutidos — sem ffmpeg.
+//! Multi-angle visual inspection (`lampiao look`): renders the scene (or filtered objects)
+//! from named angles (`iso`, `front`, `right`, `top`, `back`, `left`, `bottom`,
+//! `iso_back`, `camera`) and composes a JPEG contact sheet with embedded labels — no ffmpeg.
 
 use crate::inspect::{angle_dir, eval_scene, frame_camera, obj_world_aabb, select_exp_objects, Aabb};
 use crate::{curves, gpu, scene, world};
@@ -10,7 +10,7 @@ use image::{imageops::FilterType, DynamicImage, Rgb, RgbImage};
 use serde_json::{json, Value};
 use std::path::Path;
 
-/// Fonte bitmap 5x7 (1 byte por linha, 5 bits mais significativos da esquerda para a direita).
+/// 5x7 bitmap font (1 byte per row, the 5 most significant bits from left to right).
 const GLYPHS: &[(char, [u8; 7])] = &[
     ('A', [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11]),
     ('B', [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E]),
@@ -82,9 +82,9 @@ fn draw_label(img: &mut RgbImage, x0: u32, y0: u32, text: &str, color: Rgb<u8>) 
     }
 }
 
-/// Compõe uma grade quase quadrada de tiles rotulados e devolve a imagem RGB final.
+/// Composes a near-square grid of labeled tiles and returns the final RGB image.
 pub fn compose_contact_sheet(tiles: &[(String, RgbImage)], max_side: u32) -> Result<RgbImage> {
-    anyhow::ensure!(!tiles.is_empty(), "look: nenhuma vista para compor");
+    anyhow::ensure!(!tiles.is_empty(), "look: no view to compose");
     let n = tiles.len() as u32;
     let cols = (n as f64).sqrt().ceil() as u32;
     let rows = n.div_ceil(cols);
@@ -101,7 +101,7 @@ pub fn compose_contact_sheet(tiles: &[(String, RgbImage)], max_side: u32) -> Res
         let ox = pad + c * cell_w;
         let oy = pad + r * cell_h;
 
-        // Barra superior escura do rótulo
+        // Dark top label bar
         for y in oy..(oy + BAR_H).min(sheet.height()) {
             for x in ox..(ox + tw).min(sheet.width()) {
                 sheet.put_pixel(x, y, Rgb([30, 34, 42]));
@@ -109,7 +109,7 @@ pub fn compose_contact_sheet(tiles: &[(String, RgbImage)], max_side: u32) -> Res
         }
         draw_label(&mut sheet, ox + 6, oy + 4, label, Rgb([235, 240, 248]));
 
-        // Copia o tile abaixo da barra
+        // Copy the tile below the bar
         let iy0 = oy + BAR_H;
         for y in 0..img.height() {
             for x in 0..img.width() {
@@ -142,7 +142,7 @@ pub struct LookOpts<'a> {
     pub scene_path: &'a str,
     pub frames_path: Option<&'a str>,
     pub frame: Option<i64>,
-    /// Se preenchido, renderiza múltiplos quadros da animação em um contact sheet temporal (estilo BoneDry).
+    /// If set, renders several animation frames into a temporal contact sheet (BoneDry style).
     pub frames: Vec<i64>,
     pub out_path: &'a str,
     pub views: Vec<String>,
@@ -150,7 +150,7 @@ pub struct LookOpts<'a> {
     pub tile_size: u32,
     pub max_side: u32,
     pub quality: u8,
-    /// Oráculo matemático `--strict`: verifica invariantes de exposição/contraste/bordas.
+    /// `--strict` mathematical oracle: checks exposure/contrast/edge invariants.
     pub strict: bool,
     /// Optional diagnostic lens: `pbr` (default), `clay` (warm alabaster clay), `zebra` (continuity stripes), or `curvature`.
     pub lens: Option<String>,
@@ -262,11 +262,11 @@ pub fn run_look(opts: LookOpts<'_>) -> Result<Value> {
     };
     for v in &views {
         if v != "camera" && angle_dir(v).is_none() {
-            bail!("vista inválida \"{v}\". Use: iso, iso_back, front, back, right, left, top, bottom ou camera");
+            bail!("invalid view \"{v}\". Use: iso, iso_back, front, back, right, left, top, bottom or camera");
         }
     }
 
-    // 1. Avalia bounds sem GPU para enquadramento perfeito
+    // 1. Evaluate bounds without the GPU for perfect framing
     let ctx = eval_scene(opts.scene_path, opts.frames_path, opts.frame)?;
     let targets = select_exp_objects(&ctx.exp, &opts.objects, true)?;
     let mut bounds = Aabb::empty();
@@ -277,12 +277,12 @@ pub fn run_look(opts: LookOpts<'_>) -> Result<Value> {
         bounds = Aabb { min: Vec3::splat(-1.0), max: Vec3::splat(1.0) };
     }
 
-    // 2. Carrega cena para rasterização rápida dos tiles
+    // 2. Load the scene for fast tile rasterization
     let mut sc = ctx.scene.clone();
     if let Some(ref lens) = opts.lens {
         apply_diagnostic_lens(&mut sc, lens)?;
     }
-    // raios do compositor (px) acompanham a resolução do tile, como o Adapt To Render Scale do Blender 5.4
+    // compositor radii (px) follow the tile resolution, like Blender 5.4's Adapt To Render Scale
     sc.comp_ref_width.get_or_insert(sc.width);
     sc.width = opts.tile_size.clamp(64, 1024);
     sc.height = opts.tile_size.clamp(64, 1024);
@@ -290,7 +290,7 @@ pub fn run_look(opts: LookOpts<'_>) -> Result<Value> {
     sc.post.engine = "raster".into();
     sc.post.fog_steps = sc.post.fog_steps.min(20);
     sc.post.shadow_layers = sc.post.shadow_layers.min(8);
-    // Se a cena não tiver mundo nem luzes, garante um fundo claro o suficiente para enxergar a silhueta
+    // If the scene has neither world nor lights, make the background bright enough to see the silhouette
     let has_light = sc.objects.iter().any(|o| matches!(o.kind, scene::Kind::Light { .. }));
     if !has_light && sc.world.hdr.is_none() && sc.world.sky.is_none() && sc.world.color.is_none() {
         sc.world.color = Some([0.35, 0.38, 0.44]);
@@ -305,15 +305,15 @@ pub fn run_look(opts: LookOpts<'_>) -> Result<Value> {
         Some(w) => base_frames
             .iter()
             .position(|f| f.f == w)
-            .ok_or_else(|| anyhow::anyhow!("--frame {w}: quadro não existe em frames.jsonl"))?,
+            .ok_or_else(|| anyhow::anyhow!("--frame {w}: frame does not exist in frames.jsonl"))?,
         None => 0,
     };
 
-    // Encontra a última câmera definida até o quadro n (para a vista "camera")
+    // Find the last camera defined up to frame n (for the "camera" view)
     let existing_cam = base_frames[..=n].iter().rev().find_map(|f| f.cam.clone());
     let base_dir = Path::new(opts.scene_path).parent().unwrap_or(Path::new(".")).to_path_buf();
 
-    // Monta sequência de quadros: pré-avança até o quadro n e depois renderiza cada vista
+    // Build the frame sequence: pre-advance to frame n and then render each view
     let mut render_frames = base_frames[..=n].to_vec();
     let last_frame = render_frames.last().cloned().unwrap_or_default();
     let mut view_frames = Vec::with_capacity(views.len());
@@ -353,7 +353,7 @@ pub fn run_look(opts: LookOpts<'_>) -> Result<Value> {
 
     let mut tiles = Vec::new();
     if !opts.frames.is_empty() {
-        // Modo contact sheet temporal: renderiza cada quadro solicitado na vista escolhida (padrão: primeira vista)
+        // Temporal contact sheet mode: renders each requested frame in the chosen view (default: first view)
         let view_name = views.first().cloned().unwrap_or_else(|| "iso".into());
         let mut temp_frames = base_frames.clone();
         for tf in &mut temp_frames {
@@ -402,7 +402,7 @@ pub fn run_look(opts: LookOpts<'_>) -> Result<Value> {
 
         for (label, vf) in &view_frames {
             let Some((fw, fh, pix)) = w.frame(vf, true) else {
-                bail!("look: falha ao renderizar vista \"{label}\"");
+                bail!("look: failed to render view \"{label}\"");
             };
             let rgb = match pix {
                 gpu::Pix::U8(raw) => rgba_to_rgb(fw, fh, &raw),
@@ -424,19 +424,19 @@ pub fn run_look(opts: LookOpts<'_>) -> Result<Value> {
     let (sw, sh) = sheet.dimensions();
     let oracle_rep = crate::oracle::eval_u8(sw, sh, sheet.as_raw(), 3);
     if opts.strict && !oracle_rep.ok() {
-        bail!("look --strict falhou no oráculo matemático: {:?}", oracle_rep.violations);
+        bail!("look --strict failed the mathematical oracle: {:?}", oracle_rep.violations);
     }
     let mut jpg_bytes = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg_bytes, opts.quality.clamp(40, 100))
         .encode_image(&sheet)
-        .context("codificando JPEG do contact sheet")?;
+        .context("encoding the contact sheet JPEG")?;
 
     if let Some(parent) = Path::new(opts.out_path).parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
         }
     }
-    std::fs::write(opts.out_path, &jpg_bytes).with_context(|| format!("gravando {}", opts.out_path))?;
+    std::fs::write(opts.out_path, &jpg_bytes).with_context(|| format!("writing {}", opts.out_path))?;
 
     Ok(json!({
         "ev": "look",

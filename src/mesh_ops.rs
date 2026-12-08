@@ -1,7 +1,7 @@
-//! Operações avançadas de malha (itens 1.5, 1.6 e 1.7 do PLANO):
-//! - 1.5 `decimate`: colapso de arestas por métrica de erro quádrico (Garland-Heckbert QEM)
-//! - 1.6 `boolean`: CSG exato por árvore BSP em f64 (`union`, `difference`, `intersect`)
-//! - 1.7 `screw`, `remesh` (Surface Nets SDF), `shrinkwrap`, `lattice` (FFD), `curve_deform`, `skin`
+//! Advanced mesh operations:
+//! - `decimate`: edge collapse by quadric error metric (Garland-Heckbert QEM)
+//! - `boolean`: exact CSG via a BSP tree in f64 (`union`, `difference`, `intersect`)
+//! - `screw`, `remesh` (Surface Nets SDF), `shrinkwrap`, `lattice` (FFD), `curve_deform`, `skin`
 
 use crate::mesh::{Face, Mesh};
 use crate::pathcurve::PathCurve;
@@ -915,7 +915,7 @@ mod tests {
         let orig_tris = md.i.len() / 3;
         let m = Mesh::from_meshdata(&md);
         let d = decimate(&m, 0.3);
-        assert!(d.faces.len() <= (orig_tris as f32 * 0.35) as usize, "orig_tris={orig_tris} depois={}", d.faces.len());
+        assert!(d.faces.len() <= (orig_tris as f32 * 0.35) as usize, "orig_tris={orig_tris} after={}", d.faces.len());
         assert!(d.faces.len() >= 10);
     }
 

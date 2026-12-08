@@ -1,6 +1,6 @@
-"""Tradutor de árvores de nós de material, Principled BSDF e modificadores do Blender para o JSON do lampião (item 7.1).
+"""Translates Blender material node trees, Principled BSDF and modifiers into Lampião's JSON.
 
-Separado de `lampiao_blender.py` para ser testável fora do Blender (sem `bpy`).
+Kept apart from `lampiao_blender.py` so it can be tested outside Blender (no `bpy`).
 """
 import math
 
@@ -90,15 +90,15 @@ def _lit(sock):
     return round(float(v), 5)
 
 
-def _ligada(node, nome):
-    """Entrada `nome` ligada a outro nó? Vetor de textura sem ligação usa a coordenada padrão (generated)."""
-    return any(x.is_linked for x in node.inputs if x.name == nome)
+def _linked(node, name):
+    """Is input `name` linked to another node? An unlinked texture vector uses the default (generated) coordinate."""
+    return any(x.is_linked for x in node.inputs if x.name == name)
 
 
 def translate_node_tree(sh, mat_dict, img_path_fn=None):
-    """Traduz os nós ligados a um BSDF Principled/Diffuse/Glossy para `mat_dict['nodes']` + `mat_dict['out']`.
+    """Translates the nodes linked to a Principled/Diffuse/Glossy BSDF into `mat_dict['nodes']` + `mat_dict['out']`.
 
-    Retorna `(traduziu_algo: bool, unsupported: list[str])`.
+    Returns `(translated_any: bool, unsupported: list[str])`.
     """
     nodes = {}
     out = {}
@@ -106,7 +106,7 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
     unsupported = []
 
     def key(node):
-        # id() do wrapper Python do Blender é reaproveitado entre nós diferentes; o ponteiro C é estável
+        # id() of Blender's Python wrapper is reused across different nodes; the C pointer is stable
         return node.as_pointer() if hasattr(node, 'as_pointer') else id(node)
 
     def nid(node):
@@ -138,7 +138,7 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
         k = nid(node)
 
         def inp(nm, idx=None):
-            # nós como o Mix têm várias entradas com o mesmo nome (Float/Vector/Color): use a ligada, senão a ativa
+            # nodes like Mix have several inputs with the same name (Float/Vector/Color): use the linked one, else the active one
             same = [x for x in node.inputs if x.name == nm]
             s = (next((x for x in same if x.is_linked), None) or next((x for x in same if getattr(x, 'enabled', True)), None)
                  or (same[0] if same else None))
@@ -162,15 +162,15 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
             d = {'type': 'noise'}
             for bk, lk in [('Vector', 'vector'), ('Scale', 'scale'), ('Detail', 'detail'),
                            ('Roughness', 'roughness'), ('Distortion', 'distortion'), ('Lacunarity', 'lacunarity')]:
-                if bk == 'Vector' and not _ligada(node, 'Vector'):
-                    continue   # sem ligação = coordenada generated (padrão do lampião), não [0,0,0]
+                if bk == 'Vector' and not _linked(node, 'Vector'):
+                    continue   # unlinked = generated coordinate (Lampião's default), not [0,0,0]
                 v = inp(bk)
                 if v is not None:
                     d[lk] = v
             nodes[k] = d
         elif t == 'TEX_WHITE_NOISE':
             d = {'type': 'white_noise'}
-            v = inp('Vector') if _ligada(node, 'Vector') else None
+            v = inp('Vector') if _linked(node, 'Vector') else None
             if v is not None:
                 d['vector'] = v
             nodes[k] = d
@@ -181,8 +181,8 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
             met = getattr(node, 'distance', 'EUCLIDEAN')
             d['metric'] = {'EUCLIDEAN': 'euclidean', 'MANHATTAN': 'manhattan', 'CHEBYCHEV': 'chebyshev'}.get(met, 'euclidean')
             for bk, lk in [('Vector', 'vector'), ('Scale', 'scale'), ('Randomness', 'randomness')]:
-                if bk == 'Vector' and not _ligada(node, 'Vector'):
-                    continue   # sem ligação = coordenada generated (padrão do lampião), não [0,0,0]
+                if bk == 'Vector' and not _linked(node, 'Vector'):
+                    continue   # unlinked = generated coordinate (Lampião's default), not [0,0,0]
                 v = inp(bk)
                 if v is not None:
                     d[lk] = v
@@ -194,8 +194,8 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
             for bk, lk in [('Vector', 'vector'), ('Scale', 'scale'), ('Distortion', 'distortion'),
                            ('Detail', 'detail'), ('Detail Scale', 'detail_scale'),
                            ('Detail Roughness', 'detail_roughness'), ('Phase Offset', 'phase')]:
-                if bk == 'Vector' and not _ligada(node, 'Vector'):
-                    continue   # sem ligação = coordenada generated (padrão do lampião), não [0,0,0]
+                if bk == 'Vector' and not _linked(node, 'Vector'):
+                    continue   # unlinked = generated coordinate (Lampião's default), not [0,0,0]
                 v = inp(bk)
                 if v is not None:
                     d[lk] = v
@@ -203,8 +203,8 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
         elif t == 'TEX_CHECKER':
             d = {'type': 'checker'}
             for bk, lk in [('Vector', 'vector'), ('Color1', 'color1'), ('Color2', 'color2'), ('Scale', 'scale')]:
-                if bk == 'Vector' and not _ligada(node, 'Vector'):
-                    continue   # sem ligação = coordenada generated (padrão do lampião), não [0,0,0]
+                if bk == 'Vector' and not _linked(node, 'Vector'):
+                    continue   # unlinked = generated coordinate (Lampião's default), not [0,0,0]
                 v = inp(bk)
                 if v is not None:
                     d[lk] = v
@@ -213,7 +213,7 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
             d = {'type': 'gradient'}
             gt = getattr(node, 'gradient_type', 'LINEAR').lower()
             d['kind'] = gt if gt in ('linear', 'quadratic', 'easing', 'diagonal', 'spherical', 'quadratic_sphere', 'radial') else 'linear'
-            v = inp('Vector') if _ligada(node, 'Vector') else None
+            v = inp('Vector') if _linked(node, 'Vector') else None
             if v is not None:
                 d['vector'] = v
             nodes[k] = d
@@ -222,8 +222,8 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
             for bk, lk in [('Vector', 'vector'), ('Color1', 'color1'), ('Color2', 'color2'), ('Mortar', 'mortar'),
                            ('Scale', 'scale'), ('Mortar Size', 'mortar_size'), ('Mortar Smooth', 'mortar_smooth'),
                            ('Bias', 'bias'), ('Brick Width', 'brick_width'), ('Row Height', 'row_height')]:
-                if bk == 'Vector' and not _ligada(node, 'Vector'):
-                    continue   # sem ligação = coordenada generated (padrão do lampião), não [0,0,0]
+                if bk == 'Vector' and not _linked(node, 'Vector'):
+                    continue   # unlinked = generated coordinate (Lampião's default), not [0,0,0]
                 v = inp(bk)
                 if v is not None:
                     d[lk] = v
@@ -231,8 +231,8 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
         elif t == 'TEX_MAGIC':
             d = {'type': 'magic', 'depth': int(getattr(node, 'turbulence_depth', 2))}
             for bk, lk in [('Vector', 'vector'), ('Scale', 'scale'), ('Distortion', 'distortion')]:
-                if bk == 'Vector' and not _ligada(node, 'Vector'):
-                    continue   # sem ligação = coordenada generated (padrão do lampião), não [0,0,0]
+                if bk == 'Vector' and not _linked(node, 'Vector'):
+                    continue   # unlinked = generated coordinate (Lampião's default), not [0,0,0]
                 v = inp(bk)
                 if v is not None:
                     d[lk] = v
@@ -252,7 +252,7 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
                 slot = 'bump'
             d = {'type': 'image', 'tex': slot}
             vs = node.inputs.get('Vector')
-            v = inp('Vector') if (vs is not None and vs.is_linked) else None   # sem ligação = UV do objeto
+            v = inp('Vector') if (vs is not None and vs.is_linked) else None   # unlinked = object UV
             if v is not None:
                 d['vector'] = v
             nodes[k] = d
@@ -383,7 +383,7 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
             return None
         return k
 
-    # ligações do shader para `out`
+    # shader links to `out`
     socket_map = [
         ('Base Color', 'base'), ('Color', 'base'), ('Roughness', 'rough'), ('Metallic', 'metal'),
         ('Alpha', 'alpha'), ('Emission Color', 'emit'), ('Transmission Weight', 'transm'),
@@ -391,7 +391,7 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
     for bname, lname in socket_map:
         s = sh.inputs.get(bname) if hasattr(sh.inputs, 'get') else None
         if s is not None and s.is_linked and lname not in out:
-            # TEX_IMAGE direto em Base Color já é coberto por albedo_tex (mais rápido no raster)
+            # TEX_IMAGE straight into Base Color is already covered by albedo_tex (faster in raster)
             if lname == 'base' and s.links[0].from_node.type == 'TEX_IMAGE' and not s.links[0].from_node.inputs[0].is_linked:
                 continue
             val = resolve(s, 0)
@@ -424,9 +424,9 @@ def translate_node_tree(sh, mat_dict, img_path_fn=None):
 
 
 def translate_modifiers(mods):
-    """Traduz uma lista de modificadores do Blender para a pilha JSON `modifiers` do lampião.
+    """Translates a list of Blender modifiers into Lampião's JSON `modifiers` stack.
 
-    Retorna `(lista_json, unsupported_types)`.
+    Returns `(json_list, unsupported_types)`.
     """
     out = []
     unsupported = []
@@ -496,14 +496,14 @@ def translate_modifiers(mods):
         elif t == 'SKIN':
             out.append({'type': 'skin', 'radius': 0.05})
         elif t == 'ARMATURE':
-            pass  # tratado pelo exportador de skeleton/GLB
+            pass  # handled by the skeleton/GLB exporter
         else:
             unsupported.append(t)
     return out, unsupported
 
 
 def translate_constraints(obj, obj_index_map):
-    """Traduz constraints de objeto do Blender para a lista `constraints` do lampião."""
+    """Translates Blender object constraints into Lampião's `constraints` list."""
     out = []
     unsupported = []
     ax_map = {
@@ -554,7 +554,7 @@ def translate_constraints(obj, obj_index_map):
             if m is not None:
                 cols = [round(float(m[r][k]), 6) for k in range(4) for r in range(4)]
                 if cols != [1.0 if r == k else 0.0 for k in range(4) for r in range(4)]:
-                    d['inverse'] = cols  # ordem de coluna, como Mat4::from_cols_array
+                    d['inverse'] = cols  # column order, like Mat4::from_cols_array
             out.append(d)
         elif t == 'FLOOR' and tgt is not None:
             out.append({'type': 'floor', 'target': tgt, 'offset': round(float(getattr(c, 'offset', 0.0)), 5), 'influence': inf})

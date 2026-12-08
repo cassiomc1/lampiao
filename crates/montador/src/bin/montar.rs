@@ -1,5 +1,5 @@
-//! Binário de desenvolvimento: `montar plano.json saida.mp4 [--threads N]`.
-//! Em produção, o mesmo fluxo é `lampiao montar`.
+//! Development binary: `montar plan.json out.mp4 [--threads N]`.
+//! In production the same flow is `lampiao montar`.
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
@@ -35,5 +35,5 @@ fn lampiao_montador_cli(a: &[String]) -> anyhow::Result<()> {
 
 #[cfg(not(target_os = "macos"))]
 fn lampiao_montador_cli(_: &[String]) -> anyhow::Result<()> {
-    anyhow::bail!("montar só existe no macOS (VideoToolbox/AudioToolbox)")
+    anyhow::bail!("montar only exists on macOS (VideoToolbox/AudioToolbox)")
 }

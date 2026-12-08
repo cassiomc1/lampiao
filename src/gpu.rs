@@ -1,4 +1,4 @@
-//! Renderizador wgpu (Metal no Mac, Vulkan no Linux/Colab), sem janela: sombras → principal → céu+névoa → bloom → AgX → JPEG.
+//! wgpu renderer (Metal on Mac, Vulkan on Linux/Colab), windowless: shadows → main → sky+fog → bloom → AgX → JPEG.
 use crate::geom::Vertex;
 use glam::Mat4;
 use std::cell::Cell;
@@ -10,26 +10,26 @@ pub const SHADOW_LAYERS: u32 = 40;
 const BLOOM_LEVELS: u32 = 6;
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-/// Profundidade da imagem final.
+/// Bit depth of the final image.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Depth {
-    /// RGBA8 de exibição (JPEG, PNG)
+    /// display RGBA8 (JPEG, PNG)
     #[default]
     U8,
-    /// RGBA 16 bits de exibição (PNG16)
+    /// display 16-bit RGBA (PNG16)
     U16,
-    /// RGBA float linear de cena, antes da transformação de exibição (EXR)
+    /// scene-linear float RGBA, before the display transform (EXR)
     F32,
 }
 
-/// Pixels da imagem final, RGBA, w×h, sem padding.
+/// Final image pixels, RGBA, w×h, no padding.
 pub enum Pix {
     U8(Vec<u8>),
     U16(Vec<u16>),
     F32(Vec<f32>),
 }
 
-/// Alvo extra (PNG16/EXR), criado só quando pedido.
+/// Extra target (PNG16/EXR), created only when requested.
 struct HiTarget {
     key: (u32, u32, Depth),
     tex: wgpu::Texture,
@@ -58,7 +58,7 @@ pub struct MatU {
     pub f: [f32; 4],
     pub flame: [f32; 4],
     pub g: [f32; 4],
-    /// x: id do grafo de nós + 1 (0 = sem grafo), y: relevo do grafo (m por unidade de altura)
+    /// x: node graph id + 1 (0 = no graph), y: graph bump (m per unit of height)
     pub x: [f32; 4],
     /// Principled BSDF: [ior, coat, coat_rough, sheen]
     pub p2: [f32; 4],
@@ -75,7 +75,7 @@ pub struct LightU {
     pub dir: [f32; 4],
     pub col: [f32; 4],
     pub spot: [f32; 4],
-    /// eixos X e Y no mundo da luz AREA + dimensões (w = 0 usa modo clássico square)
+    /// world X and Y axes of the AREA light + dimensions (w = 0 uses the classic square mode)
     pub u_axis: [f32; 4],
     pub v_axis: [f32; 4],
 }
@@ -114,7 +114,7 @@ struct PostU {
     _pad: [[f32; 4]; 14],
 }
 
-/// Um desenho: faixa de índices da malha + material + faixa de instâncias.
+/// A draw: mesh index range + material + instance range.
 #[derive(Clone)]
 pub struct Draw {
     pub first_index: u32,
@@ -123,17 +123,17 @@ pub struct Draw {
     pub mat: usize,
     pub inst: std::ops::Range<u32>,
     pub shadow: bool,
-    /// visível à câmera (Cycles: Object > Visibility > Camera); fora dela continua fazendo sombra
+    /// visible to the camera (Cycles: Object > Visibility > Camera); outside it, it still casts shadows
     pub cam: bool,
-    /// caixa do desenho no mundo: cada camada de sombra descarta o que a sua projeção não enxerga
+    /// draw box in world space: each shadow layer discards what its projection cannot see
     pub lo: glam::Vec3,
     pub hi: glam::Vec3,
-    /// objeto dono (u32::MAX = lote estático fundido): passe `object`
+    /// owner object (u32::MAX = merged static batch): `object` pass
     pub obj: u32,
 }
 
-/// Snapshots exatos: sem hashes, sem depender do quadro/câmera. Mudanças globais
-/// invalidam todas as camadas; matriz e comandos são comparados por camada.
+/// Exact snapshots: no hashes, no dependence on frame/camera. Global changes
+/// invalidate all layers; matrix and commands are compared per layer.
 #[derive(Default)]
 struct ShadowCache {
     generation: u64,
@@ -154,7 +154,7 @@ impl ShadowCache {
             self.materials.clear();
             self.materials.extend_from_slice(materials);
         }
-        // Uma camada removida nunca pode ressuscitar um snapshot antigo.
+        // A removed layer can never resurrect an old snapshot.
         self.layers.resize_with(layers, || None);
     }
 
@@ -169,7 +169,7 @@ impl ShadowCache {
         }
         let mut key = bytemuck::bytes_of(&matrix.to_cols_array_2d()).to_vec();
         for d in draws {
-            // Somente os comandos efetivamente submetidos ao passe de sombras.
+            // Only the commands actually submitted to the shadow pass.
             key.extend_from_slice(&d.first_index.to_ne_bytes());
             key.extend_from_slice(&d.index_count.to_ne_bytes());
             key.extend_from_slice(&d.base_vertex.to_ne_bytes());
@@ -206,7 +206,7 @@ mod shadow_cache_tests {
             assert!(cache.reuse(layer, Some(&Mat4::IDENTITY), &[], true));
         }
         let mut matrix = Mat4::IDENTITY;
-        matrix.x_axis.y = -0.0; // igual numericamente, diferente em bytes
+        matrix.x_axis.y = -0.0; // numerically equal, different in bytes
         assert!(!cache.reuse(0, Some(&matrix), &[], true));
         assert!(cache.reuse(1, Some(&Mat4::IDENTITY), &[], true));
         matrix.x_axis.y = f32::from_bits(0x7fc00001);
@@ -337,7 +337,7 @@ struct Targets {
     fx_view: wgpu::TextureView,
     fog_tex: wgpu::Texture,
     fx_bind: wgpu::BindGroup,
-    post_binds: Vec<wgpu::BindGroup>, // 0: pré-filtro (fog_out), 1..: reduções, depois ampliações, último: tonemap
+    post_binds: Vec<wgpu::BindGroup>, // 0: prefilter (fog_out), 1..: downsamples, then upsamples, last: tonemap
     tone_no_bloom_bind: wgpu::BindGroup,
 }
 
@@ -371,7 +371,7 @@ pub struct Gpu {
     p_tone16: wgpu::RenderPipeline,
     p_lin: wgpu::RenderPipeline,
     hi: Option<HiTarget>,
-    /// profundidade da imagem que `finish_post` devolve
+    /// bit depth of the image `finish_post` returns
     pub depth: Depth,
     pub s_rep: wgpu::Sampler,
     pub s_nearest: wgpu::Sampler,
@@ -392,7 +392,7 @@ pub struct Gpu {
     shadow_generation: Cell<u64>,
     shadow_cache: ShadowCache,
     shadow_cache_enabled: bool,
-    /// Camadas reutilizadas/renderizadas na última chamada a `render` (sub-quadro).
+    /// Layers reused/rendered in the last call to `render` (sub-frame).
     pub last_shadow_reused: usize,
     pub last_shadow_rendered: usize,
     frame_bind: Option<wgpu::BindGroup>,
@@ -466,12 +466,12 @@ fn post_uniforms(iw: u32, ih: u32, bloom_sizes: &[(u32, u32)], post: (f32, f32, 
     posts
 }
 
-/// Shader do passe principal: comum + biblioteca de nós + grafos dos materiais (gerados) + main.wgsl.
+/// Main pass shader: common + node library + material graphs (generated) + main.wgsl.
 pub fn main_src(graphs: &str) -> String {
     format!("{}\n{}\n{graphs}\n{}", include_str!("shaders/common.wgsl"), crate::nodes::LIB, include_str!("shaders/main.wgsl"))
 }
 
-/// Lista todos os adaptadores gráficos/CPU disponíveis no sistema (item 3.15).
+/// Lists all graphics/CPU adapters available on the system.
 pub fn list_adapters() -> Vec<String> {
     let inst = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::all(), ..Default::default() });
     inst.enumerate_adapters(wgpu::Backends::all())
@@ -510,14 +510,14 @@ impl Gpu {
                 force_fallback_adapter: false,
             })),
         }
-        .ok_or_else(|| anyhow::anyhow!("nenhuma GPU encontrada (no Linux/Colab instale o driver Vulkan: libnvidia-gl + vulkan ICD; use LAMPIAO_ADAPTER=cpu para fallback)"))?;
+        .ok_or_else(|| anyhow::anyhow!("no GPU found (on Linux/Colab install the Vulkan driver: libnvidia-gl + vulkan ICD; use LAMPIAO_ADAPTER=cpu as a fallback)"))?;
         let ai = adapter.get_info();
         let info = format!("{} ({:?}, {:?})", ai.name, ai.backend, ai.device_type);
         let mut limits = wgpu::Limits::default();
         limits.max_texture_array_layers = limits.max_texture_array_layers.max(SHADOW_LAYERS);
         limits.max_storage_buffer_binding_size = adapter.limits().max_storage_buffer_binding_size;
         limits.max_buffer_size = adapter.limits().max_buffer_size;
-        // path tracer: 11 buffers de armazenamento no compute (o padrão do wgpu é 8; Metal/Vulkan dão 31+)
+        // path tracer: 11 storage buffers in compute (wgpu's default is 8; Metal/Vulkan give 31+)
         limits.max_storage_buffers_per_shader_stage = adapter.limits().max_storage_buffers_per_shader_stage.max(limits.max_storage_buffers_per_shader_stage);
         let timed = crate::profiling::enabled() && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let (dev, q) = pollster::block_on(adapter.request_device(
@@ -617,7 +617,7 @@ impl Gpu {
                 buf_entry(1, wgpu::ShaderStages::FRAGMENT, B::Storage { read_only: true }, false),
             ],
         });
-        // iluminação global por tela: cor + profundidade internas → irradiância indireta (meia resolução)
+        // screen-space global illumination: internal color + depth → indirect irradiance (half resolution)
         let bgl_gi = dev.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("gi"),
             entries: &[
@@ -691,7 +691,7 @@ impl Gpu {
                 bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
             }),
             multisample: Default::default(),
-            // recorte pelo alfa da textura (folhas, grades, cartões): sombra vazada como no Cycles
+            // cutout by the texture alpha (leaves, grids, cards): shadows with holes as in Cycles
             fragment: Some(wgpu::FragmentState {
                 module: &sm_shadow,
                 entry_point: Some("fs"),
@@ -734,7 +734,7 @@ impl Gpu {
         let pl_fx = dev.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&bgl_fx], push_constant_ranges: &[] });
         let p_acc = full(&sm_fx, &pl_fx, "fs_acc", HDR, Some(add));
         let p_fx = full(&sm_fx, &pl_fx, "fs_fx", HDR, None);
-        // iluminação global de um rebatimento por tela (SSGI): não mexe no alfa do destino
+        // one-bounce screen-space global illumination (SSGI): does not touch the destination alpha
         let add_a = wgpu::BlendState {
             color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
             alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
@@ -907,7 +907,7 @@ impl Gpu {
     }
 
     fn invalidate_shadows(&self) {
-        // Não permitir wraparound, que poderia tornar um snapshot antigo válido.
+        // Do not allow wraparound, which could make an old snapshot valid.
         self.shadow_generation.set(self.shadow_generation.get().checked_add(1).expect("shadow generation overflow"));
     }
 
@@ -926,7 +926,7 @@ impl Gpu {
         })
     }
 
-    /// Troca vértices (pose de esqueleto) a partir do vértice `first`.
+    /// Replaces vertices (skeleton pose) starting at vertex `first`.
     pub fn write_verts(&self, first: u32, v: &[Vertex]) {
         self.invalidate_shadows();
         if let Some(vb) = &self.vb {
@@ -934,15 +934,15 @@ impl Gpu {
         }
     }
 
-    /// Valores do quadro das entradas animadas dos grafos de nós.
+    /// Frame values of the animated inputs of the node graphs.
     pub fn write_ngp(&self, ngp: &[[f32; 4]]) {
         if let (Some(b), false) = (&self.ngp_buf, ngp.is_empty()) {
             self.q.write_buffer(b, 0, bytemuck::cast_slice(ngp));
         }
     }
 
-    /// Envia a geometria (todas as malhas num buffer só) e cria o grupo de ligação do quadro.
-    /// `ngp`: entradas animadas dos grafos de nós (reescritas a cada quadro por `write_ngp`).
+    /// Uploads the geometry (all meshes in one buffer) and creates the frame's bind group.
+    /// `ngp`: animated inputs of the node graphs (rewritten every frame by `write_ngp`).
     pub fn upload(&mut self, verts: &[Vertex], idx: &[u32], mats: &[MatU], ngp: &[[f32; 4]], env: &crate::tex::Env) {
         self.invalidate_shadows();
         let ngp_buf = self.dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1074,7 +1074,7 @@ impl Gpu {
                 ],
             })
         };
-        // 0: fog_out → bloom0 ; 1..L-1: bloom[l-1] → bloom[l] ; depois ampliações bloom[l] → bloom[l-1] ; último: tonemap
+        // 0: fog_out → bloom0 ; 1..L-1: bloom[l-1] → bloom[l] ; then upsamples bloom[l] → bloom[l-1] ; last: tonemap
         let mut post_binds = vec![pb(&fog_out, &self.dummy)];
         for l in 1..levels as usize {
             post_binds.push(pb(&bloom_views[l - 1], &self.dummy));
@@ -1083,8 +1083,8 @@ impl Gpu {
             post_binds.push(pb(&bloom_views[l], &self.dummy));
         }
         post_binds.push(pb(&fog_out, &bloom_views[0]));
-        // Sem bloom, não ligar mips antigos/não escritos (nem forçar sua inicialização pelo wgpu).
-        // O shader não lê esse binding; fog_out já foi escrito neste quadro.
+        // Without bloom, do not bind old/unwritten mips (nor force wgpu to initialize them).
+        // The shader does not read this binding; fog_out was already written in this frame.
         let tone_no_bloom_bind = pb(&fog_out, &fog_out);
         let gi_bind = self.dev.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("gi"),
@@ -1134,7 +1134,7 @@ impl Gpu {
         });
     }
 
-    /// Renderiza um quadro e devolve RGBA8 (w×h, sem padding).
+    /// Renders a frame and returns RGBA8 (w×h, no padding).
     #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
@@ -1148,11 +1148,11 @@ impl Gpu {
         gmats: &[GpuMat],
         inst: &[Instance],
         draws: &[Draw],
-        shadow_draws: &[Vec<Draw>], // uma lista por camada de sombra, já cortada pelo volume da luz
-        post: (f32, f32, f32, f32), // bloom, limiar, exposição (fator), índice do look na LUT
-        gi: f32,                    // iluminação global por tela (0 = desliga)
+        shadow_draws: &[Vec<Draw>], // one list per shadow layer, already culled by the light volume
+        post: (f32, f32, f32, f32), // bloom, threshold, exposure (factor), look index in the LUT
+        gi: f32,                    // screen-space global illumination (0 = off)
         fxu: &FxU,
-        sub: (u32, u32), // sub-quadro (índice, total) do borrão de movimento
+        sub: (u32, u32), // motion blur sub-frame (index, total)
     ) -> Pix {
         self.ensure_targets(w, h, ss);
         let q = &self.q;
@@ -1172,8 +1172,8 @@ impl Gpu {
         if let Some(mb) = &self.mats_buf {
             q.write_buffer(mb, 0, bytemuck::cast_slice(mats));
         }
-        // quadro sem nenhum objeto visível (ex.: frames.jsonl isolado, sem o histórico que liga os objetos):
-        // o buffer ainda precisa existir; desenha só o fundo em vez de panic
+        // frame with no visible object (e.g. an isolated frames.jsonl, without the history that shows the objects):
+        // the buffer still has to exist; draw only the background instead of panicking
         if inst.len() > self.inst_cap || self.inst_buf.is_none() {
             self.inst_cap = (inst.len() * 3 / 2).max(1024);
             self.inst_buf = Some(self.dev.create_buffer(&wgpu::BufferDescriptor {
@@ -1197,12 +1197,12 @@ impl Gpu {
         let mut enc = self.dev.create_command_encoder(&Default::default());
         let vb = self.vb.as_ref().unwrap();
         let ixb = self.ib.as_ref().unwrap();
-        // 1) sombras (a lista de cada camada já vem cortada pelo volume dela)
+        // 1) shadows (each layer's list already comes culled by its volume)
         self.last_shadow_reused = 0;
         self.last_shadow_rendered = 0;
         self.shadow_cache.prepare(self.shadow_generation.get(), inst, mats, shadow_draws.len());
-        for (layer, lista) in shadow_draws.iter().enumerate() {
-            if self.shadow_cache.reuse(layer, shadow_mats.get(layer), lista, self.shadow_cache_enabled) {
+        for (layer, list) in shadow_draws.iter().enumerate() {
+            if self.shadow_cache.reuse(layer, shadow_mats.get(layer), list, self.shadow_cache_enabled) {
                 self.last_shadow_reused += 1;
                 continue;
             }
@@ -1223,12 +1223,12 @@ impl Gpu {
             rp.set_vertex_buffer(0, vb.slice(..));
             rp.set_vertex_buffer(1, ib.slice(..));
             rp.set_index_buffer(ixb.slice(..), wgpu::IndexFormat::Uint32);
-            for d in lista {
+            for d in list {
                 rp.set_bind_group(1, &gmats[d.mat].bind, &[]);
                 rp.draw_indexed(d.first_index..d.first_index + d.index_count, d.base_vertex, d.inst.clone());
             }
         }
-        // 2) principal (Z invertido: limpa em 0, maior = mais perto)
+        // 2) main (reversed Z: clear to 0, larger = closer)
         {
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("main"),
@@ -1257,8 +1257,8 @@ impl Gpu {
                 }
             }
         }
-        // 2b) iluminação global de um rebatimento (SSGI, como o "bounce" do Cycles): amostra a cor já iluminada
-        // do que a geometria reflete em volta, em metade da resolução, e soma no HDR antes da névoa
+        // 2b) one-bounce global illumination (SSGI, like Cycles' "bounce"): samples the already lit color
+        // of what the geometry reflects around, at half resolution, and adds it to HDR before the fog
         if gi > 0.0 {
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("gi"),
@@ -1292,7 +1292,7 @@ impl Gpu {
             rp.set_bind_group(0, &t.gi_add_bind, &[]);
             rp.draw(0..3, 0..1);
         }
-        // 3a) névoa em resolução de saída
+        // 3a) fog at output resolution
         {
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scatter"),
@@ -1310,7 +1310,7 @@ impl Gpu {
             rp.set_bind_group(1, &t.scatter_bind, &[]);
             rp.draw(0..3, 0..1);
         }
-        // 3b) céu + composição da névoa
+        // 3b) sky + fog compositing
         {
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("fog"),
@@ -1346,7 +1346,7 @@ impl Gpu {
             rp.draw(0..3, 0..1);
         };
         let ext = wgpu::Extent3d { width: iw, height: ih, depth_or_array_layers: 1 };
-        // 3c) borrão de movimento: acumula os sub-quadros; só o último segue para o pós
+        // 3c) motion blur: accumulate the sub-frames; only the last one goes on to post
         if sub.1 > 1 {
             full_pass(&mut enc, &t.accum_view, &self.p_acc, &t.fx_bind, sub.0 == 0, "motion_blur");
             if sub.0 + 1 < sub.1 {
@@ -1357,7 +1357,7 @@ impl Gpu {
             }
             enc.copy_texture_to_texture(t.accum.as_image_copy(), t.fog_tex.as_image_copy(), ext);
         }
-        // 3d) profundidade de campo + contorno
+        // 3d) depth of field + outline
         if fxu.dof[3] > 0.5 || fxu.prm[3] > 0.0 {
             full_pass(&mut enc, &t.fx_view, &self.p_fx, &t.fx_bind, true, "fx");
             enc.copy_texture_to_texture(t.fx_tex.as_image_copy(), t.fog_tex.as_image_copy(), ext);
@@ -1366,16 +1366,16 @@ impl Gpu {
         self.finish_post(enc, w, h, post)
     }
 
-    /// Saída HDR do path tracer: a mesma `fog_out` que o pós lê (resolução de saída, sem superamostragem).
+    /// Path tracer HDR output: the same `fog_out` the post reads (output resolution, no supersampling).
     pub fn pt_target(&mut self, w: u32, h: u32) -> wgpu::TextureView {
         self.ensure_targets(w, h, 1);
         self.targets.as_ref().unwrap().fog_tex.create_view(&Default::default())
     }
 
-    /// Bloom + exposição + AgX a partir de `fog_out` e leitura da imagem final na profundidade `self.depth`.
+    /// Bloom + exposure + AgX from `fog_out` and readback of the final image at depth `self.depth`.
     pub fn finish_post(&mut self, mut enc: wgpu::CommandEncoder, w: u32, h: u32, post: (f32, f32, f32, f32)) -> Pix {
         if self.depth != Depth::U8 && self.hi.as_ref().is_none_or(|t| t.key != (w, h, self.depth)) {
-            // float 32 nos dois: o PNG16 sai da LUT sem passar por meia precisão (que só tem ~1024 níveis entre 0,5 e 1)
+            // 32-bit float in both: PNG16 comes out of the LUT without going through half precision (which only has ~1024 levels between 0.5 and 1)
             let (fmt, bpp) = (wgpu::TextureFormat::Rgba32Float, 16);
             let tex = self.dev.create_texture(&wgpu::TextureDescriptor {
                 label: Some("out_hi"),
@@ -1400,7 +1400,7 @@ impl Gpu {
         let q = &self.q;
         let t = self.targets.as_ref().unwrap();
         let (iw, ih) = (w * t.ss, h * t.ss);
-        // 4) bloom: só preparar/enviar os parâmetros do pós no último sub-quadro.
+        // 4) bloom: only prepare/upload the post parameters at the last sub-frame.
         let posts = post_uniforms(iw, ih, &t.bloom_sizes, post);
         let bloom_passes = posts.len() - 1;
         q.write_buffer(&self.post_buf, 0, bytemuck::cast_slice(&posts));
@@ -1435,7 +1435,7 @@ impl Gpu {
                 k += 1;
             }
         }
-        // 5) tonemap: offset zero e nenhum binding de bloom quando desativado.
+        // 5) tonemap: zero offset and no bloom binding when disabled.
         let tone_bind = if bloom_passes == 0 { &t.tone_no_bloom_bind } else { t.post_binds.last().unwrap() };
         if let (Some(hi), true) = (&self.hi, self.depth != Depth::U8) {
             let pipe = if self.depth == Depth::F32 { &self.p_lin } else { &self.p_tone16 };
@@ -1554,23 +1554,23 @@ mod tests {
         module
     }
 
-    /// Toda cópia do struct `Mat` nos shaders precisa ter o tamanho do `MatU` (o buffer é um só): uma cópia
-    /// desatualizada lê os materiais com o passo errado (era o que apagava sombras no passe de sombra).
+    /// Every copy of the `Mat` struct in the shaders must have the size of `MatU` (there is one buffer): an outdated
+    /// copy reads the materials with the wrong stride (that is what erased shadows in the shadow pass).
     #[test]
     fn todas_as_copias_de_mat_tem_o_tamanho_do_matu() {
-        let fontes = [
+        let sources = [
             ("main", main_src(&crate::nodes::empty())),
             ("shadow", include_str!("shaders/shadow.wgsl").to_string()),
             ("pt", crate::pt::pt_src(&crate::nodes::empty())),
             ("gi", format!("{}\n{}", include_str!("shaders/common.wgsl"), include_str!("shaders/gi.wgsl"))),
             ("fog", format!("{}\n{}", include_str!("shaders/common.wgsl"), include_str!("shaders/fog.wgsl"))),
         ];
-        for (nome, src) in fontes {
+        for (name, src) in sources {
             let m = validate_shader(&src);
-            let h = m.types.iter().find(|(_, t)| t.name.as_deref() == Some("Mat")).unwrap_or_else(|| panic!("{nome}: sem Mat")).0;
+            let h = m.types.iter().find(|(_, t)| t.name.as_deref() == Some("Mat")).unwrap_or_else(|| panic!("{name}: no Mat")).0;
             let mut layouter = naga::proc::Layouter::default();
             layouter.update(m.to_ctx()).unwrap();
-            assert_eq!(layouter[h].size as usize, std::mem::size_of::<MatU>(), "{nome}.wgsl: struct Mat com tamanho diferente do MatU");
+            assert_eq!(layouter[h].size as usize, std::mem::size_of::<MatU>(), "{name}.wgsl: struct Mat with a size different from MatU");
         }
     }
 
@@ -1592,15 +1592,15 @@ mod tests {
         }
         let module = validate_shader(&main_src(&crate::nodes::empty()));
         let frame = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("Frame")).expect("Frame").1;
-        let naga::TypeInner::Struct { members, .. } = &frame.inner else { panic!("Frame é struct") };
+        let naga::TypeInner::Struct { members, .. } = &frame.inner else { panic!("Frame is a struct") };
         let names: Vec<&str> = members.iter().map(|m| m.name.as_deref().unwrap_or("")).collect();
         assert_eq!(names.len() - 2, names.iter().position(|n| *n == "flags").expect("flags"));
         assert_eq!(*names.last().unwrap(), "fogs");
     }
 
-    /// Derivada de tela (dpdx/dpdy/fwidth/textureSample) depois de um `return` num fragment shader roda em fluxo
-    /// não uniforme: os vizinhos que já saíram dão valor indefinido e a imagem muda de uma execução para outra
-    /// (era o que fazia o `gi` cintilar entre execuções).
+    /// A screen derivative (dpdx/dpdy/fwidth/textureSample) after a `return` in a fragment shader runs in
+    /// non-uniform control flow: neighbours that already exited give undefined values and the image changes between runs
+    /// (that is what made `gi` flicker between runs).
     #[test]
     fn fragmentos_calculam_derivadas_antes_de_sair() {
         let shaders = [
@@ -1612,20 +1612,20 @@ mod tests {
             ("post", include_str!("shaders/post.wgsl")),
             ("shadow", include_str!("shaders/shadow.wgsl")),
         ];
-        for (nome, src) in shaders {
+        for (name, src) in shaders {
             for (k, _) in src.match_indices("@fragment") {
-                let corpo_ini = k + src[k..].find('{').unwrap();
-                // fim da função: chaves balanceadas
-                let mut prof = 0i32;
-                let mut fim = corpo_ini;
-                for (j, c) in src[corpo_ini..].char_indices() {
-                    if c == '{' { prof += 1; }
-                    if c == '}' { prof -= 1; if prof == 0 { fim = corpo_ini + j; break; } }
+                let body_start = k + src[k..].find('{').unwrap();
+                // end of the function: balanced braces
+                let mut depth = 0i32;
+                let mut body_end = body_start;
+                for (j, c) in src[body_start..].char_indices() {
+                    if c == '{' { depth += 1; }
+                    if c == '}' { depth -= 1; if depth == 0 { body_end = body_start + j; break; } }
                 }
-                let corpo = &src[corpo_ini..fim];
-                let Some(ret) = corpo.find("return") else { continue };
+                let body = &src[body_start..body_end];
+                let Some(ret) = body.find("return") else { continue };
                 for d in ["dpdx(", "dpdy(", "fwidth(", "textureSample("] {
-                    assert!(!corpo[ret..].contains(d), "{nome}.wgsl: `{d}` depois de um return num @fragment");
+                    assert!(!body[ret..].contains(d), "{name}.wgsl: `{d}` after a return in a @fragment");
                 }
             }
         }

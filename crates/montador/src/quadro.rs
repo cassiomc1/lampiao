@@ -1,6 +1,6 @@
-//! Quadro YUV 4:2:0 planar (full range) e os filtros do passo `montar`:
-//! escala Lanczos-3 com recorte central (`scale=...:force_original_aspect_ratio=increase,crop`),
-//! nitidez CAS (porte de `vf_cas.c`, 3 planos) e sobreposição de camada RGBA.
+//! Planar YUV 4:2:0 frame (full range) and the filters of the `montar` step:
+//! Lanczos-3 scaling with center crop (`scale=...:force_original_aspect_ratio=increase,crop`),
+//! CAS sharpening (port of `vf_cas.c`, 3 planes) and RGBA layer overlay.
 
 #[derive(Clone)]
 pub struct Quadro {
@@ -17,7 +17,7 @@ impl Quadro {
     }
 }
 
-/// Pesos de um eixo: para cada amostra de saída, índice inicial e `taps` pesos (soma 1).
+/// Weights of one axis: for each output sample, the start index and `taps` weights (sum 1).
 struct Eixo {
     ini: Vec<i32>,
     pesos: Vec<f32>,
@@ -31,8 +31,8 @@ fn lanczos(x: f64, a: f64) -> f64 {
     a * px.sin() * (px / a).sin() / (px * px)
 }
 
-/// Eixo de reamostragem: `n_in` → `n_esc` (tamanho escalado), recortado em `n_out` centrado
-/// a partir de `corte` amostras. Lanczos a=3; em redução o kernel alarga (antialias).
+/// Resampling axis: `n_in` → `n_esc` (scaled size), cropped to `n_out` centered
+/// starting `corte` samples in. Lanczos a=3; when downscaling, the kernel widens (antialias).
 fn eixo(n_in: usize, n_esc: usize, n_out: usize, corte: usize) -> Eixo {
     let a = 3.0;
     let esc = n_esc as f64 / n_in as f64;
@@ -58,7 +58,7 @@ fn eixo(n_in: usize, n_esc: usize, n_out: usize, corte: usize) -> Eixo {
     Eixo { ini, pesos, taps }
 }
 
-/// Escalador separável para um plano, com pesos pré-calculados.
+/// Separable scaler for one plane, with precomputed weights.
 pub struct Escala {
     win: usize,
     hin: usize,
@@ -69,13 +69,13 @@ pub struct Escala {
 }
 
 impl Escala {
-    /// Igual a `scale=W:H:force_original_aspect_ratio=increase:flags=lanczos,crop=W:H`.
+    /// Same as `scale=W:H:force_original_aspect_ratio=increase:flags=lanczos,crop=W:H`.
     pub fn cobrir(win: usize, hin: usize, wout: usize, hout: usize, sub: usize) -> Escala {
-        // dimensões do plano de luma
+        // luma plane dimensions
         let (wl, hl) = (win * sub, hin * sub);
         let (wo, ho) = (wout * sub, hout * sub);
         let r = (wo as f64 / wl as f64).max(ho as f64 / hl as f64);
-        // como o scale do ffmpeg: arredonda para par
+        // like ffmpeg's scale: rounds to even
         let we = (((wl as f64 * r) / 2.0).round() as usize * 2).max(wo);
         let he = (((hl as f64 * r) / 2.0).round() as usize * 2).max(ho);
         let (cx, cy) = ((we - wo) / 2, (he - ho) / 2);
@@ -87,7 +87,7 @@ impl Escala {
         let (win, hin, wout, hout) = (self.win, self.hin, self.wout, self.hout);
         tmp.resize(wout * hin, 0.0);
         let tx = self.hx.taps;
-        // horizontal: hin linhas × wout
+        // horizontal: hin rows × wout
         for r in 0..hin {
             let lin = &src[r * win..(r + 1) * win];
             let out = &mut tmp[r * wout..(r + 1) * wout];
@@ -107,7 +107,7 @@ impl Escala {
                 out[o] = acc;
             }
         }
-        // vertical: combinação de linhas (vetoriza bem)
+        // vertical: combination of rows (vectorizes well)
         let ty = self.vy.taps;
         let mut acc = vec![0f32; wout];
         for o in 0..hout {
@@ -126,7 +126,7 @@ impl Escala {
     }
 }
 
-/// Porte de `cas_slice8` (vf_cas.c), aplicado a um plano 8 bits.
+/// Port of `cas_slice8` (vf_cas.c), applied to an 8-bit plane.
 pub fn cas(src: &[u8], dst: &mut [u8], w: usize, h: usize, forca: f32) {
     let s = -(16.0f32 + forca * (4.01 - 16.0));
     let (w1, h1) = (w - 1, h - 1);
@@ -150,13 +150,13 @@ pub fn cas(src: &[u8], dst: &mut [u8], w: usize, h: usize, forca: f32) {
             let amp = ((mn.min(511 - mx) as f32 / mx as f32).clamp(0.0, 1.0)).sqrt();
             let peso = amp / s;
             let v = ((b + d + f + hh) as f32 * peso + e as f32) / (1.0 + 4.0 * peso);
-            // av_clip_uint8 de um float convertido para int (trunca)
+            // av_clip_uint8 of a float converted to int (truncates)
             out[x] = (v as i32).clamp(0, 255) as u8;
         }
     }
 }
 
-/// Camada RGBA convertida para YUVA 4:2:0 e recortada às linhas com alfa.
+/// RGBA layer converted to YUVA 4:2:0 and cropped to the rows with alpha.
 pub struct Camada {
     pub y0: usize,
     pub y1: usize,
@@ -169,7 +169,7 @@ pub struct Camada {
 }
 
 impl Camada {
-    /// BT.601; `limitada` = faixa 16–235 (o padrão do montador é faixa cheia, como o vídeo base).
+    /// BT.601; `limitada` = 16–235 range (the assembler's default is full range, like the base video).
     pub fn de_rgba(rgba: &[u8], w: usize, h: usize, limitada: bool) -> Option<Camada> {
         let mut y0 = h;
         let mut y1 = 0;
@@ -248,7 +248,7 @@ impl Camada {
     }
 }
 
-/// Escala + CAS de um quadro inteiro, com buffers reaproveitados.
+/// Scale + CAS of a whole frame, with reused buffers.
 pub struct Processador {
     ey: Escala,
     ec: Escala,
@@ -298,7 +298,7 @@ mod testes {
 
     #[test]
     fn cobrir_recorta_no_centro() {
-        // 16:9 → 9:16: escala pela altura e recorta as laterais
+        // 16:9 → 9:16: scale by height and crop the sides
         let e = Escala::cobrir(1280, 720, 1080, 1920, 1);
         assert_eq!((e.wout, e.hout), (1080, 1920));
     }

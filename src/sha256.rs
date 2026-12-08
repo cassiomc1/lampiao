@@ -1,5 +1,5 @@
-//! SHA-256 (FIPS 180-4) sem dependências, para o recibo dos quadros (`render --hash`): o chamador recebe o hash
-//! do arquivo real e não precisa reler os quadros para refazer recibos.
+//! Dependency-free SHA-256 (FIPS 180-4) for the frame receipt (`render --hash`): the caller gets the hash
+//! of the real file and does not need to re-read the frames to redo receipts.
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -44,7 +44,7 @@ fn block(h: &mut [u32; 8], c: &[u8]) {
     }
 }
 
-/// Hash hexadecimal (minúsculo) dos bytes.
+/// Hexadecimal (lowercase) hash of the bytes.
 pub fn hex(data: &[u8]) -> String {
     let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
     let mut chunks = data.chunks_exact(64);
@@ -63,7 +63,7 @@ pub fn hex(data: &[u8]) -> String {
     h.iter().map(|x| format!("{x:08x}")).collect()
 }
 
-/// Hash do arquivo em disco.
+/// Hash of the file on disk.
 pub fn file_hex(path: &str) -> anyhow::Result<String> {
     Ok(hex(&std::fs::read(path)?))
 }

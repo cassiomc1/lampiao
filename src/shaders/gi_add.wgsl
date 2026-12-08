@@ -1,7 +1,7 @@
-// ---------------------------------------------------------------- soma da luz indireta no HDR (sem tocar no alfa)
+// ---------------------------------------------------------------- adds indirect light to the HDR (alpha untouched)
 @group(0) @binding(0) var t_gi: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;
-@group(0) @binding(2) var<uniform> str: vec4f;   // x = força de post.gi
+@group(0) @binding(2) var<uniform> str: vec4f;   // x = post.gi strength
 
 struct GsOut { @builtin(position) p: vec4f, @location(0) uv: vec2f };
 @vertex

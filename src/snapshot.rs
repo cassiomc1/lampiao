@@ -1,8 +1,8 @@
-//! Ponte do DuMalEngine: converte o `RemoteSceneSnapshot` (Three.js, Y para cima) em `Scene` + `Frame` do lampião
-//! (Z para cima), no lugar do backend `blender_cycles` do colab-renderer (que subia o Blender a cada quadro).
-//! Eixos: Three (x, y, z) → lampião (x, -z, y), o mesmo mapa que o script do Blender usava.
-//! Cobre tudo o que o backend do Blender fazia (câmera, plano de chão, uma forma por objeto) e também o que ele
-//! ignorava: cor/rugosidade/metal/emissão, luzes, lanterna, sol, céu em gradiente e névoa da atmosfera.
+//! DuMalEngine bridge: converts the `RemoteSceneSnapshot` (Three.js, Y up) into Lampião's `Scene` + `Frame`
+//! (Z up), replacing the colab-renderer's `blender_cycles` backend (which launched Blender for every frame).
+//! Axes: Three (x, y, z) → Lampião (x, -z, y), the same map the Blender script used.
+//! Covers everything the Blender backend did (camera, ground plane, one shape per object) and also what it
+//! ignored: color/roughness/metal/emission, lights, flashlight, sun, gradient sky and atmospheric fog.
 use crate::scene::{Frame, Scene};
 use glam::{EulerRot, Mat3, Quat, Vec3};
 use serde::Deserialize;
@@ -176,12 +176,12 @@ pub struct Snapshot {
     pub lights: Vec<Lamp>,
 }
 
-/// Ajustes de saída (os `RenderSettings` do colab-renderer que ainda fazem sentido sem path tracing).
+/// Output settings (the colab-renderer `RenderSettings` that still make sense without path tracing).
 #[derive(Clone, Debug)]
 pub struct Opts {
     pub width: u32,
     pub height: u32,
-    /// o Cycles usava amostras por pixel; aqui só decide a superamostragem (≥2 → renderiza em 2× e reduz)
+    /// Cycles used samples per pixel; here it only decides supersampling (≥2 → renders at 2× and downscales)
     pub samples: u32,
     pub quality: u8,
 }
@@ -191,12 +191,12 @@ impl Default for Opts {
     }
 }
 
-/// Maior que isso o céu/chão deixam de ser só uma borda visível: o horizonte some na névoa.
-const CHAO: f32 = 2000.0;
-/// Chão do terreno do DuMalEngine (mesma cor que o backend CUDA usa).
-const CHAO_COR: [f32; 3] = [0.04, 0.075, 0.05];
-/// Cor da lanterna (a do backend CUDA).
-const LANTERNA: [f32; 3] = [1.0, 0.93, 0.78];
+/// Beyond this the sky/ground are no longer just a visible edge: the horizon fades into the fog.
+const GROUND_SIZE: f32 = 2000.0;
+/// DuMalEngine terrain ground (same color the CUDA backend uses).
+const GROUND_COLOR: [f32; 3] = [0.04, 0.075, 0.05];
+/// Flashlight color (the CUDA backend's).
+const FLASHLIGHT_COLOR: [f32; 3] = [1.0, 0.93, 0.78];
 
 /// Three (x, y, z) → lampião/Blender (x, -z, y).
 fn conv(v: Vec3) -> Vec3 {
@@ -211,7 +211,7 @@ fn srgb_lin(c: f32) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
-/// "#rgb" / "#rrggbb" (sRGB) → linear; ilegível vira cinza como no backend CUDA.
+/// "#rgb" / "#rrggbb" (sRGB) → linear; unreadable becomes gray as in the CUDA backend.
 pub fn hex_linear(s: &str) -> [f32; 3] {
     let h = s.trim().trim_start_matches('#');
     let full: String = if h.len() == 3 { h.chars().flat_map(|c| [c, c]).collect() } else { h.to_string() };
@@ -225,8 +225,8 @@ pub fn hex_linear(s: &str) -> [f32; 3] {
     }
 }
 
-/// Euler XYZ do Three (matriz Rx·Ry·Rz, eixos Y para cima) → Euler XYZ do Blender (Rz·Ry·Rx, Z para cima).
-pub fn rot_three_para_lampiao(r: Vec3) -> [f32; 3] {
+/// Three's XYZ Euler (matrix Rx·Ry·Rz, Y-up axes) → Blender's XYZ Euler (Rz·Ry·Rx, Z up).
+pub fn rot_three_to_lampiao(r: Vec3) -> [f32; 3] {
     let rt = Mat3::from_rotation_x(r.x) * Mat3::from_rotation_y(r.y) * Mat3::from_rotation_z(r.z);
     let c = Mat3::from_cols(Vec3::X, Vec3::Z, -Vec3::Y);
     euler_zyx(Quat::from_mat3(&(c * rt * c.transpose())))
@@ -237,49 +237,49 @@ fn euler_zyx(q: Quat) -> [f32; 3] {
     [x, y, z]
 }
 
-/// Rotação de um objeto cujo -Z local aponta para `d` (convenção das luzes do Blender).
-fn mira(d: Vec3) -> [f32; 3] {
+/// Rotation of an object whose local -Z points at `d` (Blender's light convention).
+fn aim(d: Vec3) -> [f32; 3] {
     euler_zyx(Quat::from_rotation_arc(-Vec3::Z, d.normalize_or_zero().try_normalize().unwrap_or(-Vec3::Z)))
 }
 
-/// Lente (mm, sensor de 36 mm no lado maior) que dá o FOV vertical do Three para esta proporção.
-pub fn lente_mm(fov_v_graus: f32, w: u32, h: u32) -> f32 {
+/// Lens (mm, 36 mm sensor on the long side) giving Three's vertical FOV for this aspect ratio.
+pub fn lens_mm(fov_v_graus: f32, w: u32, h: u32) -> f32 {
     let tv = (fov_v_graus.clamp(1.0, 175.0).to_radians() * 0.5).tan();
     let aspect = w as f32 / h as f32;
     if w >= h { 18.0 / (aspect * tv) } else { 18.0 / tv }
 }
 
-/// Céu do DuMalEngine (gradiente horizonte/zênite/chão + brilho do sol), igual ao do backend CUDA.
-pub struct Ceu {
-    zenite: Vec3,
-    horizonte: Vec3,
-    chao: Vec3,
-    sol: Vec3,
-    /// direção do sol (espaço do lampião)
-    sol_dir: Vec3,
+/// DuMalEngine sky (horizon/zenith/ground gradient + sun glow), the same as the CUDA backend's.
+pub struct Sky {
+    zenith: Vec3,
+    horizon: Vec3,
+    ground: Vec3,
+    sun: Vec3,
+    /// sun direction (Lampião space)
+    sun_dir: Vec3,
 }
 
-impl Ceu {
-    pub fn new(a: &Atmosphere) -> Ceu {
+impl Sky {
+    pub fn new(a: &Atmosphere) -> Sky {
         let v = |s: &str| Vec3::from(hex_linear(s));
         let phi = (90.0 - a.sun_elevation).to_radians();
         let th = a.sun_azimuth.to_radians();
-        let sol3 = Vec3::new(phi.sin() * th.sin(), phi.cos(), phi.sin() * th.cos());
-        Ceu { zenite: v(&a.zenith), horizonte: v(&a.horizon), chao: v(&a.ground), sol: v(&a.sun), sol_dir: conv(sol3.normalize_or_zero()) }
+        let sun3 = Vec3::new(phi.sin() * th.sin(), phi.cos(), phi.sin() * th.cos());
+        Sky { zenith: v(&a.zenith), horizon: v(&a.horizon), ground: v(&a.ground), sun: v(&a.sun), sun_dir: conv(sun3.normalize_or_zero()) }
     }
 
-    /// Radiância numa direção do espaço do lampião (Z para cima).
+    /// Radiance in a direction of Lampião space (Z up).
     pub fn radiancia(&self, d: Vec3) -> Vec3 {
         let y = d.z;
-        let mut s = self.horizonte.lerp(self.zenite, y.max(0.0).sqrt());
+        let mut s = self.horizon.lerp(self.zenith, y.max(0.0).sqrt());
         if y < 0.0 {
-            s = self.horizonte.lerp(self.chao, (-y * 3.0).clamp(0.0, 1.0));
+            s = self.horizon.lerp(self.ground, (-y * 3.0).clamp(0.0, 1.0));
         }
-        let sd = d.dot(self.sol_dir).max(0.0);
-        s + self.sol * (sd.powf(12.0) * 0.45 + sd.powf(220.0) * 1.4)
+        let sd = d.dot(self.sun_dir).max(0.0);
+        s + self.sun * (sd.powf(12.0) * 0.45 + sd.powf(220.0) * 1.4)
     }
 
-    /// Radiância média que a névoa recebe do céu: (E(+Z) + E(-Z)) / 2π, a mesma conta do shader da névoa.
+    /// Mean radiance the fog receives from the sky: (E(+Z) + E(-Z)) / 2π, the same math as the fog shader.
     fn ambiente(&self) -> Vec3 {
         let (n_u, n_v) = (64u32, 32u32);
         let (mut up, mut down) = (Vec3::ZERO, Vec3::ZERO);
@@ -296,7 +296,7 @@ impl Ceu {
         (up + down) / std::f32::consts::TAU
     }
 
-    /// Mapa equiretangular (convenção do lampião, `tex::load_env`) em RGB f32, linha 0 = zênite.
+    /// Equirectangular map (Lampião convention, `tex::load_env`) in RGB f32, row 0 = zenith.
     pub fn mapa(&self, w: u32, h: u32) -> Vec<image::Rgb<f32>> {
         let mut px = Vec::with_capacity((w * h) as usize);
         for y in 0..h {
@@ -311,17 +311,17 @@ impl Ceu {
     }
 }
 
-/// Grava o céu como HDRI (.hdr) para o `world.hdr` da cena.
-pub fn escrever_ceu(path: &str, snap: &Snapshot) -> anyhow::Result<()> {
+/// Writes the sky as an HDRI (.hdr) for the scene's `world.hdr`.
+pub fn write_sky(path: &str, snap: &Snapshot) -> anyhow::Result<()> {
     let (w, h) = (512u32, 256u32);
-    let px = Ceu::new(&snap.atmosphere).mapa(w, h);
+    let px = Sky::new(&snap.atmosphere).mapa(w, h);
     let f = std::io::BufWriter::new(std::fs::File::create(path)?);
     image::codecs::hdr::HdrEncoder::new(f).encode(&px, w as usize, h as usize)?;
     Ok(())
 }
 
-/// Caixa do objeto no espaço do Three: (centro, extensão, rotação Euler do Three).
-/// Com `bounds` (caixa no mundo) a rotação já está dentro dela; sem, vale posição + escala + rotação.
+/// Object box in Three space: (center, extent, Three Euler rotation).
+/// With `bounds` (world box) the rotation is already inside it; without, position + scale + rotation apply.
 fn caixa(o: &Obj) -> (Vec3, Vec3, Vec3) {
     if let (Some(lo), Some(hi)) = (o.bounds_min, o.bounds_max) {
         let (lo, hi) = (lo.three(), hi.three());
@@ -333,11 +333,11 @@ fn caixa(o: &Obj) -> (Vec3, Vec3, Vec3) {
     (o.position.three(), o.scale.three().abs(), o.rotation.three())
 }
 
-/// Monta cena e quadro do lampião. `hdr` é o caminho do céu gravado por `escrever_ceu`.
+/// Builds Lampião's scene and frame. `hdr` is the path of the sky written by `write_sky`.
 pub fn convert(snap: &Snapshot, o: &Opts, hdr: &str) -> anyhow::Result<(Scene, Frame)> {
     let (w, h) = (o.width.max(16), o.height.max(16));
     let a = &snap.atmosphere;
-    let ceu = Ceu::new(a);
+    let sky = Sky::new(a);
     let mut materials = serde_json::Map::new();
     let mut ids: HashMap<String, String> = HashMap::new();
     let mut objs: Vec<Value> = Vec::new();
@@ -353,9 +353,9 @@ pub fn convert(snap: &Snapshot, o: &Opts, hdr: &str) -> anyhow::Result<(Scene, F
         .clone()
     };
 
-    // chão (o backend do Blender também punha um plano na origem)
-    let chao = material(json!({"base": CHAO_COR, "rough": 0.9}));
-    objs.push(json!({"name": "chao", "kind": "mesh", "mesh": {"prim": "plane", "size": [CHAO, CHAO]}, "mat": chao}));
+    // ground (the Blender backend also placed a plane at the origin)
+    let ground = material(json!({"base": GROUND_COLOR, "rough": 0.9}));
+    objs.push(json!({"name": "ground", "kind": "mesh", "mesh": {"prim": "plane", "size": [GROUND_SIZE, GROUND_SIZE]}, "mat": ground}));
 
     for ob in snap.objects.iter().filter(|x| x.visible) {
         let (c3, e3, r3) = caixa(ob);
@@ -376,26 +376,26 @@ pub fn convert(snap: &Snapshot, o: &Opts, hdr: &str) -> anyhow::Result<(Scene, F
         };
         objs.push(json!({
             "name": ob.name, "kind": "mesh", "mesh": mesh, "mat": mat,
-            "loc": arr(conv(c3)), "rot": rot_three_para_lampiao(rot),
+            "loc": arr(conv(c3)), "rot": rot_three_to_lampiao(rot),
         }));
     }
 
-    // sol (a Lua à noite: o backend CUDA levanta a direção abaixo de 0,18 para o chão não ficar preto)
-    let mut luz3 = Vec3::new(ceu.sol_dir.x, ceu.sol_dir.z, -ceu.sol_dir.y); // lampião → Three
-    if luz3.y < 0.18 {
-        luz3.y = 0.28;
-        luz3 = luz3.normalize();
+    // sun (the Moon at night: the CUDA backend raises the direction below 0.18 so the ground is not black)
+    let mut sun3 = Vec3::new(sky.sun_dir.x, sky.sun_dir.z, -sky.sun_dir.y); // lampião → Three
+    if sun3.y < 0.18 {
+        sun3.y = 0.28;
+        sun3 = sun3.normalize();
     }
     objs.push(json!({
-        "name": "sol", "kind": "light", "type": "SUN", "energy": a.sun_intensity.max(0.0),
-        "color": hex_linear(&a.sun), "size": 0.0, "rot": mira(-conv(luz3)),
+        "name": "sun", "kind": "light", "type": "SUN", "energy": a.sun_intensity.max(0.0),
+        "color": hex_linear(&a.sun), "size": 0.0, "rot": aim(-conv(sun3)),
     }));
-    let mut sol_fog = ceu.sol * a.sun_intensity.max(0.0) / (4.0 * std::f32::consts::PI);
+    let mut sun_fog = sky.sun * a.sun_intensity.max(0.0) / (4.0 * std::f32::consts::PI);
 
-    let baixo = Vec3::new(0.0, -1.0, 0.0);
+    let down = Vec3::new(0.0, -1.0, 0.0);
     for l in snap.lights.iter().take(48) {
         let color = hex_linear(&l.color);
-        let dir = conv(l.direction.map(|d| d.three()).filter(|d| d.length_squared() > 0.0).unwrap_or(baixo));
+        let dir = conv(l.direction.map(|d| d.three()).filter(|d| d.length_squared() > 0.0).unwrap_or(down));
         let (tipo, energy, spot) = match l.kind.as_str() {
             "spot" => ("SPOT", l.intensity * 4.0 * std::f32::consts::PI, l.angle * 2.0),
             "directional" => ("SUN", l.intensity, 0.0),
@@ -406,37 +406,37 @@ pub fn convert(snap: &Snapshot, o: &Opts, hdr: &str) -> anyhow::Result<(Scene, F
         }
         objs.push(json!({
             "name": l.name, "kind": "light", "type": tipo, "energy": energy, "color": color, "size": 0.05,
-            "spot": spot.max(0.05), "blend": 0.3, "loc": arr(conv(l.position.three())), "rot": mira(dir),
+            "spot": spot.max(0.05), "blend": 0.3, "loc": arr(conv(l.position.three())), "rot": aim(dir),
         }));
     }
 
     let f = &snap.flashlight;
     if f.enabled && f.intensity > 0.0 {
-        // borda macia como no backend CUDA: cheio até 55% do ângulo, some no ângulo total
+        // soft edge as in the CUDA backend: full up to 55% of the angle, fades out at the full angle
         let (co, ci) = (f.angle.cos(), (f.angle * 0.55).cos());
         let blend = ((ci - co) / (1.0 - co).max(1e-4)).clamp(0.01, 1.0);
         let k = f.intensity * if f.boosted { 2.1 } else { 1.0 };
         objs.push(json!({
-            "name": "lanterna", "kind": "light", "type": "SPOT", "energy": k * 4.0 * std::f32::consts::PI,
-            "color": LANTERNA, "size": 0.03, "spot": (f.angle * 2.0).max(0.05), "blend": blend,
-            "loc": arr(conv(f.position.three())), "rot": mira(conv(f.direction.three())),
+            "name": "flashlight", "kind": "light", "type": "SPOT", "energy": k * 4.0 * std::f32::consts::PI,
+            "color": FLASHLIGHT_COLOR, "size": 0.03, "spot": (f.angle * 2.0).max(0.05), "blend": blend,
+            "loc": arr(conv(f.position.three())), "rot": aim(conv(f.direction.three())),
         }));
     }
 
-    // névoa exponencial do Three → caixa volumétrica em volta da câmera. A cor de espalhamento é normalizada pela
-    // luz que a névoa recebe sem sombra (céu + sol), então fica na `fogColor` e ainda marca feixes e sombras.
+    // Three's exponential fog → a volumetric box around the camera. The scattering color is normalized by the
+    // light the fog receives without shadow (sky + sun), so it stays at `fogColor` and still shows beams and shadows.
     let cam3 = snap.camera.position.three();
     if a.fog_density > 0.0 {
-        let amb = ceu.ambiente() + sol_fog;
-        sol_fog = Vec3::from(hex_linear(&a.fog)) / amb.max(Vec3::splat(1e-3));
+        let amb = sky.ambiente() + sun_fog;
+        sun_fog = Vec3::from(hex_linear(&a.fog)) / amb.max(Vec3::splat(1e-3));
         let far = snap.camera.far.max(50.0);
         let c = conv(cam3);
-        // FogExp2 do Three: T = exp(-(ρd)²); o volume é linear (T = exp(-kd)). k = ρ/2 iguala as duas a d = 0,5/ρ:
-        // de perto fica um pouco mais densa que a do Three, de longe um pouco menos, sem o véu de k = ρ.
+        // Three's FogExp2: T = exp(-(ρd)²); the volume is linear (T = exp(-kd)). k = ρ/2 makes them equal at d = 0.5/ρ:
+        // close up it is a bit denser than Three's, far away a bit thinner, without the veil of k = ρ.
         let k = a.fog_density * 0.5;
         objs.push(json!({
-            "name": "nevoa", "kind": "fog", "size": [far * 2.0, far * 2.0, far], "dens": [k, k],
-            "col": arr(sol_fog.min(Vec3::splat(50.0))), "aniso": 0.0, "noise": 0.0, "loc": [c.x, c.y, far * 0.4],
+            "name": "fog", "kind": "fog", "size": [far * 2.0, far * 2.0, far], "dens": [k, k],
+            "col": arr(sun_fog.min(Vec3::splat(50.0))), "aniso": 0.0, "noise": 0.0, "loc": [c.x, c.y, far * 0.4],
         }));
     }
 
@@ -449,7 +449,7 @@ pub fn convert(snap: &Snapshot, o: &Opts, hdr: &str) -> anyhow::Result<(Scene, F
         "objects": objs,
     }))?;
 
-    let lens = lente_mm(snap.camera.fov, w, h);
+    let lens = lens_mm(snap.camera.fov, w, h);
     let frame: Frame = serde_json::from_value(json!({
         "f": 0, "t": 0.0,
         "cam": {
@@ -471,7 +471,7 @@ mod tests {
     }
 
     #[test]
-    fn cor_hex_vira_linear() {
+    fn hex_color_becomes_linear() {
         assert_eq!(hex_linear("#000000"), [0.0; 3]);
         assert!(hex_linear("#ffffff").iter().all(|v| aprox(*v, 1.0)));
         assert!(hex_linear("#fff").iter().all(|v| aprox(*v, 1.0)));
@@ -481,10 +481,10 @@ mod tests {
     }
 
     #[test]
-    fn lente_volta_ao_fov_do_three() {
-        // 16:9, FOV vertical 60° → lente do sensor de 36 mm no lado maior; reconstruir o FOV tem que dar 60°
+    fn lens_round_trips_to_the_three_fov() {
+        // 16:9, 60° vertical FOV → lens for a 36 mm sensor on the long side; reconstructing the FOV must give 60°
         for (w, h) in [(1280u32, 720u32), (720, 1280), (800, 800)] {
-            let lens = lente_mm(60.0, w, h);
+            let lens = lens_mm(60.0, w, h);
             let half = (18.0 / lens).atan();
             let aspect = w as f32 / h as f32;
             let fovy = if w >= h { 2.0 * (half.tan() / aspect).atan() } else { 2.0 * half };
@@ -497,93 +497,93 @@ mod tests {
         let r = Vec3::new(0.3, 0.5, -0.2);
         let v = Vec3::new(0.4, -1.0, 2.0);
         let rt = Mat3::from_rotation_x(r.x) * Mat3::from_rotation_y(r.y) * Mat3::from_rotation_z(r.z);
-        let esperado = conv(rt * v);
-        let e = rot_three_para_lampiao(r);
-        // mesma conta de `world::local`: Euler XYZ do Blender = Rz·Ry·Rx
+        let expected = conv(rt * v);
+        let e = rot_three_to_lampiao(r);
+        // same math as `world::local`: Blender XYZ Euler = Rz·Ry·Rx
         let q = Quat::from_euler(EulerRot::ZYX, e[2], e[1], e[0]);
         let got = q * conv(v);
-        assert!((got - esperado).length() < 1e-4, "{got:?} vs {esperado:?}");
+        assert!((got - expected).length() < 1e-4, "{got:?} vs {expected:?}");
     }
 
     #[test]
-    fn luz_olha_para_a_direcao_pedida() {
+    fn light_looks_in_the_requested_direction() {
         let d = Vec3::new(0.3, -0.5, -0.8).normalize();
-        let e = mira(d);
+        let e = aim(d);
         let q = Quat::from_euler(EulerRot::ZYX, e[2], e[1], e[0]);
         assert!((q * -Vec3::Z - d).length() < 1e-4);
     }
 
     #[test]
-    fn ceu_tem_zenite_horizonte_e_chao() {
-        let c = Ceu::new(&Atmosphere { sun_elevation: -30.0, ..Default::default() });
+    fn sky_has_zenith_horizon_and_ground() {
+        let c = Sky::new(&Atmosphere { sun_elevation: -30.0, ..Default::default() });
         let (z, hz, ch) = (c.radiancia(Vec3::Z), c.radiancia(Vec3::X), c.radiancia(-Vec3::Z));
         assert!((z - Vec3::from(hex_linear("#0b162a"))).length() < 0.02);
         assert!((hz - Vec3::from(hex_linear("#364d68"))).length() < 0.02);
         assert!((ch - Vec3::from(hex_linear("#0c131d"))).length() < 0.02);
-        // sol perto do horizonte clareia a sua direção
-        let s = Ceu::new(&Atmosphere { sun_elevation: 6.0, sun_azimuth: 0.0, ..Default::default() });
+        // a sun near the horizon brightens its direction
+        let s = Sky::new(&Atmosphere { sun_elevation: 6.0, sun_azimuth: 0.0, ..Default::default() });
         assert!(s.radiancia(conv(Vec3::new(0.0, 0.1, 1.0).normalize())).x > hz.x * 2.0);
     }
 
     #[test]
-    fn snapshot_vira_cena_do_lampiao() {
+    fn snapshot_becomes_a_lampiao_scene() {
         let snap: Snapshot = serde_json::from_str(
             r##"{
               "camera": {"position": {"x": 1, "y": 2, "z": 3}, "target": {"x": 0, "y": 2, "z": 0}, "fov": 50},
               "objects": [
-                {"id": "1", "name": "caixa", "kind": "box", "boundsMin": {"x": 0, "y": 0, "z": 0}, "boundsMax": {"x": 2, "y": 4, "z": 6}, "color": "#ff0000"},
-                {"id": "2", "name": "bola", "kind": "sphere", "position": {"x": 1, "y": 1, "z": 1}, "scale": {"x": 2, "y": 2, "z": 2}},
-                {"id": "3", "name": "oculto", "visible": false}
+                {"id": "1", "name": "box", "kind": "box", "boundsMin": {"x": 0, "y": 0, "z": 0}, "boundsMax": {"x": 2, "y": 4, "z": 6}, "color": "#ff0000"},
+                {"id": "2", "name": "ball", "kind": "sphere", "position": {"x": 1, "y": 1, "z": 1}, "scale": {"x": 2, "y": 2, "z": 2}},
+                {"id": "3", "name": "hidden", "visible": false}
               ],
-              "lights": [{"name": "poste", "kind": "point", "position": {"x": 0, "y": 3, "z": 0}, "intensity": 10}]
+              "lights": [{"name": "lamp_post", "kind": "point", "position": {"x": 0, "y": 3, "z": 0}, "intensity": 10}]
             }"##,
         )
         .unwrap();
-        let (sc, f) = convert(&snap, &Opts { width: 640, height: 360, samples: 1, quality: 90 }, "ceu.hdr").unwrap();
+        let (sc, f) = convert(&snap, &Opts { width: 640, height: 360, samples: 1, quality: 90 }, "sky.hdr").unwrap();
         assert_eq!((sc.width, sc.height, sc.ss, sc.quality), (640, 360, 1, 90));
         let cam = f.cam.unwrap();
         assert_eq!(cam.pos, [1.0, -3.0, 2.0]); // Three (1,2,3) → (x, -z, y)
         assert_eq!(cam.target, [0.0, 0.0, 2.0]);
-        let nomes: Vec<&str> = sc.objects.iter().map(|o| o.name.as_str()).collect();
-        assert_eq!(nomes[..3], ["chao", "caixa", "bola"]);
-        assert!(!nomes.contains(&"oculto"));
-        assert!(nomes.contains(&"sol") && nomes.contains(&"poste") && nomes.contains(&"lanterna") && nomes.contains(&"nevoa"));
-        // caixa por limites: centro (1,2,3)→(1,-3,2), extensão (2,4,6)→(2,6,4)
+        let names: Vec<&str> = sc.objects.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(names[..3], ["ground", "box", "ball"]);
+        assert!(!names.contains(&"oculto"));
+        assert!(names.contains(&"sun") && names.contains(&"lamp_post") && names.contains(&"flashlight") && names.contains(&"fog"));
+        // box from bounds: center (1,2,3)→(1,-3,2), extent (2,4,6)→(2,6,4)
         let caixa = &sc.objects[1];
         assert_eq!(caixa.loc, [1.0, -3.0, 2.0]);
         match &caixa.kind {
             Kind::Mesh { mesh: Prim::Box { size }, .. } => assert_eq!(*size, [2.0, 6.0, 4.0]),
-            k => panic!("esperava caixa, veio {k:?}"),
+            k => panic!("expected a box, got {k:?}"),
         }
         match &sc.objects[2].kind {
             Kind::Mesh { mesh: Prim::Sphere { r, .. }, .. } => assert!(aprox(*r, 1.0)),
-            k => panic!("esperava esfera, veio {k:?}"),
+            k => panic!("expected a sphere, got {k:?}"),
         }
-        // vermelho sRGB #ff0000 → linear (1,0,0) no material da caixa
+        // sRGB red #ff0000 → linear (1,0,0) in the box material
         let Kind::Mesh { mat: Some(m), .. } = &caixa.kind else { panic!() };
         let base = sc.materials[m].base;
         assert!(aprox(base[0], 1.0) && aprox(base[1], 0.0) && aprox(base[2], 0.0), "{base:?}");
     }
 
     #[test]
-    fn sem_lanterna_nem_nevoa_nao_cria_esses_objetos() {
+    fn no_flashlight_or_fog_creates_neither_object() {
         let snap: Snapshot = serde_json::from_str(r#"{"flashlight": {"enabled": false}, "atmosphere": {"fogDensity": 0}}"#).unwrap();
-        let (sc, _) = convert(&snap, &Opts::default(), "ceu.hdr").unwrap();
-        let nomes: Vec<&str> = sc.objects.iter().map(|o| o.name.as_str()).collect();
-        assert_eq!(nomes, ["chao", "sol"]);
+        let (sc, _) = convert(&snap, &Opts::default(), "sky.hdr").unwrap();
+        let names: Vec<&str> = sc.objects.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(names, ["ground", "sun"]);
     }
 
     #[test]
-    fn ceu_gravado_e_lido_de_volta() {
+    fn sky_written_and_read_back() {
         let snap = Snapshot::default();
-        let p = std::env::temp_dir().join(format!("lampiao-ceu-test-{}.hdr", std::process::id()));
-        escrever_ceu(p.to_str().unwrap(), &snap).unwrap();
+        let p = std::env::temp_dir().join(format!("lampiao-sky-test-{}.hdr", std::process::id()));
+        write_sky(p.to_str().unwrap(), &snap).unwrap();
         let img = image::open(&p).unwrap().to_rgb32f();
         let _ = std::fs::remove_file(&p);
         assert_eq!(img.dimensions(), (512, 256));
-        // linha de cima = zênite
+        // top row = zenith
         let top = img.get_pixel(0, 0).0;
-        let z = Ceu::new(&snap.atmosphere).radiancia(Vec3::Z);
+        let z = Sky::new(&snap.atmosphere).radiancia(Vec3::Z);
         assert!((top[2] - z.z).abs() < 0.01 + z.z * 0.05, "{top:?} vs {z:?}");
     }
 }

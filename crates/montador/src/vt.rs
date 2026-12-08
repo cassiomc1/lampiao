@@ -1,4 +1,4 @@
-//! Decodificação e codificação H.264 via VideoToolbox, em planos YUV 4:2:0 full range (420f).
+//! H.264 decoding and encoding via VideoToolbox, in full-range YUV 4:2:0 planes (420f).
 
 use crate::apple::*;
 use crate::demux::VideoMp4;
@@ -45,8 +45,8 @@ extern "C" fn cb_dec(refcon: *mut c_void, _src: *mut c_void, st: OSStatus, _flag
     }
 }
 
-/// Decodifica o clipe inteiro e entrega os quadros em ordem de apresentação, um a um, a `f`.
-/// Para após `max` quadros; se o clipe tiver menos, repete o último (como `tpad=stop_mode=clone`).
+/// Decodes the whole clip and hands the frames to `f` one by one, in presentation order.
+/// Stops after `max` frames; if the clip has fewer, repeats the last one (like `tpad=stop_mode=clone`).
 pub fn decodificar(path: &str, max: usize, mut f: impl FnMut(Quadro) -> Result<()>) -> Result<usize> {
     let mp4 = VideoMp4::abrir(path)?;
     let mut ptrs: Vec<*const u8> = Vec::new();
@@ -60,7 +60,7 @@ pub fn decodificar(path: &str, max: usize, mut f: impl FnMut(Quadro) -> Result<(
     let mut ultimo: Option<Quadro> = None;
     unsafe {
         let mut fmt: CMFormatDescriptionRef = std::ptr::null();
-        ok(CMVideoFormatDescriptionCreateFromH264ParameterSets(std::ptr::null(), ptrs.len(), ptrs.as_ptr(), tams.as_ptr(), mp4.nal_len as i32, &mut fmt), "formato H.264")?;
+        ok(CMVideoFormatDescriptionCreateFromH264ParameterSets(std::ptr::null(), ptrs.len(), ptrs.as_ptr(), tams.as_ptr(), mp4.nal_len as i32, &mut fmt), "H.264 format")?;
         let attrs = CfDict::new();
         attrs.set_i32(kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange as i32);
         let rec = VTDecompressionOutputCallbackRecord { callback: cb_dec, refcon: &*estado as *const _ as *mut c_void };
@@ -93,12 +93,12 @@ pub fn decodificar(path: &str, max: usize, mut f: impl FnMut(Quadro) -> Result<(
             if st != 0 { resultado = Err(anyhow::anyhow!("decodificando: OSStatus {st}")); break; }
             let novos: Vec<(i64, Quadro)> = {
                 let mut e = estado.lock().unwrap();
-                if let Some(er) = e.erro { resultado = Err(anyhow::anyhow!("decodificador: OSStatus {er}")); }
+                if let Some(er) = e.erro { resultado = Err(anyhow::anyhow!("decoder: OSStatus {er}")); }
                 std::mem::take(&mut e.saida)
             };
             if resultado.is_err() { break; }
             for (p, q) in novos { fila.insert(p, q); }
-            // profundidade de reordenação: B-frames do x264 cabem em 4
+            // reorder depth: x264 B-frames fit in 4
             while fila.len() > 4 {
                 let (_, q) = fila.pop_first().unwrap();
                 emite(q, &mut emitidos, &mut ultimo)?;
@@ -111,7 +111,7 @@ pub fn decodificar(path: &str, max: usize, mut f: impl FnMut(Quadro) -> Result<(
         resultado?;
         for (p, q) in std::mem::take(&mut estado.lock().unwrap().saida) { fila.insert(p, q); }
         while let Some((_, q)) = fila.pop_first() { emite(q, &mut emitidos, &mut ultimo)?; }
-        let Some(u) = ultimo else { bail!("{path}: nenhum quadro decodificado") };
+        let Some(u) = ultimo else { bail!("{path}: no frame decoded") };
         while emitidos < max {
             f(u.clone())?;
             emitidos += 1;
@@ -213,10 +213,10 @@ impl Codificador {
     }
 
     pub fn enviar(&mut self, q: &Quadro) -> Result<()> {
-        if q.w != self.w || q.h != self.h { bail!("quadro {}x{} ≠ {}x{}", q.w, q.h, self.w, self.h); }
+        if q.w != self.w || q.h != self.h { bail!("frame {}x{} ≠ {}x{}", q.w, q.h, self.w, self.h); }
         unsafe {
             let pool = VTCompressionSessionGetPixelBufferPool(self.sess);
-            if pool.is_null() { bail!("sem pool de pixel buffer do VideoToolbox"); }
+            if pool.is_null() { bail!("no VideoToolbox pixel buffer pool"); }
             let mut pb: CVPixelBufferRef = std::ptr::null();
             if CVPixelBufferPoolCreatePixelBuffer(std::ptr::null(), pool, &mut pb) != 0 { bail!("CVPixelBufferPoolCreatePixelBuffer"); }
             CVPixelBufferLockBaseAddress(pb, 0);
@@ -243,7 +243,7 @@ impl Codificador {
             ok(st, "VTCompressionSessionEncodeFrame")?;
         }
         self.n += 1;
-        if let Some(er) = self.estado.lock().unwrap().erro { bail!("codificador: OSStatus {er}"); }
+        if let Some(er) = self.estado.lock().unwrap().erro { bail!("encoder: OSStatus {er}"); }
         Ok(())
     }
 
@@ -254,8 +254,8 @@ impl Codificador {
             CFRelease(self.sess);
         }
         let mut e = self.estado.lock().unwrap();
-        if let Some(er) = e.erro { bail!("codificador: OSStatus {er}"); }
-        if e.saida.len() as i64 != self.n { bail!("codificador devolveu {} de {} quadros", e.saida.len(), self.n); }
+        if let Some(er) = e.erro { bail!("encoder: OSStatus {er}"); }
+        if e.saida.len() as i64 != self.n { bail!("encoder returned {} of {} frames", e.saida.len(), self.n); }
         Ok(SaidaH264 { amostras: std::mem::take(&mut e.saida), sps: std::mem::take(&mut e.sps), pps: std::mem::take(&mut e.pps) })
     }
 }

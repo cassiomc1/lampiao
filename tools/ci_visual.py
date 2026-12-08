@@ -62,12 +62,12 @@ def inputs(src):
     scene = json.loads((src / "scene.json").read_text())
     frames = [json.loads(line) for line in (src / "frames.jsonl").read_text().splitlines() if line.strip()]
     if not frames:
-        raise ValueError("frames.jsonl vazio")
+        raise ValueError("empty frames.jsonl")
     # Only self-contained fixtures: external dependencies are not covered by the
     # per-fixture tracked-file hash. Never silently compare different assets.
     for value in strings([scene, frames]):
         if value.startswith(("/", "~", "file:", "http:", "https:")) or ".." in Path(value).parts:
-            raise ValueError(f"dependência/caminho externo não suportado: {value}")
+            raise ValueError(f"unsupported external dependency/path: {value}")
     return scene, frames
 
 
@@ -82,14 +82,14 @@ def compare(label, left, right, report):
                    for name in sorted(a.keys() | b.keys()) if a.get(name) != b.get(name)}
     report["comparisons"].append({"label": label, "files": len(a), "diff": differences})
     if not a or not b:
-        raise ValueError(f"{label}: nenhum artefato comparável")
+        raise ValueError(f"{label}: no comparable artifact")
     if differences:
-        raise ValueError(f"{label}: {len(differences)} arquivo(s) diferente(s); veja report.json e outputs")
+        raise ValueError(f"{label}: {len(differences)} differing file(s); see report.json and outputs")
 
 
 def run(binary, src, out, cache, min_images=1):
-    # Reescrever do zero: o inventário comparado tem de vir só desta execução, nunca de
-    # restos de uma execução anterior na mesma pasta de artefatos.
+    # Rewrite from scratch: the compared inventory must come from this run only, never from
+    # leftovers of a previous run in the same artifacts folder.
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     env = dict(os.environ, LAMPIAO_SHADOW_CACHE=str(cache))
@@ -102,29 +102,29 @@ def run(binary, src, out, cache, min_images=1):
             stdout=stdout, stderr=stderr, timeout=900,
         )
     if result.returncode:
-        raise ValueError(f"render falhou ({result.returncode}): {out}")
+        raise ValueError(f"render failed ({result.returncode}): {out}")
     images = [p for p in out.rglob("*") if p.is_file() and p.suffix.lower() in IMAGES]
     if len(images) < min_images or any(p.stat().st_size == 0 for p in images):
-        raise ValueError(f"saída vazia/incompleta: {out} ({len(images)} imagens)")
+        raise ValueError(f"empty/incomplete output: {out} ({len(images)} images)")
 
 
 class DriverLimitation(Exception):
-    """Os dois binários falham do mesmo jeito neste driver: ausência de suporte, não regressão."""
+    """Both binaries fail the same way on this driver: missing support, not a regression."""
 
 
 def signature(message, out):
-    # A última linha útil do stderr do render: o motivo do pânico do wgpu diz mais que o
-    # código de saída, e a dica de backtrace nunca é a causa (é sempre a última linha).
+    # The last useful stderr line of the render: wgpu's panic reason says more than the
+    # exit code, and the backtrace hint is never the cause (it is always the last line).
     try:
         lines = [x.strip() for x in (out / "stderr.log").read_text(errors="replace").splitlines() if x.strip()]
     except OSError:
         lines = []
     lines = [x for x in lines if not x.startswith(("note: run with", "Caused by:"))]
-    return f"{message} | {lines[-1] if lines else 'sem stderr'}"
+    return f"{message} | {lines[-1] if lines else 'no stderr'}"
 
 
 def classify(base_error, head_error):
-    """Tabela de decisão do par de execuções: o que é limitação do driver e o que é código."""
+    """Decision table for the pair of runs: what is a driver limitation and what is code."""
     if base_error and head_error:
         return "unsupported"
     if base_error:
@@ -135,8 +135,8 @@ def classify(base_error, head_error):
 
 
 def executed(binary, src, out, cache, min_images=1):
-    # O motivo em vez de estourar: é preciso distinguir "quebrou só na head" (regressão)
-    # de "quebrou nos dois" (o driver não chega a renderizar esta cena).
+    # The reason instead of raising: "broke only in the head" (regression) must be told apart
+    # from "broke in both" (the driver cannot render this scene at all).
     try:
         run(binary, src, out, cache, min_images)
         return None
@@ -157,7 +157,7 @@ def main():
             operation()
         except DriverLimitation as error:
             report["unsupported"][label] = str(error)
-            print(f"SEM SUPORTE {label}: {error}", flush=True)
+            print(f"UNSUPPORTED {label}: {error}", flush=True)
         except Exception as error:
             message = f"{label}: {error}"
             report["errors"].append(message)
@@ -174,7 +174,7 @@ def main():
             probe.check_returncode()
             gpu = json.loads(probe.stdout)["gpu"]
             if "Vulkan" not in gpu or not any(x in gpu.lower() for x in ("llvmpipe", "lavapipe")):
-                raise ValueError(f"{label}: lavapipe Vulkan esperado, recebido {gpu}")
+                raise ValueError(f"{label}: expected lavapipe Vulkan, got {gpu}")
             adapters.append(gpu)
         if adapters[0] != adapters[1]:
             raise ValueError(f"drivers diferentes: {adapters}")
@@ -182,7 +182,7 @@ def main():
         base, head = fixtures(args.base_root), fixtures(args.head_root)
         for name in sorted(base.keys() | head.keys()):
             if name not in base or name not in head or base[name] != head[name]:
-                report["excluded"][name] = "fixture adicionada/removida/alterada entre base e head"
+                report["excluded"][name] = "fixture added/removed/changed between base and head"
                 continue
             try:
                 inputs(args.head_root / "tests/golden" / name)
@@ -191,9 +191,9 @@ def main():
                 continue
             report["selected"].append(name)
         for name, reason in report["excluded"].items():
-            print(f"EXCLUÍDA {name}: {reason}", flush=True)
+            print(f"EXCLUDED {name}: {reason}", flush=True)
         if not report["selected"]:
-            raise ValueError("nenhuma fixture comum inalterada elegível")
+            raise ValueError("no eligible unchanged common fixture")
 
         with tempfile.TemporaryDirectory(prefix="lampiao-visual-") as temporary:
             work = Path(temporary)
@@ -212,14 +212,14 @@ def main():
                     head_error = executed(args.head_bin, src, outputs / "head-off", 0)
                     verdict = classify(base_error, head_error)
                     if verdict == "unsupported":
-                        raise DriverLimitation(f"render falha nos dois binários neste driver — {base_error}")
+                        raise DriverLimitation(f"render fails in both binaries on this driver — {base_error}")
                     if verdict == "base-only":
-                        # a head conserta a fixture neste driver: nada a comparar, mas fica registrado
+                        # the head fixes the fixture on this driver: nothing to compare, but it is recorded
                         report["fixed"][name] = base_error
-                        print(f"CORRIGIDA {name}: só a base falhou — {base_error}", flush=True)
+                        print(f"FIXED {name}: only the base failed — {base_error}", flush=True)
                         return
                     if verdict == "head-only":
-                        raise ValueError(f"REGRESSÃO: só a HEAD falhou: {head_error}")
+                        raise ValueError(f"REGRESSION: only the HEAD failed: {head_error}")
                     compare(name, outputs / "base-off", outputs / "head-off", report)
 
                 attempt(name, golden)
@@ -233,7 +233,7 @@ def main():
                 return post.get("engine", "raster") != "path" and not post.get("aov")
             raster = [name for name in report["selected"] if raster_only(work / name)]
             if not raster:
-                raise ValueError("nenhuma fixture raster para testar cache")
+                raise ValueError("no raster fixture to test the cache")
             source = work / ("basico" if "basico" in raster else raster[0])
             scene, _ = inputs(source)
             scene.pop("anim", None)
@@ -245,27 +245,27 @@ def main():
             def cache_test():
                 # Fail rather than claiming cache coverage on a head without the switch.
                 if not any("LAMPIAO_SHADOW_CACHE" in p.read_text() for p in (args.head_root / "src").rglob("*.rs")):
-                    raise ValueError("head não implementa LAMPIAO_SHADOW_CACHE")
+                    raise ValueError("head does not implement LAMPIAO_SHADOW_CACHE")
                 off = executed(args.head_bin, source, cache_out / "off", 0, min_images=3)
                 on = executed(args.head_bin, source, cache_out / "on", 1, min_images=3)
                 verdict = classify(off, on)
                 if verdict == "unsupported":
-                    raise DriverLimitation(f"cache off/on não renderiza neste driver — {off}")
+                    raise DriverLimitation(f"cache off/on does not render on this driver — {off}")
                 if verdict != "compare":
-                    raise ValueError(f"cache off/on divergiu ao renderizar: {off or on}")
+                    raise ValueError(f"cache off/on diverged while rendering: {off or on}")
                 compare("head cache off/on (3 frames)", cache_out / "off", cache_out / "on", report)
 
             attempt("cache", cache_test)
             if not report["comparisons"]:
-                raise ValueError("nenhuma comparação efetiva: tudo foi excluído ou está sem suporte no driver")
+                raise ValueError("no effective comparison: everything was excluded or is unsupported on the driver")
     except Exception as error:
         report["errors"].append(str(error))
-        print(f"ERRO: {error}", flush=True)
+        print(f"ERROR: {error}", flush=True)
     finally:
         (args.artifacts / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
-    print(f"{len(report['selected'])} fixtures selecionadas; {len(report['comparisons'])} comparações; "
-          f"{len(report['unsupported'])} sem suporte no driver; {len(report['fixed'])} corrigidas; "
-          f"{len(report['errors'])} erros", flush=True)
+    print(f"{len(report['selected'])} fixtures selected; {len(report['comparisons'])} comparisons; "
+          f"{len(report['unsupported'])} unsupported on the driver; {len(report['fixed'])} fixed; "
+          f"{len(report['errors'])} errors", flush=True)
     return 1 if report["errors"] else 0
 
 

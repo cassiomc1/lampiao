@@ -1,5 +1,5 @@
-//! Motor "path" (como o Cycles): path tracing em compute shader (WGSL) sobre uma BVH montada na CPU.
-//! Funciona em qualquer GPU do wgpu (Metal/Vulkan), sem ray query: a travessia é feita no próprio shader.
+//! "path" engine (like Cycles): path tracing in a compute shader (WGSL) over a BVH built on the CPU.
+//! Works on any wgpu GPU (Metal/Vulkan), without ray query: the traversal is done in the shader itself.
 use crate::geom::Vertex;
 use crate::gpu::{FogU, Gpu, Instance, LightU, MatU, MAX_FOGS};
 use glam::{Mat3, Mat4, Vec3};
@@ -9,14 +9,14 @@ pub const F_CAM: u32 = 1;
 pub const F_SHADOW: u32 = 2;
 pub const F_HOLDOUT: u32 = 4;
 pub const F_SHADOW_CATCHER: u32 = 8;
-/// lado de cada camada do arranjo de texturas do path tracer
+/// side of each layer of the path tracer's texture array
 pub const TEX_SIDE: u32 = 1024;
-/// Classes de tamanho do path: TEX_SIDE << c (1024, 2048, 4096, 8192); cada uma é um arranjo próprio
+/// Path size classes: TEX_SIDE << c (1024, 2048, 4096, 8192); each one is its own array
 pub const TEX_CLASSES: u32 = 4;
-/// Teto da memória de texturas do path (com mips); acima dele as maiores descem de classe
+/// Path texture memory cap (with mips); above it the largest ones drop a class
 const TEX_BUDGET: u64 = 3 << 30;
 
-/// Menor classe que guarda a imagem sem reduzi-la (imagens menores que TEX_SIDE ficam na classe 0)
+/// Smallest class that holds the image without downscaling (images smaller than TEX_SIDE stay in class 0)
 pub fn tex_class(w: u32, h: u32, max_class: u32) -> u32 {
     let m = w.max(h).max(1);
     let mut c = 0;
@@ -26,7 +26,7 @@ pub fn tex_class(w: u32, h: u32, max_class: u32) -> u32 {
     c
 }
 
-/// Bytes de uma camada da classe c com todos os mips (≈ 4/3 do nível 0)
+/// Bytes of a class-c layer with all mips (≈ 4/3 of level 0)
 fn class_bytes(c: u32) -> u64 {
     let s = (TEX_SIDE << c) as u64;
     s * s * 4 * 4 / 3
@@ -62,9 +62,9 @@ pub struct Att {
     pub o1: [f32; 4],
     pub o2: [f32; 4],
     pub on: [f32; 4],
-    /// x: índice do objeto (passe `object`)
+    /// x: object index (`object` pass)
     pub x: [f32; 4],
-    /// coordenada "generated" de cada vértice (nós de material)
+    /// "generated" coordinate of each vertex (material nodes)
     pub g0: [f32; 4],
     pub g1: [f32; 4],
     pub g2: [f32; 4],
@@ -81,29 +81,29 @@ pub struct PtU {
     pub cam_bg: [f32; 4],
     pub prm: [f32; 4],
     pub prm2: [f32; 4],
-    /// borrão de movimento: olho e alvo na abertura e no fechamento do obturador (w de mb0 = 1 liga; w de mb1 =
-    /// duração do obturador em s)
+    /// motion blur: eye and target at shutter open and close (w of mb0 = 1 enables it; w of mb1 =
+    /// shutter duration in s)
     pub mb0: [f32; 4],
     pub mb1: [f32; 4],
     pub mb2: [f32; 4],
     pub mb3: [f32; 4],
-    /// contorno de tinta: cor, w = limiar (0 = sem contorno)
+    /// ink outline: color, w = threshold (0 = no outline)
     pub ink: [f32; 4],
-    /// caixas de névoa/volume (mesmo formato do raster; quantidade em `dawn[3]`)
+    /// fog/volume boxes (same format as raster; count in `dawn[3]`)
     pub fogs: [FogU; MAX_FOGS],
-    /// projeção da câmera: x = 0 perspectiva, 1 equirectangular, 2 fisheye (y = meio fov, rad)
+    /// camera projection: x = 0 perspective, 1 equirectangular, 2 fisheye (y = half fov, rad)
     pub proj: [f32; 4],
 }
 
-/// Um triângulo no mundo, antes da BVH.
+/// A triangle in world space, before the BVH.
 pub struct Tri {
     pub p: [Vec3; 3],
     pub att: Att,
-    /// borrão de movimento: posição na abertura do obturador menos `p` (que é a do fechamento)
+    /// motion blur: position at shutter open minus `p` (which is the one at close)
     pub d: Option<[Vec3; 3]>,
 }
 
-/// Um pedaço de geometria para o path tracer: faixa de índices + instâncias (as mesmas do raster).
+/// A piece of geometry for the path tracer: index range + instances (the same as raster).
 pub struct Piece {
     pub first_index: u32,
     pub index_count: u32,
@@ -113,16 +113,16 @@ pub struct Piece {
     pub shadow: bool,
     pub holdout: bool,
     pub shadow_catcher: bool,
-    /// grupo de light linking (0 = padrão/sem grupo)
+    /// light linking group (0 = default/no group)
     pub light_group: u32,
-    /// objeto dono (u32::MAX = lote estático fundido: o dono vem de `tri_obj`)
+    /// owner object (u32::MAX = merged static batch: the owner comes from `tri_obj`)
     pub obj: u32,
-    /// borrão de movimento: matriz que leva a posição do fechamento à da abertura do obturador
+    /// motion blur: matrix taking the position at shutter close to the one at open
     pub mot: Option<Mat4>,
 }
 
-/// Junta os triângulos de todos os pedaços, no mundo. `tri_obj[t]` = objeto do triângulo t do buffer de índices
-/// (u32::MAX quando o dono é o do pedaço).
+/// Gathers the triangles of all pieces, in world space. `tri_obj[t]` = object of triangle t of the index buffer
+/// (u32::MAX when the owner is the piece's).
 pub fn gather(verts: &[Vertex], idx: &[u32], tri_obj: &[u32], inst: &[Instance], pieces: &[Piece]) -> Vec<Tri> {
     let mut out = Vec::new();
     for pc in pieces {
@@ -173,7 +173,7 @@ pub fn gather(verts: &[Vertex], idx: &[u32], tri_obj: &[u32], inst: &[Instance],
     out
 }
 
-/// BVH binária por SAH com caixas (12 baldes por eixo). Devolve os nós e a ordem final dos triângulos.
+/// Binary SAH BVH with boxes (12 buckets per axis). Returns the nodes and the final triangle order.
 pub fn build_bvh(tris: &[Tri]) -> (Vec<Node>, Vec<u32>) {
     let n = tris.len();
     let mut order: Vec<u32> = (0..n as u32).collect();
@@ -181,7 +181,7 @@ pub fn build_bvh(tris: &[Tri]) -> (Vec<Node>, Vec<u32>) {
         return (Vec::new(), order);
     }
     let bb: Vec<(Vec3, Vec3, Vec3)> = if n >= 4096 {
-        // cálculo paralelo de bounding boxes (item 7.6) mantendo ordem determinística
+        // parallel bounding box computation keeping a deterministic order
         let nt = std::thread::available_parallelism().map(|x| x.get()).unwrap_or(4).min(8);
         let chunk = n.div_ceil(nt);
         let mut parts: Vec<Vec<(Vec3, Vec3, Vec3)>> = vec![Vec::new(); nt];
@@ -213,7 +213,7 @@ pub fn build_bvh(tris: &[Tri]) -> (Vec<Node>, Vec<u32>) {
             .map(|t| {
                 let mut lo = t.p[0].min(t.p[1]).min(t.p[2]);
                 let mut hi = t.p[0].max(t.p[1]).max(t.p[2]);
-                // em movimento: a caixa cobre o triângulo durante todo o obturador (o caminho é linear)
+                // moving: the box covers the triangle during the whole shutter (the path is linear)
                 if let Some(d) = t.d {
                     for j in 0..3 {
                         lo = lo.min(t.p[j] + d[j]);
@@ -226,7 +226,7 @@ pub fn build_bvh(tris: &[Tri]) -> (Vec<Node>, Vec<u32>) {
     };
     let mut nodes: Vec<Node> = Vec::with_capacity(2 * n / 2 + 1);
     nodes.push(Node::default());
-    // (nó, início, fim)
+    // (node, start, end)
     let mut stack = vec![(0usize, 0usize, n)];
     const BINS: usize = 12;
     let area = |lo: Vec3, hi: Vec3| {
@@ -251,7 +251,7 @@ pub fn build_bvh(tris: &[Tri]) -> (Vec<Node>, Vec<u32>) {
             leaf(&mut nodes);
             continue;
         }
-        // melhor corte por SAH
+        // best SAH split
         let ext = chi - clo;
         let mut best = (f32::MAX, 0usize, 0usize);
         for ax in 0..3 {
@@ -295,7 +295,7 @@ pub fn build_bvh(tris: &[Tri]) -> (Vec<Node>, Vec<u32>) {
         if best.0 == f32::MAX || (cnt <= 4 && best.0 >= leaf_cost) {
             if cnt <= 8 || best.0 == f32::MAX {
                 if best.0 == f32::MAX && cnt > 8 {
-                    // centros iguais: divide ao meio
+                    // equal centers: split in half
                     let mid = s + cnt / 2;
                     let l = nodes.len();
                     nodes.push(Node::default());
@@ -337,7 +337,7 @@ pub fn build_bvh(tris: &[Tri]) -> (Vec<Node>, Vec<u32>) {
     (nodes, order)
 }
 
-/// Imagem RGBA8 em CPU (cor/emissão/metal-rugosidade) a pôr no arranjo de texturas.
+/// CPU RGBA8 image (color/emission/metal-roughness) to put into the texture array.
 pub struct Img {
     pub w: u32,
     pub h: u32,
@@ -345,10 +345,10 @@ pub struct Img {
     pub srgb: bool,
 }
 
-/// Redimensiona para lado²: média da área de origem ao reduzir (sem serrilhar), bilinear ao ampliar (sem
-/// degraus, que achatariam a derivada do relevo). Os bytes ficam como estão; a cor sRGB é decodificada no shader.
-/// Níveis de mip de uma camada (lado² → 1²), média 2×2; camadas sRGB são decodificadas antes da média e
-/// codificadas de novo (média nos bytes sRGB escureceria texturas contrastadas de longe). Alfa é sempre linear.
+/// Resizes to side²: area average when downscaling (no aliasing), bilinear when upscaling (no
+/// steps, which would flatten the bump derivative). The bytes stay as they are; sRGB color is decoded in the shader.
+/// Mip levels of a layer (side² → 1²), 2×2 mean; sRGB layers are decoded before averaging and
+/// encoded again (averaging sRGB bytes would darken contrasty textures from afar). Alpha is always linear.
 pub fn layer_mips(base: Vec<u8>, side: u32, srgb: bool) -> Vec<Vec<u8>> {
     let dec: Vec<f32> = (0..256)
         .map(|i| {
@@ -393,7 +393,7 @@ pub fn to_layer(im: &Img, side: u32) -> Vec<u8> {
     let (iw, ih) = (im.w.max(1) as u64, im.h.max(1) as u64);
     let mut out = vec![0u8; (s * s * 4) as usize];
     if iw < s || ih < s {
-        // bilinear com repetição (as texturas repetem em u; em v o efeito na borda é desprezível)
+        // bilinear with wrapping (textures repeat in u; in v the border effect is negligible)
         let at = |x: i64, y: i64, c: usize| im.rgba[((y.rem_euclid(ih as i64) as u64 * iw + x.rem_euclid(iw as i64) as u64) * 4) as usize + c] as f32;
         for y in 0..s {
             let fy = (y as f32 + 0.5) * ih as f32 / s as f32 - 0.5;
@@ -444,11 +444,11 @@ pub struct Pt {
     nodes: Option<wgpu::Buffer>,
     tpos: Option<wgpu::Buffer>,
     tdel: Option<wgpu::Buffer>,
-    /// entradas animadas dos grafos de nós (reescritas a cada quadro)
+    /// animated inputs of the node graphs (rewritten every frame)
     ngp: wgpu::Buffer,
-    /// CDF 2D do HDRI/céu para amostragem de importância
+    /// 2D CDF of the HDRI/sky for importance sampling
     env_cdf: wgpu::Buffer,
-    /// triângulos emissivos para NEE + MIS (`[n, total_flux, 0, 0]` + `[tri, area, cdf, flux]`)
+    /// emissive triangles for NEE + MIS (`[n, total_flux, 0, 0]` + `[tri, area, cdf, flux]`)
     em_tris: Option<wgpu::Buffer>,
     n_em: u32,
     tatt: Option<wgpu::Buffer>,
@@ -457,14 +457,14 @@ pub struct Pt {
     geo_sig: u64,
     lights: wgpu::Buffer,
     mats: Option<wgpu::Buffer>,
-    /// por classe de tamanho: vista linear e vista sRGB do mesmo arranjo
+    /// per size class: linear view and sRGB view of the same array
     tex_views: Vec<(wgpu::TextureView, wgpu::TextureView)>,
     layers: wgpu::Buffer,
     accum: Option<(u32, u32, wgpu::Buffer)>,
-    /// por tamanho: aux, grupos do denoiser (ping→pong, pong→ping), passes AOV e sua leitura
+    /// per size: aux, denoiser groups (ping→pong, pong→ping), AOV passes and their readback
     bufs: Option<Bufs>,
     pipe_aov: wgpu::ComputePipeline,
-    /// variante do passe de AOV com câmera panorâmica (equirect/fisheye); a em perspectiva é byte-idêntica à anterior
+    /// AOV pass variant with a panoramic camera (equirect/fisheye); the perspective one is byte-identical to the previous one
     pipe_aov_pano: wgpu::ComputePipeline,
     dummy_out: wgpu::TextureView,
     pipe_dn: [wgpu::ComputePipeline; 3],
@@ -481,9 +481,9 @@ pub struct PtFrame<'a> {
     pub lens: f32,
     pub fstop: Option<f32>,
     pub focus: Option<f32>,
-    /// projeção da câmera: perspectiva (padrão), equirectangular ou fisheye equidistante (motor path)
+    /// camera projection: perspective (default), equirectangular or equidistant fisheye (path engine)
     pub proj: crate::scene::Proj,
-    /// campo de visão total do fisheye, em graus (padrão 180)
+    /// total fisheye field of view, in degrees (default 180)
     pub fov: Option<f32>,
     pub samples: u32,
     pub max_bounces: u32,
@@ -494,22 +494,22 @@ pub struct PtFrame<'a> {
     pub cam_bg: [f32; 4],
     pub transparent: bool,
     pub denoise: bool,
-    /// passos do denoiser à-trous (padrão 3, até 5; item 3.13)
+    /// à-trous denoiser passes (default 3, up to 5)
     pub denoise_passes: u32,
-    /// limiar de ruído para adaptive sampling (0 = desativado; item 3.14)
+    /// noise threshold for adaptive sampling (0 = off)
     pub noise_threshold: f32,
-    /// tempo limite em segundos no path tracer (0 = sem limite; item 3.14)
+    /// time limit in seconds for the path tracer (0 = no limit)
     pub time_limit: f32,
-    /// tempo do quadro (s), para o nó `time`
+    /// frame time (s), for the `time` node
     pub time: f32,
-    /// borrão de movimento: olho e alvo na abertura do obturador e sua duração (s)
+    /// motion blur: eye and target at shutter open and its duration (s)
     pub mb: Option<(Vec3, Vec3, f32)>,
-    /// valores do quadro das entradas animadas dos grafos de nós
+    /// frame values of the animated inputs of the node graphs
     pub ngp: &'a [[f32; 4]],
-    /// contorno de tinta (`post.outline`): cor e limiar (0 = sem), largura em px
+    /// ink outline (`post.outline`): color and threshold (0 = none), width in px
     pub ink: [f32; 4],
     pub ink_px: f32,
-    /// caixas de névoa/volume visíveis neste quadro
+    /// fog/volume boxes visible in this frame
     pub n_fogs: u32,
     pub fogs: [FogU; MAX_FOGS],
     pub lights: &'a [LightU],
@@ -517,7 +517,7 @@ pub struct PtFrame<'a> {
     pub env_view: &'a wgpu::TextureView,
 }
 
-/// Shader do path tracer: pt.wgsl + biblioteca de nós + grafos dos materiais (gerados).
+/// Path tracer shader: pt.wgsl + node library + material graphs (generated).
 pub fn pt_src(graphs: &str) -> String {
     format!("{}\n{}\n{graphs}", include_str!("shaders/pt.wgsl"), crate::nodes::LIB)
 }
@@ -526,7 +526,7 @@ impl Pt {
     pub fn new(gpu: &Gpu, imgs: &[[Option<std::rc::Rc<Img>>; 3]], graphs: &str, n_ngp: usize, env_cdf_data: &[f32]) -> anyhow::Result<Pt> {
         let dev = &gpu.dev;
         let have = dev.limits().max_storage_buffers_per_shader_stage;
-        anyhow::ensure!(have >= 13, "path tracer/passes precisam de 13 buffers de armazenamento por estágio; esta GPU dá {have}");
+        anyhow::ensure!(have >= 13, "path tracer/passes need 13 storage buffers per stage; this GPU has {have}");
         let sm = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pt"), source: wgpu::ShaderSource::Wgsl(pt_src(graphs).into()) });
         let cs = wgpu::ShaderStages::COMPUTE;
         let st = |b: u32, ro: bool| wgpu::BindGroupLayoutEntry {
@@ -599,8 +599,8 @@ impl Pt {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &pass_buf, offset: 0, size: wgpu::BufferSize::new(16) }) }],
         });
         let lights = dev.create_buffer(&wgpu::BufferDescriptor { label: Some("pt_lights"), size: (crate::gpu::MAX_LIGHTS * std::mem::size_of::<LightU>()) as u64, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        // arranjos de texturas, um por classe de tamanho: uma camada por imagem distinta (até o limite do
-        // dispositivo); a camada vai no índice como (classe << 16) | camada
+        // texture arrays, one per size class: one layer per distinct image (up to the device
+        // limit); the layer goes into the index as (class << 16) | layer
         let lim = dev.limits();
         let max_layers = lim.max_texture_array_layers.min(256) as usize;
         let mut max_class = 0;
@@ -616,10 +616,10 @@ impl Pt {
                 }
             }
         }
-        // SAFETY: os ponteiros vêm de Rc vivos em `imgs`, emprestado durante toda esta função
+        // SAFETY: the pointers come from live Rcs in `imgs`, borrowed for this whole function
         let img = |p: *const Img| unsafe { &*p };
         let mut cls: Vec<u32> = uniq.iter().map(|p| tex_class(img(*p).w, img(*p).h, max_class)).collect();
-        // teto de memória: desce de classe a maior imagem até caber
+        // memory cap: drop the largest image a class until it fits
         let total = |cls: &[u32]| cls.iter().map(|c| class_bytes(*c)).sum::<u64>();
         let mut demoted = 0;
         while total(&cls) > TEX_BUDGET {
@@ -628,7 +628,7 @@ impl Pt {
             demoted += 1;
         }
         if demoted > 0 {
-            eprintln!("{}", serde_json::json!({"ev": "warn", "msg": format!("path: texturas passam de {} GiB com mips; {demoted} redução(ões) de classe nas maiores", TEX_BUDGET >> 30)}));
+            eprintln!("{}", serde_json::json!({"ev": "warn", "msg": format!("path: textures exceed {} GiB with mips; {demoted} class reduction(s) on the largest", TEX_BUDGET >> 30)}));
         }
         let mut slot: Vec<i32> = vec![-1; uniq.len()];
         let mut per_class: Vec<Vec<usize>> = vec![Vec::new(); TEX_CLASSES as usize];
@@ -641,7 +641,7 @@ impl Pt {
         }
         let srgb = |im: &Option<std::rc::Rc<Img>>| im.as_ref().map(|i| i.srgb as i32).unwrap_or(0);
         let layer_of = |im: &Option<std::rc::Rc<Img>>| -> i32 { im.as_ref().map(|rc| slot[uniq.iter().position(|q| *q == std::rc::Rc::as_ptr(rc)).unwrap()]).unwrap_or(-1) };
-        // por material: [cor, extra, relevo, -] e [sRGB de cada uma]
+        // per material: [color, extra, bump, -] and [sRGB of each]
         let mut layers: Vec<[i32; 8]> = Vec::with_capacity(imgs.len().max(1));
         for t in imgs {
             layers.push([layer_of(&t[0]), layer_of(&t[1]), layer_of(&t[2]), -1, srgb(&t[0]), srgb(&t[1]), 0, 0]);
@@ -651,7 +651,7 @@ impl Pt {
         }
         let mut tex_views = Vec::new();
         for (c, members) in per_class.iter().enumerate() {
-            // classe vazia: arranjo 1×1 só para preencher a ligação
+            // empty class: 1×1 array just to fill the binding
             let side = if members.is_empty() { 1 } else { TEX_SIDE << c };
             let tex = dev.create_texture(&wgpu::TextureDescriptor {
                 label: Some("pt_tex"),
@@ -698,7 +698,7 @@ impl Pt {
         Ok(Pt { pipe_trace, pipe_resolve, pipe_dn, pipe_aov, pipe_aov_pano, dummy_out, dn_bgl, bufs: None, bgl, u_buf, pass_buf, pass_bind, pass_cap, nodes: None, tpos: None, tdel: None, ngp, env_cdf, em_tris: None, n_em: 0, tatt: None, n_nodes: 0, n_tris: 0, geo_sig: 0, lights, mats: None, tex_views, layers, accum: None, sampler, pass_bgl })
     }
 
-    /// Envia a geometria (se mudou desde o último quadro, pela assinatura `sig`).
+    /// Uploads the geometry (if it changed since the last frame, by the `sig` signature).
     pub fn set_geometry(&mut self, gpu: &Gpu, sig: u64, mats: &[MatU], tris: impl FnOnce() -> Vec<Tri>) -> (u32, f32) {
         if sig == self.geo_sig && self.nodes.is_some() {
             return (self.n_tris, 0.0);
@@ -713,8 +713,8 @@ impl Pt {
         let mut em_raw: Vec<(u32, f32, f32)> = Vec::new();
         for (tri_k, &i) in order.iter().enumerate() {
             let t = &tris[i as usize];
-            // w do 1º vértice = bandeiras (câmera/sombra): a travessia não precisa ler os atributos; w do 2º = 1
-            // se o triângulo se move durante o obturador
+            // w of the 1st vertex = flags (camera/shadow): the traversal does not need to read the attributes; w of the 2nd = 1
+            // if the triangle moves during the shutter
             for (j, p) in t.p.iter().enumerate() {
                 pos.push([p.x, p.y, p.z, match j { 0 => t.att.o0[3], 1 if t.d.is_some() => 1.0, _ => 0.0 }]);
             }
@@ -727,7 +727,7 @@ impl Pt {
             if mi < mats.len() {
                 let m = &mats[mi];
                 let ek = if t.att.o1[3] >= 0.0 { t.att.o1[3] } else { m.emit[3] };
-                // só malhas de emissão fixa (sem textura de emissão, chama pintada ou grafo de emissão)
+                // only meshes with fixed emission (no emission texture, painted flame or emission graph)
                 if ek > 0.0 && m.f[2] < 0.5 && m.flame[1] <= 0.0 && m.x[0] < 0.5 {
                     let e = Vec3::new(m.emit[0], m.emit[1], m.emit[2]) * ek;
                     let lum = e.dot(Vec3::new(0.2126, 0.7152, 0.0722));
@@ -766,8 +766,8 @@ impl Pt {
         (self.n_tris, t0.elapsed().as_secs_f32() * 1000.0)
     }
 
-    /// Buffers por tamanho de quadro, uniformes, materiais, luzes e o grupo de ligação. `out` = saída HDR (ou o
-    /// alvo de 1×1 quando só os passes AOV vão rodar). Devolve o grupo e o nº de passes de amostras.
+    /// Buffers per frame size, uniforms, materials, lights and the bind group. `out` = HDR output (or the
+    /// 1×1 target when only the AOV passes will run). Returns the group and the number of sample passes.
     fn prepare(&mut self, gpu: &Gpu, f: &PtFrame, out: Option<&wgpu::TextureView>) -> (wgpu::BindGroup, u32) {
         let (w, h) = (f.w, f.h);
         let dev = &gpu.dev;
@@ -796,7 +796,7 @@ impl Pt {
         if nl > 0 {
             q.write_buffer(&self.lights, 0, bytemuck::cast_slice(&f.lights[..nl]));
         }
-        // câmera (sensor 36 mm no lado maior, como o raster)
+        // camera (36 mm sensor on the longer side, like raster)
         let aspect = w as f32 / h as f32;
         let half = (18.0 / f.lens).atan();
         let tany = if w >= h { half.tan() / aspect } else { half.tan() };
@@ -804,7 +804,7 @@ impl Pt {
         let up = if (f.tgt - f.eye).normalize_or_zero().z.abs() > 0.999 { Vec3::Y } else { Vec3::Z };
         let view = Mat4::look_at_rh(f.eye, f.tgt, up);
         let (mut lens_r, mut focus) = (0.0, (f.tgt - f.eye).length());
-        // f/0 (ou menos) = sem profundidade de campo: no raster o desfoque é limitado, aqui seria uma lente infinita
+        // f/0 (or less) = no depth of field: in raster the blur is bounded, here it would be an infinite lens
         if let Some(n) = f.fstop.filter(|n| *n > 0.0) {
             let fl = f.lens / 1000.0;
             focus = f.focus.unwrap_or(focus).max(fl * 1.5);
@@ -894,7 +894,7 @@ impl Pt {
         (bind, passes)
     }
 
-    /// Renderiza `samples` amostras por pixel no `fog_out` do Gpu (HDR, resolução de saída) e devolve o RGBA8 final.
+    /// Renders `samples` samples per pixel into the Gpu's `fog_out` (HDR, output resolution) and returns the final RGBA8.
     pub fn render(&mut self, gpu: &mut Gpu, f: &PtFrame, post: (f32, f32, f32, f32)) -> crate::gpu::Pix {
         let (w, h) = (f.w, f.h);
         let out_view = gpu.pt_target(w, h);
@@ -905,7 +905,7 @@ impl Pt {
         let (ab, ba) = (&b.ab, &b.ba);
         let (gx, gy) = (w.div_ceil(8), h.div_ceil(8));
         let t0 = std::time::Instant::now();
-        // uma submissão por passe: evita estourar o tempo limite da GPU em quadros pesados
+        // one submission per pass: avoids hitting the GPU timeout on heavy frames
         for p in 0..passes {
             let mut enc = dev.create_command_encoder(&Default::default());
             {
@@ -916,8 +916,8 @@ impl Pt {
                 cp.set_bind_group(2, ab, &[]);
                 cp.dispatch_workgroups(gx, gy, 1);
             }
-            // resolve na mesma submissão: o Metal zera o contador por command buffer,
-            // então um resolve posterior não enxergaria os writes deste passe
+            // resolve in the same submission: Metal resets the counter per command buffer,
+            // so a later resolve would not see this pass's writes
             if let Some(tm) = timer { tm.resolve(&mut enc); }
             q.submit(Some(enc.finish()));
             if let Some(tm) = timer { tm.collect(dev); }
@@ -927,7 +927,7 @@ impl Pt {
         }
         let mut enc = dev.create_command_encoder(&Default::default());
         if f.ink[3] > 0.0 {
-            // contorno: profundidade do centro de cada pixel (passe AOV), lida pela saída
+            // outline: depth at each pixel center (AOV pass), read by the output
             let mut cp = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("pt_aov"), timestamp_writes: timer.and_then(|t| t.compute("pt_aov")) });
             cp.set_pipeline(if f.proj == crate::scene::Proj::Persp { &self.pipe_aov } else { &self.pipe_aov_pano });
             cp.set_bind_group(0, &bind, &[]);
@@ -940,7 +940,7 @@ impl Pt {
             let mut cp = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(label), timestamp_writes: timer.and_then(|t| t.compute(label)) });
             cp.set_bind_group(0, &bind, &[]);
             if f.denoise {
-                // init → ping; cada passo alterna; a saída lê o último escrito
+                // init → ping; each pass alternates; the output reads the last one written
                 cp.set_pipeline(&self.pipe_dn[0]);
                 cp.set_bind_group(1, &self.pass_bind, &[0]);
                 cp.set_bind_group(2, ba, &[]);
@@ -968,7 +968,7 @@ impl Pt {
         gpu.finish_post(enc, w, h, post)
     }
 
-    /// Passes (AOV) do quadro: um raio no centro de cada pixel, sem profundidade de campo. Vale para os dois motores.
+    /// Frame passes (AOV): one ray at each pixel center, no depth of field. Used by both engines.
     pub fn aov(&mut self, gpu: &Gpu, f: &PtFrame) -> Vec<[f32; 4]> {
         let (w, h) = (f.w, f.h);
         let (bind, _) = self.prepare(gpu, f, None);
@@ -998,17 +998,17 @@ impl Pt {
     }
 }
 
-/// Uma imagem de passe pronta para gravar (`<quadro>.<nome>.png`).
+/// A pass image ready to write (`<frame>.<name>.png`).
 #[derive(Clone)]
 pub struct AovImg {
     pub name: &'static str,
     pub w: u32,
     pub h: u32,
-    /// 16 bits por canal (profundidade e ids) ou 8 bits RGB (normal, albedo)
+    /// 16 bits per channel (depth and ids) or 8-bit RGB (normal, albedo)
     pub l16: Option<Vec<u16>>,
     pub rgb8: Option<Vec<u8>>,
-    /// valores em float para o EXR, intercalados, um por nome em `ch` (nomes de passe do Blender: `Depth.Z`, …):
-    /// profundidade em metros (céu = 1e10), normal do mundo em -1..1, albedo linear, ids como índice + 1
+    /// float values for EXR, interleaved, one per name in `ch` (Blender pass names: `Depth.Z`, …):
+    /// depth in meters (sky = 1e10), world normal in -1..1, linear albedo, ids as index + 1
     pub f: Vec<f32>,
     pub ch: &'static [&'static str],
 }
@@ -1019,7 +1019,7 @@ pub const AOV_NAMES: [&str; 13] = [
     "cryptomatte_object", "cryptomatte_material",
 ];
 
-/// Hash Murmur3-32 → float32 (especificação Cryptomatte: ajusta expoente 0/255 para evitar denormal/NaN).
+/// Murmur3-32 hash → float32 (Cryptomatte spec: adjusts exponent 0/255 to avoid denormal/NaN).
 pub fn crypto_hash(name: &str) -> f32 {
     let data = name.as_bytes();
     let mut h: u32 = 0;
@@ -1051,7 +1051,7 @@ pub fn crypto_hash(name: &str) -> f32 {
     f32::from_bits(h)
 }
 
-/// Converte o buffer do passe (6 vec4f por pixel) nas imagens pedidas.
+/// Converts the pass buffer (6 vec4f per pixel) into the requested images.
 pub fn aov_images(raw: &[[f32; 4]], w: u32, h: u32, want: &[String], mist: [f32; 2], obj_names: &[&str], mat_names: &[&str]) -> Vec<AovImg> {
     let srgb = |x: f32| {
         let x = x.clamp(0.0, 1.0);
@@ -1151,7 +1151,7 @@ mod tests {
             }
         }
         assert!(seen.iter().all(|&c| c == 1));
-        // folhas pequenas: a SAH dividiu de verdade
+        // small leaves: the SAH really split
         assert!(nodes.iter().filter(|n| n.b > 0).all(|n| n.b <= 8));
     }
 
@@ -1165,15 +1165,15 @@ mod tests {
 
     #[test]
     fn camada_reduz_pela_media_e_mantem_os_bytes() {
-        // 2048×2048 em xadrez preto/branco por pixel → reduzido à metade: cinza médio, sem serrilhar
+        // 2048×2048 per-pixel black/white checkerboard → halved: mid gray, no aliasing
         let n = 2048u32;
         let rgba: Vec<u8> = (0..n * n).flat_map(|i| { let v = if (i % n + i / n) % 2 == 0 { 0 } else { 255 }; [v, v, v, 255] }).collect();
         let l = to_layer(&Img { w: n, h: n, rgba, srgb: true }, TEX_SIDE);
         assert!(l.chunks_exact(4).all(|p| (p[0] as i32 - 128).abs() <= 1 && p[3] == 255));
-        // tons escuros sRGB não colapsam: 1..16 continuam distintos
+        // dark sRGB tones do not collapse: 1..16 stay distinct
         let rgba: Vec<u8> = (0..16u8).flat_map(|v| [v + 1, v + 1, v + 1, 255]).collect();
         let l = to_layer(&Img { w: 16, h: 1, rgba, srgb: true }, TEX_SIDE);
-        // ampliado por bilinear: perto do centro de cada texel de origem o valor é o original
+        // upscaled by bilinear: near each source texel center the value is the original
         let step = TEX_SIDE as usize / 16;
         let vals: Vec<u8> = (0..16).map(|k| l[(k * step + step / 2) * 4]).collect();
         assert!(vals.iter().zip(1..=16u8).all(|(a, b)| (*a as i32 - b as i32).abs() <= 1), "{vals:?}");
@@ -1189,7 +1189,7 @@ mod tests {
         assert_eq!(tex_class(5000, 5000, 3), 3);
         assert_eq!(tex_class(16384, 16384, 3), 3);
         assert_eq!(tex_class(4096, 4096, 1), 1);
-        // os mips de uma camada 2048² vão até 1×1
+        // the mips of a 2048² layer go down to 1×1
         let m = layer_mips(vec![128; 2048 * 2048 * 4], 2048, true);
         assert_eq!(m.len(), 12);
         assert_eq!(m.last().unwrap().len(), 4);
@@ -1197,7 +1197,7 @@ mod tests {
 
     #[test]
     fn passes_codificam_profundidade_em_cm_e_ids_com_fundo_zero() {
-        // pixel 0: céu; pixel 1: objeto 4, material 2, a 3,215 m, normal +Z, albedo branco, ao 0.5, shadow 0.8, emit [2,0,0]
+        // pixel 0: sky; pixel 1: object 4, material 2, at 3.215 m, normal +Z, white albedo, ao 0.5, shadow 0.8, emit [2,0,0]
         let raw = vec![
             [-1.0, 0.0, 0.0, 0.0], [0.0; 4], [0.0; 4], [0.0; 4], [0.2, 0.3, 0.4, 0.0], [0.0; 4],
             [3.215, 5.0, 3.0, 1.0], [0.0, 0.0, 1.0, 0.5], [1.0, 1.0, 1.0, 0.8], [2.0, 0.0, 0.0, 0.0], [0.0; 4], [3.5, -1.25, 0.0, 0.0],
@@ -1220,17 +1220,17 @@ mod tests {
         assert_eq!(get("cryptomatte_object").f[2], crypto_hash("e"));
         assert_eq!(get("cryptomatte_object").f[3], 1.0);
         assert!(crypto_hash("e").is_finite() && crypto_hash("e") != 0.0);
-        // só os pedidos
+        // only the requested ones
         assert_eq!(aov_images(&raw, 2, 1, &["depth".to_string()], [5.0, 25.0], &[], &[]).len(), 1);
     }
 
     #[test]
     fn shader_do_path_tracer_valida() {
         let m = naga::front::wgsl::parse_str(&pt_src(&crate::nodes::empty())).expect("WGSL");
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&m).expect("válido");
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&m).expect("valid");
         let u_ty = m.types.iter().find(|(_, t)| t.name.as_deref() == Some("U")).map(|(_, t)| t).expect("struct U");
         let span = match u_ty.inner { naga::TypeInner::Struct { span, .. } => span as usize, _ => 0 };
-        assert_eq!(span, std::mem::size_of::<PtU>(), "PtU e struct U do pt.wgsl desalinhados");
+        assert_eq!(span, std::mem::size_of::<PtU>(), "PtU and pt.wgsl struct U are misaligned");
     }
 
     #[test]
@@ -1238,7 +1238,7 @@ mod tests {
         let a: crate::scene::Kind = serde_json::from_str(r#"{"kind":"fog","size":[2,2,2],"dens":[0.1,0.1]}"#).unwrap();
         match a {
             crate::scene::Kind::Fog { emit, .. } => assert_eq!(emit, [0.0, 0.0, 0.0]),
-            _ => panic!("esperava Fog"),
+            _ => panic!("expected Fog"),
         }
         let b: crate::scene::Kind = serde_json::from_str(r#"{"kind":"fog","size":[2,2,2],"dens":[0.1,0.2],"emit":[0.5,0.2,0.1]}"#).unwrap();
         match b {
@@ -1246,7 +1246,7 @@ mod tests {
                 assert_eq!(emit, [0.5, 0.2, 0.1]);
                 assert_eq!(dens, [0.1, 0.2]);
             }
-            _ => panic!("esperava Fog"),
+            _ => panic!("expected Fog"),
         }
     }
 
@@ -1292,8 +1292,8 @@ mod tests {
     }
 }
 
-/// Espelho em Rust de `eon()` (WGSL, em `common.wgsl` e `pt.wgsl`): o forno branco e o limite de
-/// Lambert são verificados aqui; `eon_constantes_iguais_nos_shaders` impede que as cópias divirjam.
+/// Rust mirror of `eon()` (WGSL, in `common.wgsl` and `pt.wgsl`): the white furnace and the
+/// Lambert are checked here; `eon_constants_match_in_both_shaders` keeps the copies from diverging.
 #[cfg(test)]
 mod eon_tests {
     use glam::Vec3;
@@ -1302,7 +1302,7 @@ mod eon_tests {
         let u = 1.0 - mu.clamp(0.0, 1.0);
         u * (0.070154 + u * (0.414197 - 0.197232 * u))
     }
-    /// π·f para albedo escalar
+    /// π·f for a scalar albedo
     fn eon(rho: f32, sg: f32, n: Vec3, v: Vec3, l: Vec3) -> f32 {
         let (mi, mo) = (n.dot(l).clamp(0.0, 1.0), n.dot(v).clamp(0.0, 1.0));
         let s = l.dot(v) - mi * mo;
@@ -1313,7 +1313,7 @@ mod eon_tests {
         let rms = rho * rho * ea / (1.0 - rho * (1.0 - ea));
         rho * (a + b * s / t).max(0.0) + rms * (1.0 - eo) * (1.0 - ei) / (1.0 - ea).max(1e-4)
     }
-    /// albedo direcional ∫ f cosθᵢ dωᵢ por quadratura em (cosθ, φ)
+    /// directional albedo ∫ f cosθᵢ dωᵢ by quadrature over (cosθ, φ)
     fn albedo(rho: f32, sg: f32, mo: f32) -> f32 {
         let n = Vec3::Z;
         let v = Vec3::new((1.0 - mo * mo).sqrt(), 0.0, mo);
@@ -1337,21 +1337,21 @@ mod eon_tests {
             for mo in [0.05f32, 0.3, 0.6, 0.95] {
                 let e = albedo(1.0, sg, mo);
                 assert!((e - 1.0).abs() < 0.01, "forno branco σ={sg} μo={mo}: {e}");
-                // albedo < 1 nunca cria energia e, sem rugosidade, é o próprio albedo (Lambert)
+                // albedo < 1 never creates energy and, without roughness, is the albedo itself (Lambert)
                 let e5 = albedo(0.5, sg, mo);
                 assert!(e5 <= 0.5 + 0.01, "σ={sg} μo={mo}: {e5}");
             }
         }
         let (n, v, l) = (Vec3::Z, Vec3::new(0.6, 0.0, 0.8), Vec3::new(-0.3, 0.4, (1.0f32 - 0.25).sqrt()));
         assert_eq!(eon(0.37, 0.0, n, v, l), 0.37);
-        // rugosa: retrorreflexão (luz e olho do mesmo lado) mais clara que o Lambert, contraluz mais escura
+        // rough: retroreflection (light and eye on the same side) brighter than Lambert, backlight darker
         let back = eon(0.8, 1.0, n, v, v);
         let fwd = eon(0.8, 1.0, n, v, Vec3::new(-0.6, 0.0, 0.8));
         assert!(back > 0.8 && fwd < 0.8, "back={back} fwd={fwd}");
     }
 
     #[test]
-    fn eon_constantes_iguais_nos_shaders() {
+    fn eon_constants_match_in_both_shaders() {
         for src in [include_str!("shaders/common.wgsl"), include_str!("shaders/pt.wgsl")] {
             for k in ["0.070154", "0.414197", "0.197232", "0.072495", "(0.5 - 2.0 / (3.0 * PI))"] {
                 assert!(src.contains(k), "constante {k} ausente num shader");

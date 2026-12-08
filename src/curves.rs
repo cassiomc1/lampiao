@@ -1,12 +1,12 @@
-//! Curvas de animação (F-Curves): `"anim"` no scene.json liga um valor (posição de objeto, material, câmera, mundo,
-//! osso, shape key) a uma lista de chaves no tempo. Antes do render, cada curva é avaliada no tempo de cada quadro e o
-//! valor é escrito no quadro, como se estivesse no frames.jsonl — então tudo o que já existe por quadro (objetos que
-//! mexem, borrão de movimento, física) vale igual. Para o mesmo campo, a curva vence o frames.jsonl.
+//! Animation curves (F-Curves): `"anim"` in scene.json binds a value (object position, material, camera, world,
+//! bone, shape key) to a list of keys over time. Before rendering, each curve is evaluated at each frame's time and the
+//! value is written into the frame, as if it were in frames.jsonl — so everything that already works per frame (moving
+//! objects, motion blur, physics) works the same. For the same field, the curve wins over frames.jsonl.
 //!
-//! Chave: `[quadro, valor]`, `[quadro, valor, "interp"]` ou `{"f", "v", "interp", "handles", "left", "right", …}`;
-//! a interpolação da chave vale até a próxima. Alças, easings, extrapolação e o modificador cycles seguem o Blender
-//! (conferidos contra amostras dele em tests/curves/blender.json).
-//! O tempo das chaves é em quadros (como no Blender) e a curva é lida em `t × fps` (t = `t` do quadro ou f/fps).
+//! Key: `[frame, value]`, `[frame, value, "interp"]` or `{"f", "v", "interp", "handles", "left", "right", …}`;
+//! a key's interpolation holds until the next one. Handles, easings, extrapolation and the cycles modifier follow Blender
+//! (checked against its samples in tests/curves/blender.json).
+//! Key times are in frames (as in Blender) and the curve is read at `t × fps` (t = the frame's `t` or f/fps).
 
 use crate::scene::{BonePose, Cam, Delta, Frame, MatDelta, Scene};
 use anyhow::{anyhow, bail, ensure, Context};
@@ -14,24 +14,24 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::f32::consts::PI;
 
-/// Uma curva como vem do JSON.
+/// A curve as it comes from the JSON.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct CurveSpec {
-    /// alvo: "objects.<nome>.loc", "materials.<nome>.rough", "camera.lens", "env.exposure"…
+    /// target: "objects.<name>.loc", "materials.<name>.rough", "camera.lens", "env.exposure"…
     pub path: String,
-    /// [[quadro, valor], [quadro, valor, "interp"], {"f": quadro, "v": valor, …}, …]
+    /// [[frame, value], [frame, value, "interp"], {"f": frame, "v": value, …}, …]
     pub keys: Vec<Value>,
-    /// interpolação padrão das chaves sem a sua (padrão "bezier")
+    /// default interpolation of keys without their own (default "bezier")
     #[serde(default)]
     pub interp: Option<String>,
-    /// antes da 1ª e depois da última chave: "constant" (padrão), "linear" ou "cycle" (= modificador cycles)
+    /// before the 1st and after the last key: "constant" (default), "linear" or "cycle" (= cycles modifier)
     #[serde(default)]
     pub extrap: Option<String>,
-    /// alças automáticas: "cont_accel" (padrão do Blender), "none" (Blender sem suavização) ou "legacy" (lampião antigo)
+    /// automatic handles: "cont_accel" (Blender's default), "none" (Blender without smoothing) or "legacy" (old Lampião)
     #[serde(default)]
     pub smoothing: Option<String>,
-    /// tipo de alça das chaves sem o seu: "auto_clamped" (padrão), "auto", "vector", "aligned" ou "free"
+    /// handle type of keys without their own: "auto_clamped" (default), "auto", "vector", "aligned" or "free"
     #[serde(default)]
     pub handles: Option<String>,
     /// modificadores, em ordem: cycles e noise
@@ -49,11 +49,11 @@ fn d_replace() -> String {
     "replace".into()
 }
 
-/// Modificador de curva, como no Blender.
+/// Curve modifier, as in Blender.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub enum ModSpec {
-    /// repete a faixa das chaves: modos "none", "repeat", "repeat_offset", "mirror"; contagem 0 = sem fim
+    /// repeats the key range: modes "none", "repeat", "repeat_offset", "mirror"; count 0 = endless
     Cycles {
         #[serde(default = "d_repeat")]
         before: String,
@@ -64,7 +64,7 @@ pub enum ModSpec {
         #[serde(default)]
         count_after: u32,
     },
-    /// ruído somado ao valor (função de ruído própria: não reproduz os valores do Blender)
+    /// noise added to the value (own noise function: does not reproduce Blender's values)
     Noise {
         #[serde(default = "d_one")]
         scale: f32,
@@ -81,7 +81,7 @@ pub enum ModSpec {
     },
 }
 
-/// Chave na forma de objeto (alças explícitas, parâmetros de easing).
+/// Key in object form (explicit handles, easing parameters).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KeySpec {
@@ -89,10 +89,10 @@ struct KeySpec {
     v: Value,
     #[serde(default)]
     interp: Option<String>,
-    /// "auto_clamped", "auto", "vector", "aligned", "free" ou [esquerda, direita]
+    /// "auto_clamped", "auto", "vector", "aligned", "free" or [left, right]
     #[serde(default)]
     handles: Option<Value>,
-    /// alça [quadro, valor] (valor com 3 números nos vetores)
+    /// handle [frame, value] (value with 3 numbers for vectors)
     #[serde(default)]
     left: Option<Value>,
     #[serde(default)]
@@ -192,10 +192,10 @@ fn parse_interp(s: &str, legacy: bool) -> anyhow::Result<Interp> {
         (s, None)
     };
     let e = EASES.iter().find(|e| e.0 == name).map(|e| e.1).ok_or_else(|| {
-        anyhow!("interpolação \"{s}\" (use constant, linear, bezier ou <easing>[_in|_out|_in_out] com easing em {:?})", EASES.iter().map(|e| e.0).collect::<Vec<_>>())
+        anyhow!("interpolation \"{s}\" (use constant, linear, bezier or <easing>[_in|_out|_in_out] with easing in {:?})", EASES.iter().map(|e| e.0).collect::<Vec<_>>())
     })?;
-    // sem sufixo: "Automatic Easing" do Blender (saída para back/bounce/elastic, entrada nos outros);
-    // o lampião antigo usava entrada e saída nos outros
+    // no suffix: Blender's "Automatic Easing" (out for back/bounce/elastic, in for the others);
+    // old Lampião used in-out for the others
     let dynamic = matches!(e, Ease::Back | Ease::Bounce | Ease::Elastic);
     let d = dir.unwrap_or(if dynamic { Dir::Out } else if legacy { Dir::InOut } else { Dir::In });
     Ok(Interp::Ease(e, d))
@@ -208,7 +208,7 @@ fn parse_htype(s: &str) -> anyhow::Result<HType> {
         "vector" => HType::Vector,
         "aligned" => HType::Aligned,
         "free" => HType::Free,
-        _ => bail!("alça \"{s}\" (use auto_clamped, auto, vector, aligned ou free)"),
+        _ => bail!("handle \"{s}\" (use auto_clamped, auto, vector, aligned or free)"),
     })
 }
 
@@ -218,11 +218,11 @@ fn parse_cyc(s: &str) -> anyhow::Result<Cyc> {
         "repeat" => Cyc::Repeat,
         "repeat_offset" => Cyc::Offset,
         "mirror" => Cyc::Mirror,
-        _ => bail!("modo de cycles \"{s}\" (use none, repeat, repeat_offset ou mirror)"),
+        _ => bail!("cycles mode \"{s}\" (use none, repeat, repeat_offset or mirror)"),
     })
 }
 
-// ---- easings (equações de Robert Penner, com os parâmetros e ajustes do Blender) ----
+// ---- easings (Robert Penner's equations, with Blender's parameters and tweaks) ----
 
 fn bounce_out(t: f64) -> f64 {
     let (n, d) = (7.5625, 2.75);
@@ -240,7 +240,7 @@ fn bounce_out(t: f64) -> f64 {
     }
 }
 
-/// Entrada normalizada (0 → 0, 1 → 1) das curvas simples; `s` é o "back".
+/// Normalized ease-in (0 → 0, 1 → 1) of the simple curves; `s` is the "back".
 fn ease_in(e: Ease, t: f64, s: f64) -> f64 {
     let pi = std::f64::consts::PI;
     match e {
@@ -249,7 +249,7 @@ fn ease_in(e: Ease, t: f64, s: f64) -> f64 {
         Ease::Cubic => t * t * t,
         Ease::Quart => t.powi(4),
         Ease::Quint => t.powi(5),
-        // normalizada para chegar em 0 e 1 sem salto, como no Blender
+        // normalized to reach 0 and 1 without a jump, as in Blender
         Ease::Expo => {
             let l = 2f64.powi(-10);
             if t <= 0.0 { 0.0 } else { (2f64.powf(10.0 * (t - 1.0)) - l) / (1.0 - l) }
@@ -261,8 +261,8 @@ fn ease_in(e: Ease, t: f64, s: f64) -> f64 {
     }
 }
 
-/// Fator do elástico quando a amplitude é menor que a variação: a oscilação encolhe para amplitude/|variação| e,
-/// no último quarto de período antes do fim, volta aos poucos ao tamanho cheio.
+/// Elastic factor when the amplitude is smaller than the change: the oscillation shrinks to amplitude/|change| and,
+/// in the last quarter period before the end, gradually returns to full size.
 fn elastic_f(x: f64, c: f64, dur: f64, a: f64, s: f64) -> f64 {
     if c == 0.0 {
         return 1.0;
@@ -276,7 +276,7 @@ fn elastic_f(x: f64, c: f64, dur: f64, a: f64, s: f64) -> f64 {
     f
 }
 
-/// Elástico de entrada (Penner), tempo `t` em quadros dentro de `dur`; `a` amplitude, `p` período em quadros.
+/// Elastic ease-in (Penner), time `t` in frames within `dur`; `a` amplitude, `p` period in frames.
 fn elastic_in(t: f64, b: f64, c: f64, dur: f64, a: f64, p: f64) -> f64 {
     let tau = 2.0 * std::f64::consts::PI;
     if t <= 0.0 {
@@ -322,7 +322,7 @@ fn elastic_in_out(t: f64, b: f64, c: f64, dur: f64, a: f64, p: f64) -> f64 {
     }
 }
 
-/// Easing do Blender entre `b` e `b + c`, tempo `t` em quadros num trecho de `dur` quadros.
+/// Blender easing between `b` and `b + c`, time `t` in frames over a segment of `dur` frames.
 fn ease_bl(e: Ease, d: Dir, t: f64, b: f64, c: f64, dur: f64, k: &Bez) -> f64 {
     if e == Ease::Elastic {
         let (a, p) = (k.amp as f64, k.per as f64);
@@ -345,7 +345,7 @@ fn ease_bl(e: Ease, d: Dir, t: f64, b: f64, c: f64, dur: f64, k: &Bez) -> f64 {
     b + c * v
 }
 
-/// Easing do lampião antigo (smoothing "legacy"): Penner normalizado, sem parâmetros.
+/// Old Lampião easing (smoothing "legacy"): normalized Penner, no parameters.
 fn ease_legacy(e: Ease, d: Dir, t: f32) -> f32 {
     fn inn(e: Ease, t: f32) -> f32 {
         match e {
@@ -367,7 +367,7 @@ fn ease_legacy(e: Ease, d: Dir, t: f32) -> f32 {
     }
 }
 
-/// Uma chave de um canal (uma componente do valor), com as alças já calculadas.
+/// A key of one channel (one component of the value), with the handles already computed.
 #[derive(Debug, Clone)]
 struct Bez {
     x: f32,
@@ -382,7 +382,7 @@ struct Bez {
     per: f32,
 }
 
-/// Curva já validada: um canal de chaves por componente do valor.
+/// Validated curve: one channel of keys per value component.
 #[derive(Debug, Clone)]
 pub struct Curve {
     target: Target,
@@ -396,7 +396,7 @@ pub struct Curve {
 enum Target {
     Obj(usize, ObjField),
     Mat(String, MatField),
-    /// entrada de nó do grafo: material, nó, entrada, nº de componentes
+    /// graph node input: material, node, input, number of components
     Node(String, String, String, usize),
     Cam(CamField),
     Env(EnvField),
@@ -450,15 +450,15 @@ fn dim(t: &Target) -> usize {
     }
 }
 
-const PATHS_HELP: &str = "objects.<nome>.{loc,rot,scale,energy,emit_k,anim_t,hide,path_offset,morph.<chave>,bones.<osso>.rot,bones.<osso>.loc}, \
-materials.<nome>.{base,rough,alpha,emit_k,nodes.<nó>.<entrada>}, camera.{pos,target,lens,fstop,focus}, env.{world,exposure,dawn,env_rot,cam_color}";
+const PATHS_HELP: &str = "objects.<name>.{loc,rot,scale,energy,emit_k,anim_t,hide,path_offset,morph.<key>,bones.<bone>.rot,bones.<bone>.loc}, \
+materials.<name>.{base,rough,alpha,emit_k,nodes.<node>.<input>}, camera.{pos,target,lens,fstop,focus}, env.{world,exposure,dawn,env_rot,cam_color}";
 
 fn parse_target(sc: &Scene, path: &str) -> anyhow::Result<Target> {
-    let bad = || anyhow!("alvo \"{path}\" inválido (use {PATHS_HELP})");
+    let bad = || anyhow!("invalid target \"{path}\" (use {PATHS_HELP})");
     let (head, rest) = path.split_once('.').ok_or_else(bad)?;
     match head {
         "objects" => {
-            // o nome do objeto pode ter pontos: o campo é o que vem depois do último nome conhecido
+            // the object name may contain dots: the field is what comes after the last known name
             let (oi, field) = sc
                 .objects
                 .iter()
@@ -470,7 +470,7 @@ fn parse_target(sc: &Scene, path: &str) -> anyhow::Result<Target> {
                     let i: usize = n.parse().ok()?;
                     (i < sc.objects.len()).then_some((i, f))
                 })
-                .ok_or_else(|| anyhow!("alvo \"{path}\": objeto não encontrado (nome ou índice)"))?;
+                .ok_or_else(|| anyhow!("target \"{path}\": object not found (name or index)"))?;
             let f = match field {
                 "loc" => ObjField::Loc,
                 "rot" => ObjField::Rot,
@@ -500,13 +500,13 @@ fn parse_target(sc: &Scene, path: &str) -> anyhow::Result<Target> {
         }
         "materials" => {
             if let Some((name, nr)) = rest.split_once(".nodes.") {
-                let m = sc.materials.get(name).ok_or_else(|| anyhow!("alvo \"{path}\": material \"{name}\" não existe"))?;
+                let m = sc.materials.get(name).ok_or_else(|| anyhow!("target \"{path}\": material \"{name}\" does not exist"))?;
                 let (node, input) = nr.rsplit_once('.').ok_or_else(bad)?;
-                let d = crate::nodes::input_dim(m, node, input).with_context(|| format!("alvo \"{path}\""))?;
+                let d = crate::nodes::input_dim(m, node, input).with_context(|| format!("target \"{path}\""))?;
                 return Ok(Target::Node(name.to_string(), node.to_string(), input.to_string(), d));
             }
             let (name, field) = rest.rsplit_once('.').ok_or_else(bad)?;
-            ensure!(sc.materials.contains_key(name), "alvo \"{path}\": material \"{name}\" não existe");
+            ensure!(sc.materials.contains_key(name), "target \"{path}\": material \"{name}\" does not exist");
             let f = match field {
                 "base" => MatField::Base,
                 "rough" => MatField::Rough,
@@ -537,8 +537,8 @@ fn parse_target(sc: &Scene, path: &str) -> anyhow::Result<Target> {
 }
 
 fn num(v: &Value) -> anyhow::Result<f32> {
-    let x = v.as_f64().ok_or_else(|| anyhow!("esperava número, veio {v}"))? as f32;
-    ensure!(x.is_finite(), "número inválido {v}");
+    let x = v.as_f64().ok_or_else(|| anyhow!("expected a number, got {v}"))? as f32;
+    ensure!(x.is_finite(), "invalid number {v}");
     Ok(x)
 }
 
@@ -550,10 +550,10 @@ fn htypes(v: &Value) -> anyhow::Result<(HType, HType)> {
             Ok((t, t))
         }
         Value::Array(a) if a.len() == 2 => {
-            let s = |i: usize| a[i].as_str().ok_or_else(|| anyhow!("handles: [\"esquerda\", \"direita\"]"));
+            let s = |i: usize| a[i].as_str().ok_or_else(|| anyhow!("handles: [\"left\", \"right\"]"));
             Ok((parse_htype(s(0)?)?, parse_htype(s(1)?)?))
         }
-        _ => bail!("handles: use um tipo ou [esquerda, direita], veio {v}"),
+        _ => bail!("handles: use a type or [left, right], got {v}"),
     }
 }
 
@@ -561,7 +561,7 @@ fn is_auto(t: HType) -> bool {
     matches!(t, HType::Auto | HType::Clamped)
 }
 
-/// Chave como lida, antes de virar canais.
+/// Key as read, before becoming channels.
 struct RawKey {
     x: f32,
     y: Vec<f32>,
@@ -583,7 +583,7 @@ impl Curve {
             "cont_accel" => Smooth::Accel,
             "none" => Smooth::None,
             "legacy" => Smooth::Legacy,
-            e => bail!("smoothing \"{e}\" (use cont_accel, none ou legacy)"),
+            e => bail!("smoothing \"{e}\" (use cont_accel, none or legacy)"),
         };
         let legacy = smooth == Smooth::Legacy;
         let def = parse_interp(s.interp.as_deref().unwrap_or("bezier"), legacy)?;
@@ -596,7 +596,7 @@ impl Curve {
                 mods.push(Mod::Cycles { before: Cyc::Repeat, after: Cyc::Repeat, nb: 0, na: 0 });
                 Extrap::Constant
             }
-            e => bail!("extrap \"{e}\" (use constant, linear ou cycle)"),
+            e => bail!("extrap \"{e}\" (use constant, linear or cycle)"),
         };
         for (i, m) in s.mods.iter().enumerate() {
             mods.push(match m {
@@ -607,65 +607,65 @@ impl Curve {
                     na: *count_after,
                 },
                 ModSpec::Noise { scale, strength, phase, offset, depth, blend } => {
-                    ensure!(*scale > 0.0 && scale.is_finite(), "mods[{i}]: scale precisa ser > 0");
-                    ensure!(*depth <= 16, "mods[{i}]: depth vai até 16");
+                    ensure!(*scale > 0.0 && scale.is_finite(), "mods[{i}]: scale must be > 0");
+                    ensure!(*depth <= 16, "mods[{i}]: depth goes up to 16");
                     let blend = match blend.as_str() {
                         "replace" => Blend::Replace,
                         "add" => Blend::Add,
                         "subtract" => Blend::Sub,
                         "multiply" => Blend::Mul,
-                        b => bail!("mods[{i}]: blend \"{b}\" (use replace, add, subtract ou multiply)"),
+                        b => bail!("mods[{i}]: blend \"{b}\" (use replace, add, subtract or multiply)"),
                     };
                     Mod::Noise { scale: *scale, strength: *strength, phase: *phase, offset: *offset, depth: *depth, blend }
                 }
             });
         }
-        // o cycles só vale como 1º modificador (como o tempo é mapeado antes de tudo), e só um
+        // cycles only works as the 1st modifier (since time is mapped before everything), and only one
         for (i, m) in mods.iter().enumerate() {
             if matches!(m, Mod::Cycles { .. }) && i > 0 {
-                bail!("cycles precisa ser o 1º modificador e só pode haver um (extrap \"cycle\" já é um cycles)");
+                bail!("cycles must be the 1st modifier and there can be only one (extrap \"cycle\" already is a cycles)");
             }
         }
-        ensure!(!s.keys.is_empty(), "curva sem chaves");
+        ensure!(!s.keys.is_empty(), "curve without keys");
         let val = |v: &Value, i: usize| -> anyhow::Result<Vec<f32>> {
             Ok(match (v, d) {
                 (Value::Bool(b), 1) => vec![if *b { 1.0 } else { 0.0 }],
-                (Value::Array(a), 3) if a.len() == 3 => a.iter().map(num).collect::<anyhow::Result<_>>().with_context(|| format!("chave {i}"))?,
-                (v, 1) => vec![num(v).with_context(|| format!("chave {i}"))?],
-                (v, _) => bail!("chave {i}: \"{}\" precisa de [x, y, z], veio {v}", s.path),
+                (Value::Array(a), 3) if a.len() == 3 => a.iter().map(num).collect::<anyhow::Result<_>>().with_context(|| format!("key {i}"))?,
+                (v, 1) => vec![num(v).with_context(|| format!("key {i}"))?],
+                (v, _) => bail!("key {i}: \"{}\" needs [x, y, z], got {v}", s.path),
             })
         };
         let mut ks: Vec<RawKey> = Vec::new();
         for (i, k) in s.keys.iter().enumerate() {
             let mut rk = RawKey { x: 0.0, y: vec![], ip: def, lt: defh, rt: defh, l: None, r: None, back: 1.70158, amp: 0.8, per: 4.1 };
             if k.is_object() {
-                let ksp: KeySpec = serde_json::from_value(k.clone()).with_context(|| format!("chave {i}"))?;
-                rk.x = num(&ksp.f).with_context(|| format!("chave {i}: f"))?;
+                let ksp: KeySpec = serde_json::from_value(k.clone()).with_context(|| format!("key {i}"))?;
+                rk.x = num(&ksp.f).with_context(|| format!("key {i}: f"))?;
                 rk.y = val(&ksp.v, i)?;
                 if let Some(t) = &ksp.interp {
-                    rk.ip = parse_interp(t, legacy).with_context(|| format!("chave {i}"))?;
+                    rk.ip = parse_interp(t, legacy).with_context(|| format!("key {i}"))?;
                 }
                 if let Some(h) = &ksp.handles {
-                    (rk.lt, rk.rt) = htypes(h).with_context(|| format!("chave {i}"))?;
+                    (rk.lt, rk.rt) = htypes(h).with_context(|| format!("key {i}"))?;
                 }
                 let hand = |h: &Option<Value>, side: &str| -> anyhow::Result<Option<(f32, Vec<f32>)>> {
                     let Some(h) = h else { return Ok(None) };
-                    let a = h.as_array().filter(|a| a.len() == 2).ok_or_else(|| anyhow!("chave {i}: {side} é [quadro, valor]"))?;
-                    Ok(Some((num(&a[0]).with_context(|| format!("chave {i}: {side}"))?, val(&a[1], i)?)))
+                    let a = h.as_array().filter(|a| a.len() == 2).ok_or_else(|| anyhow!("key {i}: {side} is [frame, value]"))?;
+                    Ok(Some((num(&a[0]).with_context(|| format!("key {i}: {side}"))?, val(&a[1], i)?)))
                 };
                 rk.l = hand(&ksp.left, "left")?;
                 rk.r = hand(&ksp.right, "right")?;
-                ensure!(rk.l.is_none() || !is_auto(rk.lt) && rk.lt != HType::Vector, "chave {i}: left só vale com alça free ou aligned");
-                ensure!(rk.r.is_none() || !is_auto(rk.rt) && rk.rt != HType::Vector, "chave {i}: right só vale com alça free ou aligned");
+                ensure!(rk.l.is_none() || !is_auto(rk.lt) && rk.lt != HType::Vector, "key {i}: left only works with a free or aligned handle");
+                ensure!(rk.r.is_none() || !is_auto(rk.rt) && rk.rt != HType::Vector, "key {i}: right only works with a free or aligned handle");
                 if let Some((hx, _)) = rk.l {
-                    ensure!(hx <= rk.x, "chave {i}: a alça left precisa estar antes do quadro da chave");
+                    ensure!(hx <= rk.x, "key {i}: the left handle must be before the key's frame");
                 }
                 if let Some((hx, _)) = rk.r {
-                    ensure!(hx >= rk.x, "chave {i}: a alça right precisa estar depois do quadro da chave");
+                    ensure!(hx >= rk.x, "key {i}: the right handle must be after the key's frame");
                 }
                 for (nm, v, pos) in [("back", ksp.back, false), ("amplitude", ksp.amplitude, true), ("period", ksp.period, true)] {
                     if let Some(v) = v {
-                        ensure!(v.is_finite() && (!pos || v >= 0.0), "chave {i}: {nm} inválido ({v})");
+                        ensure!(v.is_finite() && (!pos || v >= 0.0), "key {i}: invalid {nm} ({v})");
                     }
                 }
                 rk.back = ksp.back.unwrap_or(rk.back);
@@ -675,25 +675,25 @@ impl Curve {
                 let a = k
                     .as_array()
                     .filter(|a| a.len() == 2 || a.len() == 3)
-                    .ok_or_else(|| anyhow!("chave {i}: use [quadro, valor], [quadro, valor, \"interp\"] ou {{\"f\": quadro, \"v\": valor, …}}"))?;
-                rk.x = num(&a[0]).with_context(|| format!("chave {i}: quadro"))?;
+                    .ok_or_else(|| anyhow!("key {i}: use [frame, value], [frame, value, \"interp\"] or {{\"f\": frame, \"v\": value, …}}"))?;
+                rk.x = num(&a[0]).with_context(|| format!("key {i}: frame"))?;
                 rk.y = val(&a[1], i)?;
                 match a.get(2) {
                     None => {}
-                    Some(Value::String(t)) => rk.ip = parse_interp(t, legacy).with_context(|| format!("chave {i}"))?,
-                    Some(v) => bail!("chave {i}: interpolação precisa ser texto, veio {v}"),
+                    Some(Value::String(t)) => rk.ip = parse_interp(t, legacy).with_context(|| format!("key {i}"))?,
+                    Some(v) => bail!("key {i}: interpolation must be a string, got {v}"),
                 }
             }
             if legacy {
-                ensure!(is_auto(rk.lt) && is_auto(rk.rt), "chave {i}: smoothing \"legacy\" só tem alças automáticas");
+                ensure!(is_auto(rk.lt) && is_auto(rk.rt), "key {i}: smoothing \"legacy\" only has automatic handles");
             }
             ks.push(rk);
         }
         ks.sort_by(|a, b| a.x.total_cmp(&b.x));
         for w in ks.windows(2) {
-            ensure!(w[0].x < w[1].x, "duas chaves no quadro {}", w[0].x);
+            ensure!(w[0].x < w[1].x, "two keys at frame {}", w[0].x);
         }
-        // alças cíclicas quando o 1º modificador é um cycles sem fim que repete (como o Blender)
+        // cyclic handles when the 1st modifier is an endless repeating cycles (as in Blender)
         let cyc = matches!(mods.first(), Some(Mod::Cycles { before, after, nb: 0, na: 0 })
             if matches!(before, Cyc::Repeat | Cyc::Offset) && matches!(after, Cyc::Repeat | Cyc::Offset))
             && ks.len() >= 2
@@ -722,13 +722,13 @@ impl Curve {
         Ok(Curve { target, ch, extrap, mods, legacy })
     }
 
-    /// Valor no quadro (fracionário) `f`.
+    /// Value at (fractional) frame `f`.
     pub fn eval(&self, f: f32) -> Vec<f32> {
         self.ch.iter().map(|k| self.eval_ch(k, f)).collect()
     }
 
     fn eval_ch(&self, k: &[Bez], f: f32) -> f32 {
-        // modificadores de tempo (cycles) antes, de valor depois, na ordem da lista
+        // time modifiers (cycles) first, value ones after, in list order
         let mut t = f;
         let mut ofs = 0.0;
         if let Some(Mod::Cycles { before, after, nb, na }) = self.mods.first() {
@@ -797,7 +797,7 @@ impl Curve {
     }
 }
 
-/// Mapeia o tempo pelo modificador cycles; devolve o tempo e o deslocamento de valor (repeat_offset).
+/// Maps time through the cycles modifier; returns the time and the value offset (repeat_offset).
 fn cycles_time(k: &[Bez], f: f32, before: Cyc, after: Cyc, nb: u32, na: u32) -> (f32, f32) {
     let n = k.len();
     let (x0, x1, y0, y1) = (k[0].x as f64, k[n - 1].x as f64, k[0].y as f64, k[n - 1].y as f64);
@@ -813,10 +813,10 @@ fn cycles_time(k: &[Bez], f: f32, before: Cyc, after: Cyc, nb: u32, na: u32) -> 
     if mode == Cyc::None || dx <= 0.0 {
         return (f, 0.0);
     }
-    // ciclo: 1 = a primeira repetição além das chaves
+    // cycle: 1 = the first repetition past the keys
     let cycle = side * (t - ofs) / dx;
     if count > 0 && cycle > count as f64 {
-        // acabaram as repetições: vale a curva sem o modificador (extrapolação dela)
+        // repetitions are over: the curve without the modifier applies (its extrapolation)
         return (f, 0.0);
     }
     let ci = cycle.ceil();
@@ -824,7 +824,7 @@ fn cycles_time(k: &[Bez], f: f32, before: Cyc, after: Cyc, nb: u32, na: u32) -> 
     if mode == Cyc::Offset {
         yofs = side * ci * (y1 - y0);
     }
-    let u = t - ofs - side * (ci - 1.0) * dx; // dentro da repetição: 0..dx (depois) ou -dx..0 (antes)
+    let u = t - ofs - side * (ci - 1.0) * dx; // inside the repetition: 0..dx (after) or -dx..0 (before)
     let m = if mode == Cyc::Mirror && (ci as i64) % 2 == 1 {
         if side > 0.0 { x1 - u } else { x0 - u }
     } else if side > 0.0 {
@@ -835,7 +835,7 @@ fn cycles_time(k: &[Bez], f: f32, before: Cyc, after: Cyc, nb: u32, na: u32) -> 
     (m as f32, yofs as f32)
 }
 
-/// Encolhe a alça `h` da chave `c` (na mesma direção) para que seu comprimento em x não passe de `len`.
+/// Shrinks handle `h` of key `c` (in the same direction) so its x length does not exceed `len`.
 fn fit(c: [f64; 2], h: [f64; 2], len: f64) -> [f64; 2] {
     let dx = (c[0] - h[0]).abs();
     if dx > len && dx > 0.0 {
@@ -846,7 +846,7 @@ fn fit(c: [f64; 2], h: [f64; 2], len: f64) -> [f64; 2] {
     }
 }
 
-/// Segmento bezier entre duas chaves: encolhe alças mais longas que o intervalo, acha t com x(t) = f e devolve y(t).
+/// Bezier segment between two keys: shrinks handles longer than the interval, finds t with x(t) = f and returns y(t).
 fn bezier(a: &Bez, b: &Bez, f: f32) -> f32 {
     let p0 = [a.x as f64, a.y as f64];
     let p3 = [b.x as f64, b.y as f64];
@@ -860,7 +860,7 @@ fn bezier(a: &Bez, b: &Bez, f: f32) -> f32 {
         u * u * u * p0[c] + 3.0 * u * u * t * p1[c] + 3.0 * u * t * t * p2[c] + t * t * t * p3[c]
     };
     let fx = f as f64;
-    // bisseção: x(0) ≤ f ≤ x(1)
+    // bisection: x(0) ≤ f ≤ x(1)
     let (mut lo, mut hi) = (0.0f64, 1.0f64);
     for _ in 0..60 {
         let mid = 0.5 * (lo + hi);
@@ -873,7 +873,7 @@ fn bezier(a: &Bez, b: &Bez, f: f32) -> f32 {
     cub(0.5 * (lo + hi), 1) as f32
 }
 
-/// Calcula as alças automáticas (e alinha as aligned, aponta as vector) de um canal.
+/// Computes the automatic handles (and aligns the aligned ones, points the vector ones) of a channel.
 fn handles(k: &mut [Bez], smooth: Smooth, flat_ends: bool, cyc: bool) {
     let n = k.len();
     if n == 1 {
@@ -887,7 +887,7 @@ fn handles(k: &mut [Bez], smooth: Smooth, flat_ends: bool, cyc: bool) {
     }
     let pt = |b: &Bez| [b.x as f64, b.y as f64];
     let (px, py) = ((k[n - 1].x - k[0].x) as f64, (k[n - 1].y - k[0].y) as f64);
-    // vizinhos (anterior, seguinte); nas pontas, espelhados, ou os do outro lado do ciclo deslocados de um período
+    // neighbours (previous, next); at the ends, mirrored, or those on the other side of the cycle shifted by one period
     let nbr = |k: &[Bez], i: usize| -> ([f64; 2], [f64; 2]) {
         let c = pt(&k[i]);
         let prev = if i > 0 {
@@ -913,7 +913,7 @@ fn handles(k: &mut [Bez], smooth: Smooth, flat_ends: bool, cyc: bool) {
             _ => unreachable!(),
         }
     };
-    // 1) alças pela fórmula clássica (smoothing "none"); vector a 1/3 do vizinho; explícitas ficam
+    // 1) handles by the classic formula (smoothing "none"); vector at 1/3 towards the neighbour; explicit ones stay
     let mut first: Vec<([f64; 2], [f64; 2])> = Vec::with_capacity(n);
     for i in 0..n {
         let (a, b) = nbr(k, i);
@@ -935,8 +935,8 @@ fn handles(k: &mut [Bez], smooth: Smooth, flat_ends: bool, cyc: bool) {
         set(&mut bz.r, bz.rt, r, b);
         align(bz);
     }
-    // pontas planas: com extrapolação constante e, no ciclo, quando a 1ª (= última) chave é um extremo clamped,
-    // que então deixa de ser resolvido como ciclo
+    // flat ends: with constant extrapolation and, in a cycle, when the 1st (= last) key is a clamped extreme,
+    // which then stops being solved as a cycle
     let mut cyc_full = cyc;
     let mut flat = flat_ends && !cyc;
     if cyc {
@@ -969,13 +969,13 @@ fn handles(k: &mut [Bez], smooth: Smooth, flat_ends: bool, cyc: bool) {
     }
 }
 
-/// Alças automáticas clássicas do Blender (sem suavização): direção pela média das inclinações dos dois lados,
-/// comprimento pelo fator 2.5614 sobre a distância em x; "clamped" achata nos extremos e não passa do vizinho.
+/// Blender's classic automatic handles (no smoothing): direction from the mean slope of both sides,
+/// length by the factor 2.5614 over the x distance; "clamped" flattens at extremes and does not overshoot the neighbour.
 fn classic(a: [f64; 2], c: [f64; 2], b: [f64; 2], clamped: bool, third: bool) -> ([f64; 2], [f64; 2]) {
     let la = (c[0] - a[0]).max(1e-9);
     let lb = (b[0] - c[0]).max(1e-9);
     let tv = [(c[0] - a[0]) / la + (b[0] - c[0]) / lb, (c[1] - a[1]) / la + (b[1] - c[1]) / lb];
-    // com suavização, cada alça fica a 1/3 do intervalo; sem, fator 2.5614 e um lado no máximo 5× o outro
+    // with smoothing, each handle sits at 1/3 of the interval; without, factor 2.5614 and one side at most 5× the other
     let (len, ca, cb) = if third { (tv[0] * 3.0, la, lb) } else { (tv[0] * 2.5614, la.min(5.0 * lb), lb.min(5.0 * la)) };
     let mut l = [c[0] - tv[0] * ca / len, c[1] - tv[1] * ca / len];
     let mut r = [c[0] + tv[0] * cb / len, c[1] + tv[1] * cb / len];
@@ -1007,7 +1007,7 @@ fn classic(a: [f64; 2], c: [f64; 2], b: [f64; 2], clamped: bool, third: bool) ->
     (l, r)
 }
 
-/// Alinha a alça "aligned" à do outro lado (mesma reta, comprimento próprio).
+/// Aligns the "aligned" handle with the other side's (same line, own length).
 fn align(b: &mut Bez) {
     let (c, l, r) = ([b.x, b.y], b.l, b.r);
     let len = |h: [f32; 2]| ((h[0] - c[0]).powi(2) + (h[1] - c[1]).powi(2)).sqrt();
@@ -1024,7 +1024,7 @@ fn align(b: &mut Bez) {
     }
 }
 
-/// Inclinações do lampião antigo (Hermite "clamped" de Fritsch-Carlson, pontas planas) em alças a 1/3.
+/// Old Lampião slopes (Fritsch-Carlson "clamped" Hermite, flat ends) as handles at 1/3.
 fn legacy_slopes(k: &mut [Bez]) {
     let n = k.len();
     let m: Vec<f32> = (0..n)
@@ -1050,17 +1050,17 @@ fn legacy_slopes(k: &mut [Bez]) {
     }
 }
 
-/// Suavização "Continuous Acceleration" do Blender, derivada: com as alças automáticas a 1/3 do intervalo, cada
-/// trecho é uma cúbica em x; as inclinações das chaves automáticas saem de pedir curvatura igual dos dois lados de
-/// cada chave (ponta livre = curvatura zero), um sistema tridiagonal. Em "auto_clamped", extremos ficam planos e uma
-/// inclinação que faria a alça passar do valor do vizinho é presa no limite e o sistema é resolvido de novo.
-/// Alças vector ao lado de uma automática apontam para a alça do vizinho.
+/// Blender's "Continuous Acceleration" smoothing, derived: with automatic handles at 1/3 of the interval, each
+/// segment is a cubic in x; the slopes of the automatic keys come from asking for equal curvature on both sides of
+/// each key (free end = zero curvature), a tridiagonal system. In "auto_clamped", extremes stay flat and a
+/// slope that would push the handle past the neighbour's value is clamped at the limit and the system is solved again.
+/// Vector handles next to an automatic one point at the neighbour's handle.
 fn accel(k: &mut [Bez], flat_ends: bool, cyc: bool, px: f64, py: f64) {
     let n = k.len();
-    // no ciclo, a última chave é a primeira um período depois: resolve-se nas n-1 primeiras
+    // in a cycle, the last key is the first one a period later: solve over the first n-1
     let nn = if cyc { n - 1 } else { n };
     let pt = |i: usize| [k[i].x as f64, k[i].y as f64];
-    // vizinho (índice, deslocamento em x e y) antes e depois de j, no conjunto resolvido
+    // neighbour (index, x and y offset) before and after j, in the solved set
     let prev = |j: usize| -> Option<(usize, f64, f64)> {
         if j > 0 {
             Some((j - 1, 0.0, 0.0))
@@ -1083,7 +1083,7 @@ fn accel(k: &mut [Bez], flat_ends: bool, cyc: bool, px: f64, py: f64) {
     };
     let auto: Vec<bool> = (0..nn).map(|j| is_auto(k[j].lt) && is_auto(k[j].rt)).collect();
     let clamped: Vec<bool> = (0..nn).map(|j| k[j].lt == HType::Clamped || k[j].rt == HType::Clamped).collect();
-    // comprimentos em x das alças (1/3 do intervalo; nas pontas soltas, o do único vizinho)
+    // x lengths of the handles (1/3 of the interval; at free ends, that of the only neighbour)
     let dl: Vec<f64> = (0..nn)
         .map(|j| match prev(j) {
             Some((p, sx, _)) => (pt(j)[0] - pt(p)[0] - sx) / 3.0,
@@ -1096,7 +1096,7 @@ fn accel(k: &mut [Bez], flat_ends: bool, cyc: bool, px: f64, py: f64) {
             None => dl[j],
         })
         .collect();
-    // limites de inclinação (clamped): sinal do caminho e sem passar do valor do vizinho
+    // slope limits (clamped): sign of the path and no overshooting the neighbour's value
     let ny = |j: usize| -> (f64, f64) {
         let c = pt(j)[1];
         let a = prev(j).map(|(p, _, sy)| pt(p)[1] + sy);
@@ -1119,7 +1119,7 @@ fn accel(k: &mut [Bez], flat_ends: bool, cyc: bool, px: f64, py: f64) {
             lock[j] = Some(0.0);
         }
     }
-    // alças de j dadas as inclinações (as vector dependem da inclinação do vizinho)
+    // handles of j given the slopes (vector ones depend on the neighbour's slope)
     let hand = |m: &[f64], j: usize, right: bool| -> [f64; 2] {
         let b = &k[j];
         let c = [b.x as f64, b.y as f64];
@@ -1130,7 +1130,7 @@ fn accel(k: &mut [Bez], flat_ends: bool, cyc: bool, px: f64, py: f64) {
         if t == HType::Vector {
             let nb = if right { next(j) } else { prev(j) };
             if let Some((q, sx, sy)) = nb {
-                // ponto para onde aponta: a alça do vizinho voltada para cá (ou a própria chave, se ela também é vector)
+                // point it aims at: the neighbour's handle facing here (or the key itself, if it is vector too)
                 let qt = if right { k[q].lt } else { k[q].rt };
                 let h = if auto[q] {
                     if right { [pt(q)[0] - dl[q], pt(q)[1] - m[q] * dl[q]] } else { [pt(q)[0] + dr[q], pt(q)[1] + m[q] * dr[q]] }
@@ -1151,7 +1151,7 @@ fn accel(k: &mut [Bez], flat_ends: bool, cyc: bool, px: f64, py: f64) {
         let h = if right { b.r } else { b.l };
         [h[0] as f64, h[1] as f64]
     };
-    // curvatura d²y/dx² no fim do trecho p→j (lado esquerdo de j) e no começo de j→q (lado direito)
+    // curvature d²y/dx² at the end of segment p→j (left side of j) and at the start of j→q (right side)
     let curv = |m: &[f64], j: usize, right: bool| -> Option<f64> {
         let c = pt(j);
         let (q, sx, sy) = if right { next(j)? } else { prev(j)? };
@@ -1159,14 +1159,14 @@ fn accel(k: &mut [Bez], flat_ends: bool, cyc: bool, px: f64, py: f64) {
         let hj = hand(m, j, right);
         let hq0 = hand(m, q, !right);
         let hq = fit(o, [hq0[0] + sx, hq0[1] + sy], (o[0] - c[0]).abs());
-        // alça fixa de uma chave com lado clamped: não inverte nem passa do valor desta chave
+        // fixed handle of a key with a clamped side: does not flip or overshoot this key's value
         let hq = if !auto[q] && clamped[q] {
             let d = c[1] - o[1];
             [hq[0], o[1] + (hq[1] - o[1]).clamp(d.min(0.0), d.max(0.0))]
         } else {
             hq
         };
-        // derivadas na ponta j do trecho, como se j fosse o começo (o sinal da 1ª derivada não muda a curvatura)
+        // derivatives at the j end of the segment, as if j were the start (the sign of the 1st derivative does not change the curvature)
         let d1 = [3.0 * (hj[0] - c[0]), 3.0 * (hj[1] - c[1])];
         let d2 = [6.0 * (c[0] - 2.0 * hj[0] + hq[0]), 6.0 * (c[1] - 2.0 * hj[1] + hq[1])];
         if d1[0].abs() < 1e-12 {
@@ -1187,7 +1187,7 @@ fn accel(k: &mut [Bez], flat_ends: bool, cyc: bool, px: f64, py: f64) {
         if b.r[0] > b.x { ((b.r[1] - b.y) / (b.r[0] - b.x)) as f64 } else { 0.0 }
     };
     let mut m: Vec<f64> = (0..nn).map(|j| lock[j].unwrap_or(if auto[j] { 0.0 } else { slope_of(j) })).collect();
-    // limites de inclinação das automáticas clamped: [lo, hi] (sem inverter o sentido, sem passar do vizinho)
+    // slope limits of the clamped automatic ones: [lo, hi] (no flipping direction, no overshooting the neighbour)
     let bounds: Vec<Option<(f64, f64)>> = (0..nn)
         .map(|j| {
             if !auto[j] || !clamped[j] || lock[j].is_some() {
@@ -1199,11 +1199,11 @@ fn accel(k: &mut [Bez], flat_ends: bool, cyc: bool, px: f64, py: f64) {
             Some(if s >= 0.0 { (0.0, lim) } else { (-lim, 0.0) })
         })
         .collect();
-    // presas pelo limite (podem soltar de novo, no máximo 2 vezes cada, como no Blender)
+    // clamped at the limit (they may be released again, at most 2 times each, as in Blender)
     let pinned: Vec<bool> = lock.iter().map(|l| l.is_some()).collect();
     let mut freed = vec![0u8; nn];
     for _round in 0..4 * nn + 4 {
-        // monta as linhas: inclinações presas ou não automáticas ficam fixas
+        // build the rows: clamped or non-automatic slopes stay fixed
         let dense = cyc && nn <= 2;
         let mut a = vec![vec![0.0f64; nn]; if dense { nn } else { 0 }];
         let (mut lo, mut di, mut up, mut rhs) = (vec![0.0; nn], vec![0.0; nn], vec![0.0; nn], vec![0.0; nn]);
@@ -1259,7 +1259,7 @@ fn accel(k: &mut [Bez], flat_ends: bool, cyc: bool, px: f64, py: f64) {
         };
         let Some(sol) = sol else { break };
         m = sol;
-        // violações: prende de uma vez as que vão para um limite não nulo; se não houver, as que vão para zero
+        // violations: clamp at once those heading to a non-zero limit; if none, those heading to zero
         let mut viol: Vec<(usize, f64)> = Vec::new();
         for j in 0..nn {
             if let (Some((lo, hi)), None) = (bounds[j], lock[j]) {
@@ -1278,7 +1278,7 @@ fn accel(k: &mut [Bez], flat_ends: bool, cyc: bool, px: f64, py: f64) {
             m[j] = v;
         }
         if !changed {
-            // solta a presa cuja equação pede para voltar para dentro do intervalo
+            // release the clamped one whose equation asks to go back inside the interval
             for j in 0..nn {
                 let (Some((lo, hi)), Some(_)) = (bounds[j], lock[j]) else { continue };
                 if pinned[j] || freed[j] >= 2 {
@@ -1300,11 +1300,11 @@ fn accel(k: &mut [Bez], flat_ends: bool, cyc: bool, px: f64, py: f64) {
             break;
         }
     }
-    // escreve as alças: automáticas e as vector que ficam ao lado delas
+    // write the handles: automatic ones and the vector ones next to them
     let hs: Vec<([f64; 2], [f64; 2])> = (0..nn).map(|j| (hand(&m, j, false), hand(&m, j, true))).collect();
     for j in 0..nn {
         let b = &mut k[j];
-        // as presas desde o início (extremos, pontas planas) ficam como o 1º passo as deixou
+        // those clamped from the start (extremes, flat ends) stay as the 1st step left them
         let w = auto[j] && !pinned[j];
         if w || b.lt == HType::Vector {
             b.l = [hs[j].0[0] as f32, hs[j].0[1] as f32];
@@ -1314,8 +1314,8 @@ fn accel(k: &mut [Bez], flat_ends: bool, cyc: bool, px: f64, py: f64) {
         }
     }
     if cyc {
-        // a 1ª e a última chave são o mesmo ponto do ciclo: mesma inclinação; as alças de fora ficam com o
-        // comprimento do próprio intervalo, como no Blender
+        // the 1st and last keys are the same point of the cycle: same slope; the outer handles keep the
+        // length of their own interval, as in Blender
         let (h0, hz) = ((k[1].x - k[0].x) / 3.0, (k[n - 1].x - k[n - 2].x) / 3.0);
         let s = m[0] as f32;
         if auto[0] {
@@ -1329,7 +1329,7 @@ fn accel(k: &mut [Bez], flat_ends: bool, cyc: bool, px: f64, py: f64) {
     }
 }
 
-/// Sistema tridiagonal (algoritmo de Thomas).
+/// Tridiagonal system (Thomas algorithm).
 fn thomas(a: &[f64], b: &[f64], c: &[f64], d: &[f64]) -> Option<Vec<f64>> {
     let n = b.len();
     let (mut cp, mut dp) = (vec![0.0; n], vec![0.0; n]);
@@ -1348,8 +1348,8 @@ fn thomas(a: &[f64], b: &[f64], c: &[f64], d: &[f64]) -> Option<Vec<f64>> {
     Some(x)
 }
 
-/// Sistema tridiagonal cíclico: `a[0]` é o canto de cima à direita e `c[n-1]` o de baixo à esquerda
-/// (Sherman-Morrison sobre o tridiagonal).
+/// Cyclic tridiagonal system: `a[0]` is the top-right corner and `c[n-1]` the bottom-left one
+/// (Sherman-Morrison over the tridiagonal).
 fn thomas_cyc(a: &[f64], b: &[f64], c: &[f64], d: &[f64]) -> Option<Vec<f64>> {
     let n = b.len();
     let (beta, alpha) = (a[0], c[n - 1]);
@@ -1373,7 +1373,7 @@ fn thomas_cyc(a: &[f64], b: &[f64], c: &[f64], d: &[f64]) -> Option<Vec<f64>> {
     Some(x.iter().zip(&z).map(|(x, z)| x - f * z).collect())
 }
 
-/// Eliminação de Gauss com pivô (sistema do ciclo, que fecha nas pontas).
+/// Gaussian elimination with pivoting (the cycle's system, which wraps around at the ends).
 fn gauss(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
     let n = b.len();
     for c in 0..n {
@@ -1401,8 +1401,8 @@ fn gauss(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
     Some(x)
 }
 
-/// Ruído suave em [0, 1] (próprio do lampião: não reproduz os valores do modificador do Blender): ruído de valor
-/// num reticulado (x, fase), interpolado com quíntica, `depth` oitavas extras de metade da amplitude.
+/// Smooth noise in [0, 1] (Lampião's own: does not reproduce the values of Blender's modifier): value noise
+/// on a lattice (x, phase), quintic interpolation, `depth` extra octaves at half amplitude.
 fn noise(x: f32, phase: f32, depth: u32) -> f32 {
     fn hash(i: i64, j: i64) -> f64 {
         let mut h = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (j as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
@@ -1437,7 +1437,7 @@ fn v3(v: &[f32]) -> [f32; 3] {
     [v[0], v[1], v[2]]
 }
 
-/// Avalia as curvas da cena em cada quadro e escreve os valores nos quadros (a curva vence o frames.jsonl).
+/// Evaluates the scene curves at each frame and writes the values into the frames (the curve wins over frames.jsonl).
 pub fn apply(sc: &Scene, frames: &mut [Frame]) -> anyhow::Result<()> {
     if sc.anim.is_empty() {
         return Ok(());
@@ -1449,7 +1449,7 @@ pub fn apply(sc: &Scene, frames: &mut [Frame]) -> anyhow::Result<()> {
         .map(|(i, s)| Curve::parse(sc, s).with_context(|| format!("anim[{i}] (\"{}\")", s.path)))
         .collect::<anyhow::Result<_>>()?;
     let has_cam = curves.iter().any(|c| matches!(c.target, Target::Cam(_)));
-    let mut cam: Option<Cam> = None; // câmera que persiste entre quadros (como no World)
+    let mut cam: Option<Cam> = None; // camera that persists between frames (as in World)
     for fr in frames.iter_mut() {
         let t = fr.t.unwrap_or(fr.f as f32 / sc.fps);
         let x = t * sc.fps;
@@ -1547,8 +1547,8 @@ mod tests {
     }
 
 
-    /// Monta a curva de um caso das fixtures do Blender (tools/gerar_curvas_blender.py).
-    fn caso(c: &Value) -> Curve {
+    /// Builds the curve of a case from the Blender fixtures (tools/gerar_curvas_blender.py).
+    fn case(c: &Value) -> Curve {
         let keys: Vec<Value> = c["keys"]
             .as_array()
             .unwrap()
@@ -1597,26 +1597,26 @@ mod tests {
     #[test]
     fn igual_ao_blender() {
         let d: Value = serde_json::from_str(include_str!("../tests/curves/blender.json")).unwrap();
-        let mut falhas = Vec::new();
+        let mut failures = Vec::new();
         let (mut eh, mut ev) = (0.0f32, 0.0f32);
         for c in d["cases"].as_array().unwrap() {
             let name = c["name"].as_str().unwrap();
-            let cv = caso(c);
-            let mut pior = (0.0f32, String::new());
+            let cv = case(c);
+            let mut worst = (0.0f32, String::new());
             for (i, k) in c["keys"].as_array().unwrap().iter().enumerate() {
                 let b = &cv.ch[0][i];
                 for (h, j) in [(b.l, &k["left"]), (b.r, &k["right"])] {
                     for q in 0..2 {
                         let e = (h[q] - j[q].as_f64().unwrap() as f32).abs();
-                        if e > pior.0 {
-                            pior = (e, format!("alça da chave {i}: {h:?} x {j}"));
+                        if e > worst.0 {
+                            worst = (e, format!("handle of key {i}: {h:?} x {j}"));
                         }
                     }
                 }
             }
-            eh = eh.max(pior.0);
-            if pior.0 > 1e-4 {
-                falhas.push(format!("{name}: {}", pior.1));
+            eh = eh.max(worst.0);
+            if worst.0 > 1e-4 {
+                failures.push(format!("{name}: {}", worst.1));
                 continue;
             }
             for (t, v) in c["t"].as_array().unwrap().iter().zip(c["v"].as_array().unwrap()) {
@@ -1624,19 +1624,19 @@ mod tests {
                 let e = (cv.eval(t)[0] - v).abs() / v.abs().max(1.0);
                 ev = ev.max(e);
                 if e > 1e-4 {
-                    falhas.push(format!("{name}: em {t} deu {} e o Blender {v}", cv.eval(t)[0]));
+                    failures.push(format!("{name}: at {t} got {} and Blender {v}", cv.eval(t)[0]));
                     break;
                 }
             }
         }
-        eprintln!("maior erro: alças {eh}, valores {ev}");
-        assert!(falhas.is_empty(), "{} casos diferentes:\n{}", falhas.len(), falhas.join("\n"));
+        eprintln!("largest error: handles {eh}, values {ev}");
+        assert!(failures.is_empty(), "{} differing cases:\n{}", failures.len(), failures.join("\n"));
     }
 
 
     #[test]
     fn chaves_objeto_alcas_e_modificadores() {
-        // alças free explícitas num vetor: cada componente tem a sua
+        // explicit free handles on a vector: each component has its own
         let c = curve(
             r#"{"path": "objects.c.loc", "keys": [{"f": 0, "v": [0, 0, 0], "handles": "free", "right": [3, [3, -3, 0]]},
                 {"f": 10, "v": [10, 0, 0], "handles": ["free", "auto_clamped"], "left": [7, [7, 3, 0]]}]}"#,
@@ -1647,17 +1647,17 @@ mod tests {
         let v = c.eval(5.0);
         assert!((v[0] - 5.0).abs() < 1e-4 && v[1].abs() < 1e-4, "{v:?}");
         assert!(c.eval(2.0)[1] < 0.0 && c.eval(8.0)[1] > 0.0);
-        // easing com parâmetros na chave
+        // easing with parameters in the key
         let c = curve(r#"{"path": "camera.lens", "keys": [{"f": 0, "v": 0, "interp": "back_in", "back": 0}, [10, 1]]}"#);
         assert!((c.eval(5.0)[0] - 0.125).abs() < 1e-5);
-        // extrap "cycle" é o modificador cycles padrão
+        // extrap "cycle" is the default cycles modifier
         let a = curve(r#"{"path": "camera.lens", "keys": [[0, 0], [5, 2], [10, 1]], "extrap": "cycle"}"#);
         let b = curve(r#"{"path": "camera.lens", "keys": [[0, 0], [5, 2], [10, 1]], "mods": [{"type": "cycles"}]}"#);
         for i in -40..40 {
             assert_eq!(a.eval(i as f32 * 0.7), b.eval(i as f32 * 0.7));
         }
         assert!((a.eval(15.0)[0] - 2.0).abs() < 1e-5);
-        // ruído: determinístico, suave e em torno do valor (replace soma (r - 0.5) × strength)
+        // noise: deterministic, smooth and around the value (replace adds (r - 0.5) × strength)
         let c = curve(r#"{"path": "camera.lens", "keys": [[0, 5]], "mods": [{"type": "noise", "scale": 4, "strength": 2, "depth": 2}]}"#);
         let vs: Vec<f32> = (0..400).map(|i| c.eval(i as f32 * 0.25)[0]).collect();
         assert_eq!(vs, (0..400).map(|i| c.eval(i as f32 * 0.25)[0]).collect::<Vec<_>>());
@@ -1667,29 +1667,29 @@ mod tests {
         assert!(hi - lo > 0.5, "{lo} {hi}");
         let d = curve(r#"{"path": "camera.lens", "keys": [[0, 5]], "mods": [{"type": "noise", "scale": 4, "strength": 2, "depth": 2, "phase": 7}]}"#);
         assert_ne!(c.eval(3.3), d.eval(3.3));
-        // erros
+        // errors
         assert!(err(r#"{"path": "camera.lens", "keys": [{"f": 0, "v": 1, "cor": 2}]}"#).contains("cor"));
-        assert!(err(r#"{"path": "camera.lens", "keys": [{"f": 0, "v": 1, "left": [-1, 1]}]}"#).contains("free ou aligned"));
-        assert!(err(r#"{"path": "camera.lens", "keys": [{"f": 0, "v": 1, "handles": "free", "right": [-1, 1]}]}"#).contains("depois"));
+        assert!(err(r#"{"path": "camera.lens", "keys": [{"f": 0, "v": 1, "left": [-1, 1]}]}"#).contains("free or aligned"));
+        assert!(err(r#"{"path": "camera.lens", "keys": [{"f": 0, "v": 1, "handles": "free", "right": [-1, 1]}]}"#).contains("after"));
         assert!(err(r#"{"path": "camera.lens", "keys": [{"f": 0, "v": 1, "handles": "torta"}]}"#).contains("torta"));
         assert!(err(r#"{"path": "camera.lens", "keys": [[0, 1]], "mods": [{"type": "noise", "blend": "xor"}]}"#).contains("xor"));
         assert!(err(r#"{"path": "camera.lens", "keys": [[0, 1]], "mods": [{"type": "cycles", "after": "pingue"}]}"#).contains("pingue"));
         assert!(err(r#"{"path": "camera.lens", "keys": [[0, 1]], "smoothing": "seda"}"#).contains("seda"));
-        assert!(err(r#"{"path": "camera.lens", "keys": [[0, 1]], "extrap": "cycle", "mods": [{"type": "cycles"}]}"#).contains("1º modificador"));
-        assert!(err(r#"{"path": "camera.lens", "keys": [[0, 1]], "mods": [{"type": "noise"}, {"type": "cycles"}]}"#).contains("1º modificador"));
+        assert!(err(r#"{"path": "camera.lens", "keys": [[0, 1]], "extrap": "cycle", "mods": [{"type": "cycles"}]}"#).contains("1st modifier"));
+        assert!(err(r#"{"path": "camera.lens", "keys": [[0, 1]], "mods": [{"type": "noise"}, {"type": "cycles"}]}"#).contains("1st modifier"));
         assert!(err(r#"{"path": "camera.lens", "keys": [{"f": 0, "v": 1, "handles": "free"}], "smoothing": "legacy"}"#).contains("legacy"));
     }
 
     #[test]
     #[ignore]
     fn tempo_de_carga() {
-        // 5000 chaves ruidosas num vetor, aberto e cíclico
+        // 5000 noisy keys on a vector, open and cyclic
         let keys: Vec<String> = (0..5000).map(|i| format!("[{i}, [{}, {}, 0]]", ((i * 7919) % 97) as f32 * 0.1, (i as f32 * 0.37).sin())).collect();
         let mono: Vec<String> = (0..5000).map(|i| format!("[{i}, [{}, 0, 0]]", i as f32 + (i as f32 * 0.37).sin() * 0.3 + ((i * 7919) % 13) as f32 * 0.02)).collect();
         for extra in ["", r#", "extrap": "cycle""#, r#", "smoothing": "none""#] {
             let t0 = std::time::Instant::now();
             let c = curve(&format!(r#"{{"path": "objects.c.loc", "keys": [{}]{extra}}}"#, mono.join(",")));
-            eprintln!("monótona{extra}: {:?}", t0.elapsed());
+            eprintln!("monotone{extra}: {:?}", t0.elapsed());
             assert!(c.eval(123.5)[0].is_finite());
         }
         for extra in ["", r#", "extrap": "cycle""#, r#", "smoothing": "none""#] {
@@ -1719,7 +1719,7 @@ mod tests {
     #[test]
     fn bezier_suave_sem_ultrapassar() {
         let c = curve(r#"{"path": "objects.c.loc", "keys": [[0, [0, 0, 0]], [10, [10, 5, 0]], [20, [10, 0, 0]]]}"#);
-        // nas pontas a inclinação é 0 (entra e sai devagar) e o pico de y não passa de 5 (clamped)
+        // at the ends the slope is 0 (slow in and out) and the y peak does not exceed 5 (clamped)
         assert!(c.eval(1.0)[0] < 1.0);
         for k in 0..=200 {
             let v = c.eval(k as f32 * 0.1);
@@ -1733,8 +1733,8 @@ mod tests {
     fn easings_vao_de_0_a_1() {
         for (_, e) in EASES {
             for d in [Dir::In, Dir::Out, Dir::InOut] {
-                assert!(ease_legacy(*e, d, 0.0).abs() < 1e-4, "{e:?} {d:?} em 0");
-                assert!((ease_legacy(*e, d, 1.0) - 1.0).abs() < 1e-4, "{e:?} {d:?} em 1");
+                assert!(ease_legacy(*e, d, 0.0).abs() < 1e-4, "{e:?} {d:?} at 0");
+                assert!((ease_legacy(*e, d, 1.0) - 1.0).abs() < 1e-4, "{e:?} {d:?} at 1");
                 let k = Bez { x: 0.0, y: 0.0, l: [0.0; 2], r: [0.0; 2], lt: HType::Free, rt: HType::Free, ip: Interp::Linear, back: 1.70158, amp: 0.8, per: 4.1 };
                 assert!(ease_bl(*e, d, 0.0, 2.0, 3.0, 10.0, &k) - 2.0 < 1e-6 && (ease_bl(*e, d, 10.0, 2.0, 3.0, 10.0, &k) - 5.0).abs() < 1e-6, "{e:?} {d:?}");
             }
@@ -1751,11 +1751,11 @@ mod tests {
         assert_eq!(curve(r#"{"path": "objects.a.b.loc", "keys": [[0, [1, 2, 3]]]}"#).target, Target::Obj(0, ObjField::Loc));
         assert_eq!(curve(r#"{"path": "objects.1.rot", "keys": [[0, [1, 2, 3]]]}"#).target, Target::Obj(1, ObjField::Rot));
         assert_eq!(curve(r#"{"path": "objects.c.bones.mão.L.rot", "keys": [[0, [0, 0, 1]]]}"#).target, Target::Obj(1, ObjField::BoneRot("mão.L".into())));
-        assert!(err(r#"{"path": "objects.zz.loc", "keys": [[0, [1, 2, 3]]]}"#).contains("não encontrado"));
-        assert!(err(r#"{"path": "objects.c.cor", "keys": [[0, 1]]}"#).contains("inválido"));
+        assert!(err(r#"{"path": "objects.zz.loc", "keys": [[0, [1, 2, 3]]]}"#).contains("not found"));
+        assert!(err(r#"{"path": "objects.c.cor", "keys": [[0, 1]]}"#).contains("invalid"));
         assert!(err(r#"{"path": "materials.x.rough", "keys": [[0, 1]]}"#).contains("\"x\""));
         assert!(err(r#"{"path": "objects.c.loc", "keys": [[0, 1]]}"#).contains("[x, y, z]"));
-        assert!(err(r#"{"path": "objects.c.energy", "keys": [[0, 1], [0, 2]]}"#).contains("duas chaves"));
+        assert!(err(r#"{"path": "objects.c.energy", "keys": [[0, 1], [0, 2]]}"#).contains("two keys"));
         assert!(err(r#"{"path": "objects.c.energy", "keys": [[0, 1, "zigzag"]]}"#).contains("zigzag"));
     }
 
@@ -1775,7 +1775,7 @@ mod tests {
         assert_eq!(fr[0].set["1"].hide, Some(true));
         let c = fr[0].cam.as_ref().unwrap();
         assert_eq!((c.pos, c.lens), ([1.0, 2.0, 3.0], 32.0));
-        // a câmera do quadro anterior persiste; a curva só muda a lente
+        // the previous frame's camera persists; the curve only changes the lens
         let c = fr[1].cam.as_ref().unwrap();
         assert_eq!((c.pos, c.lens), ([1.0, 2.0, 3.0], 44.0));
         assert_eq!(fr[1].mat["m"].rough, Some(1.0));

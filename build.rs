@@ -1,5 +1,5 @@
-// Commit do lampião embutido no binário (`lampiao version`): o pipeline dos canais confere se o binário e a
-// ponte têm as correções de que depende.
+// Lampião commit embedded in the binary (`lampiao version`): the channels' pipeline checks that the binary and the
+// bridge carry the fixes it depends on.
 fn main() {
     let hash = std::process::Command::new("git")
         .args(["rev-parse", "--short=12", "HEAD"])

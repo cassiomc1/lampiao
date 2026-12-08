@@ -1,9 +1,9 @@
-//! Modelador modular voxel / pixel-art estilo Blockbench para o lampião.
+//! Modular voxel / pixel-art modeler in Blockbench style for Lampião.
 //!
-//! Resolve a criação de personagens blocados (estilo Minecraft / low-poly voxel) com acessórios
-//! trocáveis (cabelo, roupa, mochila, acessórios), Box-UV pixel-perfect, textura pixel-art
-//! (`nearest`), interoperabilidade com `.bbmodel` (Blockbench 4.x), exportação `.glb` modular
-//! (um nó nomeado por parte/acessório) e geração de cena pronta para preview (`scene.json` +
+//! Handles the creation of blocky characters (blocky / low-poly voxel style) with swappable
+//! accessories (hair, outfit, backpack, accessories), pixel-perfect Box-UV, pixel-art texture
+//! (`nearest`), interoperability with `.bbmodel` (Blockbench 4.x), modular `.glb` export
+//! (one named node per part/accessory) and generation of a preview-ready scene (`scene.json` +
 //! `frames.jsonl`).
 
 use crate::export::{ExpMat, ExpObj, ExpScene, ImgSrc};
@@ -16,23 +16,23 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-/// Escala padrão Minecraft: 16 voxels = 1 metro (personagem de 32 px = 2,0 m).
+/// Default blocky scale: 16 voxels = 1 meter (a 32 px character = 2.0 m).
 fn d_pixel_scale() -> f32 { 0.0625 }
 fn d_tex_size() -> u32 { 64 }
 fn d_true() -> bool { true }
 fn d_root() -> String { "root".into() }
 
-/// Mapeamento UV de um cuboide: Box-UV estilo Minecraft/Blockbench ou UV explícito por face.
+/// UV mapping of a cuboid: blocky/Blockbench Box-UV or explicit per-face UV.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum CubeUv {
-    /// Box-UV clássico (origem `[u, v]` em pixels no atlas).
+    /// Classic Box-UV (origin `[u, v]` in pixels in the atlas).
     Box {
         origin: [u32; 2],
         #[serde(default)]
         mirror: bool,
     },
-    /// UV explícito por face em coordenadas de pixel `[u0, v0, u1, v1]`.
+    /// Explicit per-face UV in pixel coordinates `[u0, v0, u1, v1]`.
     PerFace {
         north: [f32; 4],
         south: [f32; 4],
@@ -43,7 +43,7 @@ pub enum CubeUv {
     },
 }
 
-/// Face nomeada de um cuboide (convenção Blockbench: +Y cima, +Z frente/sul, +X leste/esquerda).
+/// Named face of a cuboid (Blockbench convention: +Y up, +Z front/south, +X east/left).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum FaceDir {
@@ -66,26 +66,26 @@ impl FaceDir {
     ];
 }
 
-/// Grupo hierárquico / pivô (equivale a um osso/pasta no Outliner do Blockbench).
+/// Hierarchical group / pivot (equivalent to a bone/folder in Blockbench's Outliner).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct VoxelGroup {
     pub name: String,
     #[serde(default)]
     pub parent: Option<String>,
-    /// Pivô em unidades de voxel (convenção Blockbench: Y para cima).
+    /// Pivot in voxel units (Blockbench convention: Y up).
     #[serde(default)]
     pub origin: [f32; 3],
-    /// Rotação Euler XYZ em graus em torno de `origin`.
+    /// Euler XYZ rotation in degrees around `origin`.
     #[serde(default)]
     pub rot: [f32; 3],
-    /// Tag de slot modular opcional (`"body"`, `"hair"`, `"outfit"`, `"backpack"`, `"accessory"`).
+    /// Optional modular slot tag (`"body"`, `"hair"`, `"outfit"`, `"backpack"`, `"accessory"`).
     #[serde(default)]
     pub slot: Option<String>,
     #[serde(default = "d_true")]
     pub visible: bool,
 }
 
-/// Cuboide estilo Blockbench (`from`..`to` em unidades de voxel, Y-up).
+/// Blockbench-style cuboid (`from`..`to` in voxel units, Y-up).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct VoxelCube {
     pub name: String,
@@ -93,44 +93,44 @@ pub struct VoxelCube {
     pub group: String,
     pub from: [f32; 3],
     pub to: [f32; 3],
-    /// Inflação em unidades de voxel (ex.: `0.25` ou `0.5` para camada externa de roupa/cabelo).
+    /// Inflation in voxel units (e.g. `0.25` or `0.5` for an outer clothing/hair layer).
     #[serde(default)]
     pub inflate: f32,
-    /// Pivô local em unidades de voxel.
+    /// Local pivot in voxel units.
     #[serde(default)]
     pub origin: [f32; 3],
-    /// Rotação Euler XYZ em graus em torno de `origin`.
+    /// Euler XYZ rotation in degrees around `origin`.
     #[serde(default)]
     pub rot: [f32; 3],
     pub uv: CubeUv,
-    /// Cor base RGBA opcional pintada automaticamente na região UV do cuboide.
+    /// Optional base RGBA color painted automatically in the cuboid's UV region.
     #[serde(default)]
     pub color: Option<[u8; 4]>,
-    /// Aplica sombreamento direcional sutil nas faces ao auto-pintar `color`.
+    /// Applies subtle directional shading to the faces when auto-painting `color`.
     #[serde(default = "d_true")]
     pub shade: bool,
 }
 
-/// Operação de pintura pixel-art no atlas de textura.
+/// Pixel-art paint operation on the texture atlas.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum PixelOp {
-    /// Pinta um pixel `(x, y)` com RGBA `[r, g, b, a]`.
+    /// Paints a pixel `(x, y)` with RGBA `[r, g, b, a]`.
     Pixel { x: u32, y: u32, color: [u8; 4] },
-    /// Preenche um retângulo `(x, y, w, h)` com RGBA.
+    /// Fills a rectangle `(x, y, w, h)` with RGBA.
     Rect { x: u32, y: u32, w: u32, h: u32, color: [u8; 4] },
-    /// Pinta um padrão quadriculado (útil para tecidos, malha, cabelo texturizado).
+    /// Paints a checker pattern (useful for fabrics, mesh, textured hair).
     Checker { x: u32, y: u32, w: u32, h: u32, a: [u8; 4], b: [u8; 4] },
-    /// Preenche a região UV de uma face específica de um cuboide nomeado.
+    /// Fills the UV region of a specific face of a named cuboid.
     FillFace { cube: String, face: FaceDir, color: [u8; 4] },
 }
 
-/// Acessório modular encaixável num slot (`hair`, `outfit`, `backpack`, `accessory`, etc.).
+/// Modular accessory that snaps into a slot (`hair`, `outfit`, `backpack`, `accessory`, etc.).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Accessory {
     pub name: String,
     pub slot: String,
-    /// Grupo pai no corpo base ao qual este acessório se acopla (ex.: `"head"`, `"body"`).
+    /// Parent group on the base body this accessory attaches to (e.g. `"head"`, `"body"`).
     pub attach_group: String,
     #[serde(default)]
     pub cubes: Vec<VoxelCube>,
@@ -138,7 +138,7 @@ pub struct Accessory {
     pub pixels: Vec<PixelOp>,
 }
 
-/// Modelo completo de personagem voxel modular (salvo como `.voxel.json`).
+/// Complete modular voxel character model (saved as `.voxel.json`).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct VoxelModel {
     pub name: String,
@@ -154,14 +154,14 @@ pub struct VoxelModel {
     pub cubes: Vec<VoxelCube>,
     #[serde(default)]
     pub accessories: Vec<Accessory>,
-    /// Slot -> nome do acessório equipado atualmente (ausente = nada equipado naquele slot).
+    /// Slot -> name of the currently equipped accessory (absent = nothing equipped in that slot).
     #[serde(default)]
     pub equipped: BTreeMap<String, String>,
     #[serde(default)]
     pub pixels: Vec<PixelOp>,
 }
 
-/// Retângulos UV (em pixels `[u0, v0, u1, v1]`) das 6 faces de um cuboide.
+/// UV rectangles (in pixels `[u0, v0, u1, v1]`) of the 6 faces of a cuboid.
 #[derive(Clone, Copy, Debug)]
 pub struct FaceUvs {
     pub north: [f32; 4],
@@ -185,7 +185,7 @@ impl FaceUvs {
     }
 }
 
-/// Calcula os 6 retângulos UV em pixels para um cuboide (layout oficial Minecraft/Blockbench Box-UV).
+/// Computes the 6 UV rectangles in pixels for a cuboid (official blocky/Blockbench Box-UV layout).
 pub fn compute_face_uvs(cube: &VoxelCube) -> FaceUvs {
     match &cube.uv {
         CubeUv::PerFace { north, south, east, west, up, down } => FaceUvs {
@@ -223,8 +223,8 @@ pub fn compute_face_uvs(cube: &VoxelCube) -> FaceUvs {
 
 impl VoxelModel {
     pub fn load(path: &Path) -> Result<Self> {
-        let txt = std::fs::read_to_string(path).with_context(|| format!("lendo {}", path.display()))?;
-        serde_json::from_str(&txt).with_context(|| format!("JSON inválido em {}", path.display()))
+        let txt = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        serde_json::from_str(&txt).with_context(|| format!("invalid JSON in {}", path.display()))
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -232,10 +232,10 @@ impl VoxelModel {
             std::fs::create_dir_all(p)?;
         }
         let s = serde_json::to_string_pretty(self)?;
-        std::fs::write(path, s).with_context(|| format!("gravando {}", path.display()))
+        std::fs::write(path, s).with_context(|| format!("writing {}", path.display()))
     }
 
-    /// Equipa um acessório num slot (`"none"` ou `""` desequipa o slot).
+    /// Equips an accessory in a slot (`"none"` or `""` unequips the slot).
     pub fn equip(&mut self, slot: &str, accessory_name: &str) -> Result<()> {
         if accessory_name.is_empty() || accessory_name.eq_ignore_ascii_case("none") {
             self.equipped.remove(slot);
@@ -244,13 +244,13 @@ impl VoxelModel {
         let exists = self.accessories.iter().any(|a| a.slot == slot && a.name == accessory_name);
         if !exists {
             let avail: Vec<&str> = self.accessories.iter().filter(|a| a.slot == slot).map(|a| a.name.as_str()).collect();
-            bail!("acessório \"{accessory_name}\" não encontrado no slot \"{slot}\" (disponíveis: {avail:?})");
+            bail!("accessory \"{accessory_name}\" not found in slot \"{slot}\" (available: {avail:?})");
         }
         self.equipped.insert(slot.to_string(), accessory_name.to_string());
         Ok(())
     }
 
-    /// Adiciona ou substitui um acessório na biblioteca do modelo.
+    /// Adds or replaces an accessory in the model's library.
     pub fn upsert_accessory(&mut self, acc: Accessory, auto_equip: bool) {
         let slot = acc.slot.clone();
         let name = acc.name.clone();
@@ -264,7 +264,7 @@ impl VoxelModel {
         }
     }
 
-    /// Adiciona ou substitui um cuboide no modelo base.
+    /// Adds or replaces a cuboid in the base model.
     pub fn upsert_cube(&mut self, cube: VoxelCube) {
         if let Some(existing) = self.cubes.iter_mut().find(|c| c.name == cube.name) {
             *existing = cube;
@@ -273,7 +273,7 @@ impl VoxelModel {
         }
     }
 
-    /// Retorna todos os cuboides ativos (corpo base + acessórios atualmente equipados), com o grupo efetivo.
+    /// Returns all active cuboids (base body + currently equipped accessories), with the effective group.
     pub fn active_cubes(&self) -> Vec<(String, VoxelCube)> {
         let mut out = Vec::new();
         for c in &self.cubes {
@@ -317,7 +317,7 @@ impl VoxelModel {
         true
     }
 
-    /// Transformação acumulada (em unidades de voxel, Y-up) de um grupo.
+    /// Accumulated transform (in voxel units, Y-up) of a group.
     fn group_matrix_bb(&self, group_name: &str) -> Mat4 {
         let mut chain = Vec::new();
         let mut cur = Some(group_name);
@@ -342,7 +342,7 @@ impl VoxelModel {
         m
     }
 
-    /// Gera o atlas de textura pixel-art RGBA (`tex_width × tex_height`).
+    /// Builds the RGBA pixel-art texture atlas (`tex_width × tex_height`).
     pub fn render_texture(&self) -> Vec<u8> {
         let (w, h) = (self.tex_width.max(1), self.tex_height.max(1));
         let mut rgba = vec![0u8; (w * h * 4) as usize];
@@ -356,7 +356,7 @@ impl VoxelModel {
             }
         }
 
-        // 1. Auto-pinta cuboides que declararam `color`
+        // 1. Auto-paint cuboids that declared `color`
         for c in &all_cubes {
             let Some(col) = c.color else { continue };
             let uvs = compute_face_uvs(c);
@@ -367,15 +367,15 @@ impl VoxelModel {
             }
         }
 
-        // 2. Aplica operações explícitas de pixel-art
+        // 2. Apply explicit pixel-art operations
         for op in &all_pixels {
             apply_pixel_op(&mut rgba, w, h, op, &all_cubes);
         }
         rgba
     }
 
-    /// Compila o modelo em `ExpScene` (um `ExpObj` nomeado por grupo do corpo e por acessório equipado),
-    /// com material pixel-art (`nearest: true`) e textura RGBA embutida.
+    /// Compiles the model into `ExpScene` (one `ExpObj` named per body group and per equipped accessory),
+    /// with a pixel-art material (`nearest: true`) and an embedded RGBA texture.
     pub fn to_exp_scene(&self) -> ExpScene {
         let rgba = Rc::new(self.render_texture());
         let mat = ExpMat {
@@ -391,7 +391,7 @@ impl VoxelModel {
             img: [Some(0), None, None, None],
         };
 
-        // Agrupa cuboides por nó de saída (ex.: "head", "body", "slot_hair__spiky_hair")
+        // Group cuboids by output node (e.g. "head", "body", "slot_hair__spiky_hair")
         let mut by_node: BTreeMap<String, Vec<VoxelCube>> = BTreeMap::new();
         for (node_name, cube) in self.active_cubes() {
             by_node.entry(node_name).or_default().push(cube);
@@ -420,7 +420,7 @@ impl VoxelModel {
         }
     }
 
-    /// Exporta o modelo modular diretamente para `.glb` (ou `.obj`/`.ply`/`.stl`).
+    /// Exports the modular model directly to `.glb` (or `.obj`/`.ply`/`.stl`).
     pub fn export_mesh(&self, out_path: &Path) -> Result<crate::export::Stats> {
         let sc = self.to_exp_scene();
         let (files, stats) = crate::export::write(&out_path.to_string_lossy(), &sc)?;
@@ -434,7 +434,7 @@ impl VoxelModel {
         Ok(stats)
     }
 
-    /// Gera um pacote completo pronto para render/preview no `lampiao`:
+    /// Builds a complete package ready for render/preview in `lampiao`:
     /// `<out_dir>/<name>.glb`, `<out_dir>/texture.png`, `<out_dir>/scene.json`, `<out_dir>/frames.jsonl`.
     pub fn export_studio_scene(&self, out_dir: &Path) -> Result<StudioPaths> {
         std::fs::create_dir_all(out_dir)?;
@@ -443,7 +443,7 @@ impl VoxelModel {
         let scene_path = out_dir.join("scene.json");
         let frames_path = out_dir.join("frames.jsonl");
 
-        // Grava textura PNG
+        // Write the PNG texture
         let rgba = self.render_texture();
         image::save_buffer_with_format(
             &tex_path,
@@ -454,10 +454,10 @@ impl VoxelModel {
             image::ImageFormat::Png,
         )?;
 
-        // Grava GLB modular
+        // Write the modular GLB
         self.export_mesh(&glb_path)?;
 
-        // Calcula altura aproximada para enquadrar a câmera automaticamente
+        // Compute an approximate height to frame the camera automatically
         let (mut z_min, mut z_max) = (0.0f32, 0.0f32);
         for (_, c) in self.active_cubes() {
             z_min = z_min.min(c.from[1] * self.pixel_scale);
@@ -529,7 +529,7 @@ impl VoxelModel {
         });
         std::fs::write(&scene_path, serde_json::to_string_pretty(&scene_json)?)?;
 
-        // 4 ângulos de inspeção: frente, 3/4 frente-direita, lado, costas
+        // 4 inspection angles: front, 3/4 front-right, side, back
         let angles: [(u32, f32); 4] = [
             (1, 0.0),
             (2, 0.65),
@@ -553,7 +553,7 @@ impl VoxelModel {
         Ok(StudioPaths { tex_path, glb_path, scene_path, frames_path })
     }
 
-    /// Exporta para o formato `.bbmodel` (Blockbench 4.x JSON com textura PNG base64 embutida).
+    /// Exports to the `.bbmodel` format (Blockbench 4.x JSON with an embedded base64 PNG texture).
     pub fn to_bbmodel_json(&self) -> Result<Value> {
         let mut elements = Vec::new();
         let mut group_children: BTreeMap<String, Vec<Value>> = BTreeMap::new();
@@ -609,7 +609,7 @@ impl VoxelModel {
             }));
         }
 
-        // Codifica textura PNG em base64 para abrir direto no Blockbench
+        // Encode the PNG texture in base64 to open directly in Blockbench
         let rgba = self.render_texture();
         let mut png = Vec::new();
         image::write_buffer_with_format(
@@ -652,13 +652,13 @@ impl VoxelModel {
         }))
     }
 
-    /// Importa um arquivo `.bbmodel` (Blockbench JSON) para `VoxelModel`.
+    /// Imports a `.bbmodel` file (Blockbench JSON) into `VoxelModel`.
     pub fn from_bbmodel_json(v: &Value) -> Result<Self> {
         let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("bb_model").to_string();
         let tex_width = v.pointer("/resolution/width").and_then(|x| x.as_u64()).unwrap_or(64) as u32;
         let tex_height = v.pointer("/resolution/height").and_then(|x| x.as_u64()).unwrap_or(64) as u32;
 
-        // Mapa uuid -> nome do grupo a partir do outliner
+        // uuid -> group name map from the outliner
         let mut elem_group: BTreeMap<String, String> = BTreeMap::new();
         let mut groups = vec![VoxelGroup {
             name: "root".into(),
@@ -732,7 +732,7 @@ impl VoxelModel {
             }
         }
 
-        // Decodifica textura base64 embutida (se houver) como PixelOps
+        // Decode the embedded base64 texture (if any) as PixelOps
         let mut pixels = Vec::new();
         let mut has_embedded_tex = false;
         if let Some(src) = v.pointer("/textures/0/source").and_then(|x| x.as_str()) {
@@ -751,7 +751,7 @@ impl VoxelModel {
             }
         }
         if has_embedded_tex {
-            // Preserva pixels transparentes (alpha cutout) da textura embutida sem fundo cinza
+            // Keep the transparent pixels (alpha cutout) of the embedded texture without a gray background
             for c in &mut cubes {
                 c.color = None;
             }
@@ -770,7 +770,7 @@ impl VoxelModel {
         })
     }
 
-    /// Resumo JSON estruturado para agentes (grupos, slots, acessórios disponíveis e equipados).
+    /// Structured JSON summary for agents (groups, slots, available and equipped accessories).
     pub fn summary(&self) -> Value {
         let mut by_slot: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for a in &self.accessories {
@@ -796,8 +796,8 @@ pub struct StudioPaths {
     pub frames_path: PathBuf,
 }
 
-/// Cria um personagem modular estilo Minecraft (32 px = 2,0 m) com biblioteca pronta de
-/// acessórios trocáveis: cabelo (`hair`), roupa (`outfit`), mochila (`backpack`) e acessórios (`accessory`).
+/// Creates a modular blocky character (32 px = 2.0 m) with a ready library of
+/// swappable accessories: hair (`hair`), outfit (`outfit`), backpack (`backpack`) and accessories (`accessory`).
 pub fn preset_minecraft(name: &str) -> VoxelModel {
     let skin = [235, 190, 155, 255];
     let shirt_base = [70, 145, 200, 255];
@@ -814,7 +814,7 @@ pub fn preset_minecraft(name: &str) -> VoxelModel {
         VoxelGroup { name: "left_leg".into(), parent: Some("root".into()), origin: [2.0, 12.0, 0.0], rot: [0.0; 3], slot: Some("body".into()), visible: true },
     ];
 
-    // Corpo base estilo Minecraft (64x64 Box-UV padrão sem sobreposição)
+    // Blocky base body (standard 64x64 Box-UV without overlap)
     let cubes = vec![
         VoxelCube {
             name: "head_base".into(),
@@ -890,9 +890,9 @@ pub fn preset_minecraft(name: &str) -> VoxelModel {
         },
     ];
 
-    // Detalhes pixel-art no rosto (face south da cabeça fica em u=8..16, v=8..16) + sapatos
+    // Pixel-art details on the face (the head's south face is at u=8..16, v=8..16) + shoes
     let pixels = vec![
-        // Olhos (esclera branca + íris escura)
+        // Eyes (white sclera + dark iris)
         PixelOp::Pixel { x: 9, y: 11, color: [245, 245, 250, 255] },
         PixelOp::Pixel { x: 10, y: 11, color: [35, 55, 95, 255] },
         PixelOp::Pixel { x: 13, y: 11, color: [35, 55, 95, 255] },
@@ -902,16 +902,16 @@ pub fn preset_minecraft(name: &str) -> VoxelModel {
         PixelOp::Rect { x: 13, y: 10, w: 2, h: 1, color: [72, 48, 32, 255] },
         // Boca
         PixelOp::Rect { x: 11, y: 14, w: 2, h: 1, color: [165, 95, 85, 255] },
-        // Sapatos na base das pernas (v = 28..32 e v = 60..64)
+        // Shoes at the base of the legs (v = 28..32 and v = 60..64)
         PixelOp::Rect { x: 0, y: 29, w: 16, h: 3, color: shoes },
         PixelOp::Rect { x: 16, y: 61, w: 16, h: 3, color: shoes },
     ];
 
-    // Biblioteca de acessórios modulares trocáveis (regiões UV exclusivas no atlas 128×128,
-    // sem sobreposição entre peças do corpo nem entre sub-cubos de um mesmo acessório)
-    // Faixas reservadas:
-    //   y=0..64,   x=0..64   -> corpo base (layout clássico Minecraft 64×64)
-    //   y=0..64,   x=64..128 -> slot hair (y=0..24: principal, y=24..64: secundários)
+    // Library of swappable modular accessories (exclusive UV regions in the 128×128 atlas,
+    // no overlap between body parts nor between sub-cubes of the same accessory)
+    // Reserved ranges:
+    //   y=0..64,   x=0..64   -> base body (classic blocky 64×64 layout)
+    //   y=0..64,   x=64..128 -> hair slot (y=0..24: main, y=24..64: secondary)
     //   y=64..96,  x=0..64   -> slot outfit
     //   y=64..96,  x=64..128 -> slot backpack
     //   y=96..128, x=0..128  -> slot accessory
@@ -1262,7 +1262,7 @@ pub fn preset_minecraft(name: &str) -> VoxelModel {
     }
 }
 
-// ------------------------------------------------------------------ geometria e pintura interna
+// ------------------------------------------------------------------ geometry and internal painting
 
 fn pivot_rot_mat(origin: [f32; 3], rot_deg: [f32; 3]) -> Mat4 {
     if rot_deg == [0.0; 3] {
@@ -1278,7 +1278,7 @@ fn pivot_rot_mat(origin: [f32; 3], rot_deg: [f32; 3]) -> Mat4 {
     Mat4::from_translation(o) * r * Mat4::from_translation(-o)
 }
 
-/// Converte ponto em unidades Blockbench (Y-up, +Z frente) para Lampião (Z-up, -Y frente).
+/// Converts a point in Blockbench units (Y-up, +Z front) to Lampião (Z-up, -Y front).
 #[inline]
 fn bb_to_lampiao(p: Vec3, scale: f32) -> Vec3 {
     Vec3::new(p.x * scale, -p.z * scale, p.y * scale)
@@ -1305,10 +1305,10 @@ fn append_cube_mesh(
     let tw = tex_w.max(1) as f32;
     let th = tex_h.max(1) as f32;
 
-    // 6 faces em ordem CCW vistas de fora (em Y-up; bb_to_lampiao tem det = +1, então preserva CCW!)
-    // Ordem dos 4 cantos: [top-left, bottom-left, bottom-right, top-right] para mapear UV (u0,v0)..(u1,v1)
+    // 6 faces in CCW order seen from outside (in Y-up; bb_to_lampiao has det = +1, so it preserves CCW!)
+    // Order of the 4 corners: [top-left, bottom-left, bottom-right, top-right] to map UV (u0,v0)..(u1,v1)
     let faces: [(FaceDir, [Vec3; 4]); 6] = [
-        // South (+Z, frente)
+        // South (+Z, front)
         (FaceDir::South, [
             Vec3::new(x0, y1, z1),
             Vec3::new(x0, y0, z1),
@@ -1522,7 +1522,7 @@ fn base64_decode(s: &str) -> Result<Vec<u8>> {
             b'+' => 62,
             b'/' => 63,
             b'=' | b'\n' | b'\r' | b' ' => continue,
-            _ => bail!("caractere base64 inválido"),
+            _ => bail!("invalid base64 character"),
         };
         buf = (buf << 6) | (v as u32);
         bits += 6;
@@ -1541,7 +1541,7 @@ pub fn cli(args: &[String]) -> Result<()> {
     match sub {
         "init" => {
             // lampiao voxel init <model.voxel.json> [--name hero] [--preset minecraft]
-            let out = args.get(3).context("uso: lampiao voxel init <model.voxel.json> [--name <nome>]")?;
+            let out = args.get(3).context("usage: lampiao voxel init <model.voxel.json> [--name <name>]")?;
             let name = flag(args, "--name").unwrap_or_else(|| {
                 Path::new(out)
                     .file_stem()
@@ -1563,9 +1563,9 @@ pub fn cli(args: &[String]) -> Result<()> {
         }
         "equip" => {
             // lampiao voxel equip <model.voxel.json> --slot hair --item spiky_hair
-            let path = args.get(3).context("uso: lampiao voxel equip <model.voxel.json> --slot <slot> --item <nome|none>")?;
-            let slot = flag(args, "--slot").context("falta --slot")?;
-            let item = flag(args, "--item").context("falta --item")?;
+            let path = args.get(3).context("usage: lampiao voxel equip <model.voxel.json> --slot <slot> --item <name|none>")?;
+            let slot = flag(args, "--slot").context("missing --slot")?;
+            let item = flag(args, "--item").context("missing --item")?;
             let mut model = VoxelModel::load(Path::new(path))?;
             model.equip(&slot, &item)?;
             model.save(Path::new(path))?;
@@ -1574,8 +1574,8 @@ pub fn cli(args: &[String]) -> Result<()> {
         }
         "add-cube" => {
             // lampiao voxel add-cube <model.voxel.json> --spec <cube.json|inline-json>
-            let path = args.get(3).context("uso: lampiao voxel add-cube <model.voxel.json> --spec <json-ou-arquivo>")?;
-            let spec = flag(args, "--spec").context("falta --spec")?;
+            let path = args.get(3).context("usage: lampiao voxel add-cube <model.voxel.json> --spec <json-or-file>")?;
+            let spec = flag(args, "--spec").context("missing --spec")?;
             let cube: VoxelCube = parse_json_or_file(&spec)?;
             let mut model = VoxelModel::load(Path::new(path))?;
             model.upsert_cube(cube);
@@ -1585,8 +1585,8 @@ pub fn cli(args: &[String]) -> Result<()> {
         }
         "add-accessory" => {
             // lampiao voxel add-accessory <model.voxel.json> --spec <acc.json|inline-json> [--equip]
-            let path = args.get(3).context("uso: lampiao voxel add-accessory <model.voxel.json> --spec <json-ou-arquivo> [--equip]")?;
-            let spec = flag(args, "--spec").context("falta --spec")?;
+            let path = args.get(3).context("usage: lampiao voxel add-accessory <model.voxel.json> --spec <json-or-file> [--equip]")?;
+            let spec = flag(args, "--spec").context("missing --spec")?;
             let auto_equip = args.iter().any(|a| a == "--equip");
             let acc: Accessory = parse_json_or_file(&spec)?;
             let mut model = VoxelModel::load(Path::new(path))?;
@@ -1597,8 +1597,8 @@ pub fn cli(args: &[String]) -> Result<()> {
         }
         "paint" => {
             // lampiao voxel paint <model.voxel.json> --ops <ops.json|inline-json>
-            let path = args.get(3).context("uso: lampiao voxel paint <model.voxel.json> --ops <json-ou-arquivo>")?;
-            let spec = flag(args, "--ops").context("falta --ops")?;
+            let path = args.get(3).context("usage: lampiao voxel paint <model.voxel.json> --ops <json-or-file>")?;
+            let spec = flag(args, "--ops").context("missing --ops")?;
             let ops: Vec<PixelOp> = parse_json_or_file(&spec)?;
             let mut model = VoxelModel::load(Path::new(path))?;
             model.pixels.extend(ops);
@@ -1609,7 +1609,7 @@ pub fn cli(args: &[String]) -> Result<()> {
         "export" => {
             // lampiao voxel export <model.voxel.json> --out <out.glb|out.bbmodel|out.png|out_dir> [--studio]
             let path = args.get(3).context("uso: lampiao voxel export <model.voxel.json> --out <destino> [--studio]")?;
-            let out = flag(args, "--out").context("falta --out")?;
+            let out = flag(args, "--out").context("missing --out")?;
             let studio = args.iter().any(|a| a == "--studio");
             let model = VoxelModel::load(Path::new(path))?;
             let out_p = Path::new(&out);
@@ -1660,16 +1660,16 @@ pub fn cli(args: &[String]) -> Result<()> {
                         "vertices": st.vertices,
                     }))?);
                 }
-                _ => bail!("extensão não suportada \"{ext}\" (use .glb, .bbmodel, .png, .obj, .ply, .stl ou --studio)"),
+                _ => bail!("unsupported extension \"{ext}\" (use .glb, .bbmodel, .png, .obj, .ply, .stl or --studio)"),
             }
             Ok(())
         }
         "import-bbmodel" => {
             // lampiao voxel import-bbmodel <in.bbmodel> --out <out.voxel.json>
             let inp = args.get(3).context("uso: lampiao voxel import-bbmodel <in.bbmodel> --out <out.voxel.json>")?;
-            let out = flag(args, "--out").context("falta --out")?;
-            let raw = std::fs::read_to_string(inp).with_context(|| format!("lendo {inp}"))?;
-            let v: Value = serde_json::from_str(&raw).with_context(|| format!("JSON inválido em {inp}"))?;
+            let out = flag(args, "--out").context("missing --out")?;
+            let raw = std::fs::read_to_string(inp).with_context(|| format!("reading {inp}"))?;
+            let v: Value = serde_json::from_str(&raw).with_context(|| format!("invalid JSON in {inp}"))?;
             let model = VoxelModel::from_bbmodel_json(&v)?;
             model.save(Path::new(&out))?;
             println!("{}", serde_json::to_string_pretty(&model.summary())?);
@@ -1696,8 +1696,8 @@ fn parse_json_or_file<T: serde::de::DeserializeOwned>(s: &str) -> Result<T> {
     if trimmed.starts_with('{') || trimmed.starts_with('[') {
         serde_json::from_str(trimmed).context("parseando JSON inline")
     } else {
-        let raw = std::fs::read_to_string(trimmed).with_context(|| format!("lendo {trimmed}"))?;
-        serde_json::from_str(&raw).with_context(|| format!("parseando JSON de {trimmed}"))
+        let raw = std::fs::read_to_string(trimmed).with_context(|| format!("reading {trimmed}"))?;
+        serde_json::from_str(&raw).with_context(|| format!("parsing JSON from {trimmed}"))
     }
 }
 
@@ -1710,7 +1710,7 @@ mod tests {
         let m = preset_minecraft("steve");
         let head = m.cubes.iter().find(|c| c.name == "head_base").unwrap();
         let uvs = compute_face_uvs(head);
-        // Cabeça 8x8x8 em origem (0, 0):
+        // 8x8x8 head at origin (0, 0):
         // up: (8,0)-(16,8), down: (16,0)-(24,8), east: (0,8)-(8,16), south: (8,8)-(16,16), west: (16,8)-(24,16), north: (24,8)-(32,16)
         assert_eq!(uvs.up, [8.0, 0.0, 16.0, 8.0]);
         assert_eq!(uvs.down, [16.0, 0.0, 24.0, 8.0]);
@@ -1726,16 +1726,16 @@ mod tests {
         assert_eq!(m.equipped.get("hair").map(|s| s.as_str()), Some("short_hair"));
         let base_count = m.active_cubes().len();
 
-        // Troca para spiky_hair (4 cubos vs 2 cubos)
+        // Swap to spiky_hair (4 cubes vs 2 cubes)
         m.equip("hair", "spiky_hair").unwrap();
         assert_eq!(m.active_cubes().len(), base_count + 2);
 
-        // Equipa roupa e óculos
+        // Equip outfit and glasses
         m.equip("outfit", "armor_vest").unwrap();
         m.equip("accessory", "glasses").unwrap();
         assert_eq!(m.active_cubes().len(), base_count + 2 + 3 + 1);
 
-        // Desequipa mochila
+        // Unequip the backpack
         m.equip("backpack", "none").unwrap();
         assert!(!m.equipped.contains_key("backpack"));
         assert_eq!(m.active_cubes().len(), base_count + 2 + 3 + 1 - 2);
@@ -1752,7 +1752,7 @@ mod tests {
         assert_eq!(imported.name, "hero");
         assert_eq!(imported.cubes.len(), m.active_cubes().len());
         assert!(!imported.pixels.is_empty());
-        // Textura embutida preserva transparência (color == None)
+        // The embedded texture keeps transparency (color == None)
         assert!(imported.cubes.iter().all(|c| c.color.is_none()));
     }
 
@@ -1777,13 +1777,13 @@ mod tests {
                                 let x1 = r[0].max(r[2]).ceil() as u32;
                                 let y0 = r[1].min(r[3]).floor() as u32;
                                 let y1 = r[1].max(r[3]).ceil() as u32;
-                                assert!(x1 <= m.tex_width && y1 <= m.tex_height, "UV fora do atlas em {}", c.name);
+                                assert!(x1 <= m.tex_width && y1 <= m.tex_height, "UV outside the atlas in {}", c.name);
                                 for y in y0..y1 {
                                     for x in x0..x1 {
                                         let idx = (y * m.tex_width + x) as usize;
                                         if let Some(prev) = &owner[idx] {
                                             if prev != &c.name {
-                                                panic!("Sobreposição UV em ({x},{y}) entre {prev} e {} ({hair}/{outfit}/{pack}/{acc})", c.name);
+                                                panic!("UV overlap at ({x},{y}) between {prev} and {} ({hair}/{outfit}/{pack}/{acc})", c.name);
                                             }
                                         }
                                         owner[idx] = Some(c.name.clone());
@@ -1814,8 +1814,8 @@ mod tests {
         let (files, stats) = crate::export::write("hero.glb", &sc).unwrap();
         assert_eq!(files.len(), 1);
         assert!(stats.triangles > 100);
-        // Confirma que o GLB contém sampler GL_NEAREST (9728)
+        // Check that the GLB contains the GL_NEAREST sampler (9728)
         let glb_str = String::from_utf8_lossy(&files[0].1);
-        assert!(glb_str.contains("9728"), "GLB pixel-art deve usar magFilter/minFilter 9728 (NEAREST)");
+        assert!(glb_str.contains("9728"), "a pixel-art GLB must use magFilter/minFilter 9728 (NEAREST)");
     }
 }

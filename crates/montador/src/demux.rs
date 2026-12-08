@@ -1,4 +1,4 @@
-//! Leitor MP4 mínimo: primeira trilha de vídeo H.264 (avcC + tabela de amostras).
+//! Minimal MP4 reader: first H.264 video track (avcC + sample table).
 
 use anyhow::{bail, Context, Result};
 
@@ -25,7 +25,7 @@ fn be32(b: &[u8], o: usize) -> u32 { u32::from_be_bytes(b[o..o + 4].try_into().u
 fn be16(b: &[u8], o: usize) -> u16 { u16::from_be_bytes(b[o..o + 2].try_into().unwrap()) }
 fn be64(b: &[u8], o: usize) -> u64 { u64::from_be_bytes(b[o..o + 8].try_into().unwrap()) }
 
-/// Itera caixas filhas em `b[ini..fim]`: (tipo, início do conteúdo, fim).
+/// Iterates child boxes in `b[ini..fim]`: (type, content start, end).
 fn caixas(b: &[u8], ini: usize, fim: usize) -> Vec<([u8; 4], usize, usize)> {
     let mut v = Vec::new();
     let mut o = ini;
@@ -57,25 +57,25 @@ fn caminho(b: &[u8], mut ini: usize, mut fim: usize, ts: &[&[u8; 4]]) -> Option<
 
 impl VideoMp4 {
     pub fn abrir(path: &str) -> Result<Self> {
-        let dados = std::fs::read(path).with_context(|| format!("lendo {path}"))?;
+        let dados = std::fs::read(path).with_context(|| format!("reading {path}"))?;
         let b = &dados[..];
-        let (mi, mf) = filho(b, 0, b.len(), b"moov").context("sem moov")?;
+        let (mi, mf) = filho(b, 0, b.len(), b"moov").context("no moov")?;
         for (t, ti, tf) in caixas(b, mi, mf) {
             if &t != b"trak" { continue; }
-            let (hi, _) = caminho(b, ti, tf, &[b"mdia", b"hdlr"]).context("sem hdlr")?;
+            let (hi, _) = caminho(b, ti, tf, &[b"mdia", b"hdlr"]).context("no hdlr")?;
             if &b[hi + 8..hi + 12] != b"vide" { continue; }
-            let (di, _) = caminho(b, ti, tf, &[b"mdia", b"mdhd"]).context("sem mdhd")?;
+            let (di, _) = caminho(b, ti, tf, &[b"mdia", b"mdhd"]).context("no mdhd")?;
             let timescale = if b[di] == 1 { be32(b, di + 20) } else { be32(b, di + 12) };
-            let (si, sf) = caminho(b, ti, tf, &[b"mdia", b"minf", b"stbl"]).context("sem stbl")?;
-            let (sdi, sdf) = filho(b, si, sf, b"stsd").context("sem stsd")?;
-            // stsd: versão/flags(4) + contagem(4) + primeira entrada
+            let (si, sf) = caminho(b, ti, tf, &[b"mdia", b"minf", b"stbl"]).context("no stbl")?;
+            let (sdi, sdf) = filho(b, si, sf, b"stsd").context("no stsd")?;
+            // stsd: version/flags(4) + count(4) + first entry
             let e = sdi + 8;
             let etipo = &b[e + 4..e + 8];
-            if etipo != b"avc1" && etipo != b"avc3" { bail!("{path}: codec {:?} não suportado (só H.264)", String::from_utf8_lossy(etipo)); }
+            if etipo != b"avc1" && etipo != b"avc3" { bail!("{path}: codec {:?} not supported (H.264 only)", String::from_utf8_lossy(etipo)); }
             let etam = be32(b, e) as usize;
             let largura = be16(b, e + 8 + 24) as u32;
             let altura = be16(b, e + 8 + 26) as u32;
-            let (ai, _) = filho(b, e + 8 + 78, (e + etam).min(sdf), b"avcC").context("sem avcC")?;
+            let (ai, _) = filho(b, e + 8 + 78, (e + etam).min(sdf), b"avcC").context("no avcC")?;
             let nal_len = (b[ai + 4] & 3) as usize + 1;
             let nsps = (b[ai + 5] & 0x1f) as usize;
             let mut o = ai + 6;
@@ -87,19 +87,19 @@ impl VideoMp4 {
             for _ in 0..npps { let l = be16(b, o) as usize; pps.push(b[o + 2..o + 2 + l].to_vec()); o += 2 + l; }
 
             // tamanhos
-            let (zi, _) = filho(b, si, sf, b"stsz").context("sem stsz")?;
+            let (zi, _) = filho(b, si, sf, b"stsz").context("no stsz")?;
             let tam_fixo = be32(b, zi + 4) as usize;
             let n = be32(b, zi + 8) as usize;
             let tams: Vec<usize> = (0..n).map(|k| if tam_fixo != 0 { tam_fixo } else { be32(b, zi + 12 + 4 * k) as usize }).collect();
-            // offsets de chunk
+            // chunk offsets
             let chunks: Vec<usize> = if let Some((ci, _)) = filho(b, si, sf, b"stco") {
                 (0..be32(b, ci + 4) as usize).map(|k| be32(b, ci + 8 + 4 * k) as usize).collect()
             } else {
-                let (ci, _) = filho(b, si, sf, b"co64").context("sem stco/co64")?;
+                let (ci, _) = filho(b, si, sf, b"co64").context("no stco/co64")?;
                 (0..be32(b, ci + 4) as usize).map(|k| be64(b, ci + 8 + 8 * k) as usize).collect()
             };
-            // stsc → offset de cada amostra
-            let (ci, _) = filho(b, si, sf, b"stsc").context("sem stsc")?;
+            // stsc → offset of each sample
+            let (ci, _) = filho(b, si, sf, b"stsc").context("no stsc")?;
             let nst = be32(b, ci + 4) as usize;
             let stsc: Vec<(usize, usize)> = (0..nst).map(|k| (be32(b, ci + 8 + 12 * k) as usize, be32(b, ci + 12 + 12 * k) as usize)).collect();
             let mut offs = Vec::with_capacity(n);
@@ -115,16 +115,16 @@ impl VideoMp4 {
                     s += 1;
                 }
             }
-            if offs.len() != n { bail!("{path}: stsc inconsistente ({} de {n})", offs.len()); }
+            if offs.len() != n { bail!("{path}: inconsistent stsc ({} of {n})", offs.len()); }
             // stts
-            let (ti2, _) = filho(b, si, sf, b"stts").context("sem stts")?;
+            let (ti2, _) = filho(b, si, sf, b"stts").context("no stts")?;
             let mut dts = Vec::with_capacity(n);
             let mut t = 0i64;
             for k in 0..be32(b, ti2 + 4) as usize {
                 let (c, d) = (be32(b, ti2 + 8 + 8 * k), be32(b, ti2 + 12 + 8 * k) as i64);
                 for _ in 0..c { dts.push(t); t += d; }
             }
-            // ctts (opcional; versão 1 permite negativo)
+            // ctts (optional; version 1 allows negative)
             let mut cts = vec![0i64; n];
             if let Some((cti, _)) = filho(b, si, sf, b"ctts") {
                 let v1 = b[cti] == 1;
@@ -148,6 +148,6 @@ impl VideoMp4 {
                 .collect();
             return Ok(VideoMp4 { dados, timescale, largura, altura, sps, pps, nal_len, amostras });
         }
-        bail!("{path}: sem trilha de vídeo")
+        bail!("{path}: no video track")
     }
 }

@@ -1,5 +1,5 @@
-//! Painéis laterais minimalistas (Outliner à esquerda `T`, Inspector completo à direita `N`),
-//! menu rápido de criação (`Shift+A`) e Command Palette (`Cmd/Ctrl+K`).
+//! Minimalist side panels (Outliner on the left `T`, full Inspector on the right `N`),
+//! quick creation menu (`Shift+A`) and Command Palette (`Cmd/Ctrl+K`).
 use crate::ui::state::{SceneDoc, ALL_AOVS, ALL_COMPOSITOR_NODES, ALL_CONSTRAINTS, ALL_MODIFIERS};
 use crate::ui::theme;
 use egui::Ui;
@@ -54,7 +54,7 @@ impl Default for PanelsState {
     }
 }
 
-/// Painel esquerdo retrátil (`T`): Outliner hierárquico com busca, ícones por tipo e visibilidade.
+/// Collapsible left panel (`T`): hierarchical Outliner with search, per-type icons and visibility.
 pub fn show_outliner(
     ui: &mut Ui,
     state: &mut PanelsState,
@@ -64,12 +64,12 @@ pub fn show_outliner(
     ui.horizontal(|ui| {
         ui.heading("Outliner");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button("+").on_hover_text("Adicionar objeto (Shift+A)").clicked() {
+            if ui.small_button("+").on_hover_text("Add object (Shift+A)").clicked() {
                 state.show_add_menu = true;
             }
         });
     });
-    ui.add(egui::TextEdit::singleline(&mut state.outliner_filter).hint_text("Filtrar objetos..."));
+    ui.add(egui::TextEdit::singleline(&mut state.outliner_filter).hint_text("Filter objects..."));
     ui.separator();
 
     let filter = state.outliner_filter.to_ascii_lowercase();
@@ -100,7 +100,7 @@ pub fn show_outliner(
                 _ => "◼",
             };
             ui.horizontal(|ui| {
-                if ui.small_button(if hidden { "○" } else { "●" }).on_hover_text("Alternar visibilidade").clicked() {
+                if ui.small_button(if hidden { "○" } else { "●" }).on_hover_text("Toggle visibility").clicked() {
                     toggle_hide = Some(i);
                 }
                 let lbl = format!("{icon} {name}");
@@ -118,11 +118,11 @@ pub fn show_outliner(
                     }
                 }
                 resp.context_menu(|ui| {
-                    if ui.button("Duplicar (Shift+D)").clicked() {
+                    if ui.button("Duplicate (Shift+D)").clicked() {
                         dup_idx = Some(i);
                         ui.close_menu();
                     }
-                    if ui.button("Remover (X)").clicked() {
+                    if ui.button("Remove (X)").clicked() {
                         del_idx = Some(i);
                         ui.close_menu();
                     }
@@ -150,7 +150,7 @@ pub fn show_outliner(
     }
 }
 
-/// Painel direito retrátil (`N`): Inspector completo em 5 abas compactas.
+/// Collapsible right panel (`N`): full Inspector in 5 compact tabs.
 pub fn show_inspector(
     ui: &mut Ui,
     state: &mut PanelsState,
@@ -163,7 +163,7 @@ pub fn show_inspector(
         ui.selectable_value(&mut state.inspector_tab, InspectorTab::Modifiers, "Mods");
         ui.selectable_value(&mut state.inspector_tab, InspectorTab::Material, "Mat");
         ui.selectable_value(&mut state.inspector_tab, InspectorTab::Rig, "Rig");
-        ui.selectable_value(&mut state.inspector_tab, InspectorTab::WorldPost, "Mundo");
+        ui.selectable_value(&mut state.inspector_tab, InspectorTab::WorldPost, "World");
     });
     ui.separator();
 
@@ -179,7 +179,7 @@ pub fn show_inspector(
 
 fn show_tab_transform(ui: &mut Ui, doc: &mut SceneDoc, sel: Option<usize>) {
     let Some(idx) = sel else {
-        ui.colored_label(theme::TEXT_MUTED, "Selecione um objeto no viewport ou Outliner.");
+        ui.colored_label(theme::TEXT_MUTED, "Select an object in the viewport or Outliner.");
         return;
     };
     let mut loc = doc.object_loc(idx);
@@ -189,7 +189,7 @@ fn show_tab_transform(ui: &mut Ui, doc: &mut SceneDoc, sel: Option<usize>) {
     let kind = doc.objects()[idx].get("kind").and_then(|v| v.as_str()).unwrap_or("mesh").to_string();
 
     egui::Grid::new("obj_hdr_grid").num_columns(2).spacing([8.0, 5.0]).show(ui, |ui| {
-        ui.colored_label(theme::TEXT_MUTED, "Nome");
+        ui.colored_label(theme::TEXT_MUTED, "Name");
         if ui.add(egui::TextEdit::singleline(&mut name).desired_width(160.0)).changed() {
             doc.objects_mut()[idx]["name"] = json!(name);
             doc.mark_changed();
@@ -201,7 +201,7 @@ fn show_tab_transform(ui: &mut Ui, doc: &mut SceneDoc, sel: Option<usize>) {
     });
     ui.add_space(4.0);
 
-    egui::CollapsingHeader::new("Transformação").default_open(true).show(ui, |ui| {
+    egui::CollapsingHeader::new("Transform").default_open(true).show(ui, |ui| {
         let mut tr_changed = false;
         tr_changed |= vec3_row_unit(ui, "Pos", &mut loc, 0.05, "m");
         tr_changed |= vec3_row_unit(ui, "Rot", &mut rot_deg, 1.0, "°");
@@ -213,7 +213,7 @@ fn show_tab_transform(ui: &mut Ui, doc: &mut SceneDoc, sel: Option<usize>) {
     });
 
     if kind == "light" {
-        egui::CollapsingHeader::new("Luz").default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new("Light").default_open(true).show(ui, |ui| {
             let o = &mut doc.objects_mut()[idx];
             let mut energy = o.get("energy").and_then(|v| v.as_f64()).unwrap_or(100.0) as f32;
             let mut size = o.get("size").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
@@ -225,15 +225,15 @@ fn show_tab_transform(ui: &mut Ui, doc: &mut SceneDoc, sel: Option<usize>) {
                 ui.colored_label(theme::TEXT_MUTED, "Energia");
                 ch |= ui.add(egui::DragValue::new(&mut energy).speed(2.0).range(0.0..=100000.0).suffix(" W")).changed();
                 ui.end_row();
-                ui.colored_label(theme::TEXT_MUTED, "Tamanho");
+                ui.colored_label(theme::TEXT_MUTED, "Size");
                 ch |= ui.add(egui::DragValue::new(&mut size).speed(0.05).range(0.001..=50.0).suffix(" m")).changed();
                 ui.end_row();
                 ui.colored_label(theme::TEXT_MUTED, "Grupo");
                 ch |= ui.add(egui::TextEdit::singleline(&mut grp).desired_width(120.0)).changed();
                 ui.end_row();
             });
-            ch |= ui.checkbox(&mut shadow, "Projetar sombra").changed();
-            ch |= ui.checkbox(&mut visible, "Área visível na câmera").changed();
+            ch |= ui.checkbox(&mut shadow, "Cast shadow").changed();
+            ch |= ui.checkbox(&mut visible, "Area visible to camera").changed();
             if ch {
                 o["energy"] = json!(energy);
                 o["size"] = json!(size);
@@ -249,7 +249,7 @@ fn show_tab_transform(ui: &mut Ui, doc: &mut SceneDoc, sel: Option<usize>) {
         });
     }
 
-    egui::CollapsingHeader::new("Visibilidade & Light Linking").default_open(false).show(ui, |ui| {
+    egui::CollapsingHeader::new("Visibility & Light Linking").default_open(false).show(ui, |ui| {
         let o = &mut doc.objects_mut()[idx];
         if !o.get("vis").map(|v| v.is_object()).unwrap_or(false) {
             o["vis"] = json!({"cam": true, "shadow": true, "diffuse": true, "glossy": true, "holdout": false, "shadow_catcher": false});
@@ -263,8 +263,8 @@ fn show_tab_transform(ui: &mut Ui, doc: &mut SceneDoc, sel: Option<usize>) {
         let mut lg = o.get("light_group").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let mut ch = false;
         egui::Grid::new("vis_grid").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-            ch |= ui.checkbox(&mut cam, "Câmera").changed();
-            ch |= ui.checkbox(&mut sh, "Sombra").changed();
+            ch |= ui.checkbox(&mut cam, "Camera").changed();
+            ch |= ui.checkbox(&mut sh, "Shadow").changed();
             ui.end_row();
             ch |= ui.checkbox(&mut dif, "Difusa").changed();
             ch |= ui.checkbox(&mut glo, "Brilho").changed();
@@ -288,10 +288,10 @@ fn show_tab_transform(ui: &mut Ui, doc: &mut SceneDoc, sel: Option<usize>) {
         }
     });
 
-    egui::CollapsingHeader::new("Física (Corpo Rígido)").default_open(false).show(ui, |ui| {
+    egui::CollapsingHeader::new("Physics (Rigid Body)").default_open(false).show(ui, |ui| {
         let has_rigid = doc.objects()[idx].get("rigid").map(|v| v.is_object()).unwrap_or(false);
         let mut rigid_on = has_rigid;
-        if ui.checkbox(&mut rigid_on, "Ativar corpo rígido").changed() {
+        if ui.checkbox(&mut rigid_on, "Enable rigid body").changed() {
             doc.push_undo();
             if rigid_on {
                 doc.objects_mut()[idx]["rigid"] = json!({"type": "active", "bounce": 0.3, "friction": 0.5});
@@ -318,7 +318,7 @@ fn show_tab_transform(ui: &mut Ui, doc: &mut SceneDoc, sel: Option<usize>) {
 
 fn show_tab_modifiers(ui: &mut Ui, state: &mut PanelsState, doc: &mut SceneDoc, sel: Option<usize>) {
     let Some(idx) = sel else {
-        ui.colored_label(theme::TEXT_MUTED, "Selecione um objeto para editar modificadores.");
+        ui.colored_label(theme::TEXT_MUTED, "Select an object to edit modifiers.");
         return;
     };
     ui.horizontal(|ui| {
@@ -330,7 +330,7 @@ fn show_tab_modifiers(ui: &mut Ui, state: &mut PanelsState, doc: &mut SceneDoc, 
                     ui.selectable_value(&mut state.new_mod_idx, i, *m);
                 }
             });
-        if ui.button("+ Adicionar").clicked() {
+        if ui.button("+ Add").clicked() {
             doc.add_modifier(idx, ALL_MODIFIERS[state.new_mod_idx]);
         }
     });
@@ -338,7 +338,7 @@ fn show_tab_modifiers(ui: &mut Ui, state: &mut PanelsState, doc: &mut SceneDoc, 
 
     let n_mods = doc.objects()[idx].get("modifiers").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
     if n_mods == 0 {
-        ui.colored_label(theme::TEXT_MUTED, "Sem modificadores neste objeto.");
+        ui.colored_label(theme::TEXT_MUTED, "No modifiers on this object.");
         return;
     }
 
@@ -365,7 +365,7 @@ fn show_tab_modifiers(ui: &mut Ui, state: &mut PanelsState, doc: &mut SceneDoc, 
                         action = Some((mi, "del"));
                     }
                 });
-                // Edição genérica dos campos numéricos/booleanos do modificador
+                // Generic editing of the modifier's numeric/boolean fields
                 if let Some(obj) = doc.objects_mut()[idx]["modifiers"][mi].as_object_mut() {
                     let keys: Vec<String> = obj.keys().filter(|k| k.as_str() != "type").cloned().collect();
                     for k in keys {
@@ -433,7 +433,7 @@ fn show_tab_material(ui: &mut Ui, doc: &mut SceneDoc, sel: Option<usize>, open_n
                     }
                 }
             });
-        if ui.button("+ Novo").clicked() {
+        if ui.button("+ New").clicked() {
             doc.push_undo();
             let nm = format!("mat_{}", mats.len());
             doc.root["materials"][&nm] = json!({"base": [0.6, 0.6, 0.62], "rough": 0.45, "metal": 0.0});
@@ -445,7 +445,7 @@ fn show_tab_material(ui: &mut Ui, doc: &mut SceneDoc, sel: Option<usize>, open_n
         }
     });
 
-    if ui.button("Abrir Editor de Nós (Shader)").clicked() {
+    if ui.button("Open Node Editor (Shader)").clicked() {
         *open_nodes_cb = true;
     }
     ui.separator();
@@ -465,19 +465,19 @@ fn show_tab_material(ui: &mut Ui, doc: &mut SceneDoc, sel: Option<usize>, open_n
 
         let mut ch = false;
         ui.horizontal(|ui| {
-            ui.label("Cor base:");
+            ui.label("Base color:");
             ch |= ui.color_edit_button_rgb(&mut base).changed();
         });
         ch |= slider_row(ui, "Rugosidade", &mut rough, 0.0..=1.0);
-        ch |= slider_row(ui, "Metálico", &mut metal, 0.0..=1.0);
-        ch |= slider_row(ui, "Transmissão", &mut transm, 0.0..=1.0);
+        ch |= slider_row(ui, "Metallic", &mut metal, 0.0..=1.0);
+        ch |= slider_row(ui, "Transmission", &mut transm, 0.0..=1.0);
         ch |= slider_row(ui, "IOR", &mut ior, 1.0..=2.5);
         ch |= slider_row(ui, "Clearcoat", &mut coat, 0.0..=1.0);
         ch |= slider_row(ui, "Sheen", &mut sheen, 0.0..=1.0);
         ch |= slider_row(ui, "Subsurface", &mut sss, 0.0..=1.0);
         ch |= slider_row(ui, "Alfa", &mut alpha, 0.0..=1.0);
-        ch |= slider_row(ui, "Emissão", &mut emit_k, 0.0..=50.0);
-        ch |= ui.checkbox(&mut unlit, "Unlit (sem sombra)").changed();
+        ch |= slider_row(ui, "Emission", &mut emit_k, 0.0..=50.0);
+        ch |= ui.checkbox(&mut unlit, "Unlit (no shading)").changed();
 
         if ch {
             mat["base"] = json!(base);
@@ -497,7 +497,7 @@ fn show_tab_material(ui: &mut Ui, doc: &mut SceneDoc, sel: Option<usize>, open_n
 }
 
 fn show_tab_rig(ui: &mut Ui, state: &mut PanelsState, doc: &mut SceneDoc, sel: Option<usize>) {
-    ui.label("Constraints (16 tipos)");
+    ui.label("Constraints (16 types)");
     if let Some(idx) = sel {
         ui.horizontal(|ui| {
             state.new_con_idx = state.new_con_idx.min(ALL_CONSTRAINTS.len() - 1);
@@ -533,16 +533,16 @@ fn show_tab_rig(ui: &mut Ui, state: &mut PanelsState, doc: &mut SceneDoc, sel: O
     }
 
     ui.separator();
-    ui.label("Drivers (expressão matemática)");
+    ui.label("Drivers (math expression)");
     ui.horizontal(|ui| {
-        ui.label("Alvo:");
+        ui.label("Target:");
         ui.text_edit_singleline(&mut state.new_driver_target);
     });
     ui.horizontal(|ui| {
         ui.label("Expr:");
         ui.text_edit_singleline(&mut state.new_driver_expr);
     });
-    if ui.button("+ Adicionar Driver").clicked() {
+    if ui.button("+ Add Driver").clicked() {
         match crate::drivers::parse_expr(&state.new_driver_expr) {
             Ok(_) => {
                 doc.push_undo();
@@ -556,7 +556,7 @@ fn show_tab_rig(ui: &mut Ui, state: &mut PanelsState, doc: &mut SceneDoc, sel: O
                 state.driver_error = None;
                 doc.mark_changed();
             }
-            Err(e) => state.driver_error = Some(format!("Erro na expressão: {e}")),
+            Err(e) => state.driver_error = Some(format!("Expression error: {e}")),
         }
     }
     if let Some(err) = &state.driver_error {
@@ -565,7 +565,7 @@ fn show_tab_rig(ui: &mut Ui, state: &mut PanelsState, doc: &mut SceneDoc, sel: O
 }
 
 fn show_tab_world_post(ui: &mut Ui, state: &mut PanelsState, doc: &mut SceneDoc) {
-    ui.label("Motor & Pós-processamento");
+    ui.label("Engine & Post-processing");
     if !doc.root.get("post").map(|v| v.is_object()).unwrap_or(false) {
         doc.root["post"] = json!({});
     }
@@ -584,7 +584,7 @@ fn show_tab_world_post(ui: &mut Ui, state: &mut PanelsState, doc: &mut SceneDoc)
     let mut transparent = post.get("transparent").and_then(|v| v.as_bool()).unwrap_or(false);
 
     let mut ch = false;
-    egui::ComboBox::from_label("Motor")
+    egui::ComboBox::from_label("Engine")
         .selected_text(&engine)
         .show_ui(ui, |ui| {
             ch |= ui.selectable_value(&mut engine, "raster".into(), "raster").changed();
@@ -598,20 +598,20 @@ fn show_tab_world_post(ui: &mut Ui, state: &mut PanelsState, doc: &mut SceneDoc)
             }
         });
     ui.horizontal(|ui| {
-        ui.label("Amostras:");
+        ui.label("Samples:");
         ch |= ui.add(egui::DragValue::new(&mut samples).range(1..=2048)).changed();
-        ui.label("Rebat.:");
+        ui.label("Bounces:");
         ch |= ui.add(egui::DragValue::new(&mut max_bounces).range(0..=32)).changed();
     });
     ch |= slider_row(ui, "Bloom", &mut bloom, 0.0..=1.0);
     ch |= slider_row(ui, "Contorno", &mut outline, 0.0..=1.0);
     ch |= ui.checkbox(&mut denoise, "Denoiser à-trous").changed();
     ui.horizontal(|ui| {
-        ui.label("Passos DN:");
+        ui.label("DN passes:");
         ch |= ui.add(egui::DragValue::new(&mut denoise_passes).range(1..=5)).changed();
     });
-    ch |= ui.checkbox(&mut caustics, "Cáusticas").changed();
-    ch |= ui.checkbox(&mut transparent, "Fundo transparente").changed();
+    ch |= ui.checkbox(&mut caustics, "Caustics").changed();
+    ch |= ui.checkbox(&mut transparent, "Transparent background").changed();
     ch |= slider_row(ui, "Noise Th.", &mut noise_th, 0.0..=0.5);
     ch |= slider_row(ui, "Time Limit (s)", &mut time_lim, 0.0..=60.0);
 
@@ -633,7 +633,7 @@ fn show_tab_world_post(ui: &mut Ui, state: &mut PanelsState, doc: &mut SceneDoc)
 
     // Passes AOV
     ui.separator();
-    ui.label("Passe AOV no Viewport:");
+    ui.label("Viewport AOV pass:");
     egui::ComboBox::from_id_salt("aov_view_pick")
         .selected_text(&state.aov_view)
         .show_ui(ui, |ui| {
@@ -678,7 +678,7 @@ fn show_tab_world_post(ui: &mut Ui, state: &mut PanelsState, doc: &mut SceneDoc)
     }
 }
 
-/// Menu rápido `Shift+A` e Command Palette `Cmd/Ctrl+K`.
+/// Quick `Shift+A` menu and `Cmd/Ctrl+K` Command Palette.
 pub fn show_quick_menus(
     ctx: &egui::Context,
     state: &mut PanelsState,
@@ -687,20 +687,20 @@ pub fn show_quick_menus(
 ) {
     if state.show_add_menu {
         let mut open = state.show_add_menu;
-        egui::Window::new("Adicionar Objeto (Shift+A)")
+        egui::Window::new("Add Object (Shift+A)")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
                 let presets = [
-                    ("Cubo", "box"), ("Plano", "plane"), ("Esfera", "sphere"),
-                    ("Cilindro", "cyl"), ("Cone", "cone"), ("Texto 3D", "text"),
-                    ("Curva Bezier", "curve"), ("Luz Pontual", "light_point"),
-                    ("Luz Área", "light_area"), ("Luz Spot", "light_spot"),
-                    ("Luz Sol", "light_sun"), ("Volume Névoa", "fog"),
-                    ("Partículas", "particles"), ("Cabelo", "hair"),
-                    ("Grama", "grass"), ("Empty", "empty"),
+                    ("Cube", "box"), ("Plane", "plane"), ("Sphere", "sphere"),
+                    ("Cylinder", "cyl"), ("Cone", "cone"), ("3D Text", "text"),
+                    ("Bézier Curve", "curve"), ("Point Light", "light_point"),
+                    ("Area Light", "light_area"), ("Spot Light", "light_spot"),
+                    ("Sun Light", "light_sun"), ("Fog Volume", "fog"),
+                    ("Particles", "particles"), ("Hair", "hair"),
+                    ("Grass", "grass"), ("Empty", "empty"),
                 ];
                 egui::Grid::new("add_obj_grid").num_columns(2).show(ui, |ui| {
                     for (i, (lbl, key)) in presets.iter().enumerate() {
@@ -726,10 +726,10 @@ pub fn show_quick_menus(
             .resizable(false)
             .anchor(egui::Align2::CENTER_TOP, egui::Vec2::new(0.0, 60.0))
             .show(ctx, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut state.cmd_query).hint_text("Buscar ação, primitiva ou modificador..."));
+                ui.add(egui::TextEdit::singleline(&mut state.cmd_query).hint_text("Search action, primitive or modifier..."));
                 let q = state.cmd_query.to_ascii_lowercase();
                 egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                    for (lbl, key) in [("Adicionar Cubo", "box"), ("Adicionar Esfera", "sphere"), ("Adicionar Luz Área", "light_area"), ("Adicionar Curva", "curve"), ("Adicionar Partículas", "particles"), ("Adicionar Cabelo", "hair")] {
+                    for (lbl, key) in [("Add Cube", "box"), ("Add Sphere", "sphere"), ("Add Area Light", "light_area"), ("Add Curve", "curve"), ("Add Particles", "particles"), ("Add Hair", "hair")] {
                         if q.is_empty() || lbl.to_ascii_lowercase().contains(&q) {
                             if ui.selectable_label(false, lbl).clicked() {
                                 let idx = doc.add_object(key);
@@ -740,7 +740,7 @@ pub fn show_quick_menus(
                     }
                     if let Some(&obj_i) = selected.first() {
                         for m in ALL_MODIFIERS {
-                            let lbl = format!("Modificador: {m}");
+                            let lbl = format!("Modifier: {m}");
                             if q.is_empty() || lbl.to_ascii_lowercase().contains(&q) {
                                 if ui.selectable_label(false, &lbl).clicked() {
                                     doc.add_modifier(obj_i, m);

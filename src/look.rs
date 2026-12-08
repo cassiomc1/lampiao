@@ -282,6 +282,8 @@ pub fn run_look(opts: LookOpts<'_>) -> Result<Value> {
     if let Some(ref lens) = opts.lens {
         apply_diagnostic_lens(&mut sc, lens)?;
     }
+    // raios do compositor (px) acompanham a resolução do tile, como o Adapt To Render Scale do Blender 5.4
+    sc.comp_ref_width.get_or_insert(sc.width);
     sc.width = opts.tile_size.clamp(64, 1024);
     sc.height = opts.tile_size.clamp(64, 1024);
     sc.ss = 1;

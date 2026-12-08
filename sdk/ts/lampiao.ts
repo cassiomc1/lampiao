@@ -14,6 +14,8 @@ export interface MaterialSpec {
   ior?: number;
   transm?: number;
   dispersion?: number;
+  /** energy-preserving Oren-Nayar diffuse roughness, 0..1 (0 = Lambert) */
+  diffuse_rough?: number;
   shader?: string;
   [k: string]: unknown;
 }

@@ -282,7 +282,9 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
             col += dif * vdf / PI * e * lq + step(0.5, length(spec)) * e * 0.05 * sh * vgl;
             continue;
         }
-        col += (dif * vdf / PI + spec * vgl) * e * lit;
+        var dif_l = dif;
+        if (m.x.w > 0.0) { dif_l = eon(albedo, m.x.w, n, v, ld) * (1.0 - metal) * (1.0 - transm); }
+        col += (dif_l * vdf / PI + spec * vgl) * e * lit;
         if (coat > 0.0 && ndl > 0.0) {
             col += coat * ggx(n, v, ld, coat_r, vec3f(0.04)) * vgl * e * lit;
         }

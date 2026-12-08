@@ -55,6 +55,27 @@ struct Mat {
 
 const PI: f32 = 3.14159265;
 
+// Difusa rugosa (Oren-Nayar "EON": base de Fujii + lóbulo de multi-espalhamento que devolve a energia perdida),
+// o modelo do Diffuse Roughness do Cycles/OpenPBR. Devolve π·f para o albedo `rho`; com sg = 0 é exatamente rho.
+// eon_g(μ) = (1/π)∫(s/t)μᵢdωᵢ, ajustado por mínimos quadrados em (1-μ) (erro < 0.0012); 0.072495 é sua média 2∫g μ dμ.
+fn eon_g(mu: f32) -> f32 {
+    let u = 1.0 - clamp(mu, 0.0, 1.0);
+    return u * (0.070154 + u * (0.414197 - 0.197232 * u));
+}
+fn eon(rho: vec3f, sg: f32, n: vec3f, v: vec3f, l: vec3f) -> vec3f {
+    let mi = clamp(dot(n, l), 0.0, 1.0);
+    let mo = clamp(dot(n, v), 0.0, 1.0);
+    let s = dot(l, v) - mi * mo;
+    let t = select(1.0, max(max(mi, mo), 1e-4), s > 0.0);
+    let a = 1.0 / (1.0 + (0.5 - 2.0 / (3.0 * PI)) * sg);
+    let b = sg * a;
+    let e_avg = a + b * 0.072495;
+    let e_o = a + b * eon_g(mo);
+    let e_i = a + b * eon_g(mi);
+    let rho_ms = rho * rho * e_avg / (vec3f(1.0) - rho * (1.0 - e_avg));
+    return rho * max(a + b * s / t, 0.0) + rho_ms * (1.0 - e_o) * (1.0 - e_i) / max(1.0 - e_avg, 1e-4);
+}
+
 fn rotz(d: vec3f, a: f32) -> vec3f {
     let c = cos(a); let s = sin(a);
     return vec3f(c * d.x - s * d.y, s * d.x + c * d.y, d.z);

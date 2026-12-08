@@ -17,6 +17,8 @@ cargo build --release
 ./target/release/lampiao render scene.json frames.jsonl --out frames --profile final --video out.mp4 --strict
 ./target/release/lampiao render scene.json frames.jsonl --out frames --timings timings.json
 ./target/release/lampiao look scene.json --out sheet.jpg --lens zebra --strict
+./target/release/lampiao compare frames/f0001.jpg ref/f0001.jpg --diff diff.png
+./target/release/lampiao check scene.json --target game --max-tris 100000
 ./target/release/lampiao watch scene.json --out preview.jpg --profile previs
 ./target/release/lampiao edit edit.json --out edit_out
 ./target/release/lampiao edit-scene scene.json --patch patch.json --out scene_v2.json
@@ -166,6 +168,10 @@ Shadow layers are cached per layer only when the shadow inputs are byte-identica
 ```
 
 `timings.json` reports CPU stages (load, frame evaluate + readback, encode/write, output queue wait) as `count`/`median_ms`/`p95_ms`/`mean_ms` plus GPU pass spans from `TIMESTAMP_QUERY` (`shadow`, `main`, `gi`, `scatter`, `fog`, `motion_blur`, `fx`, `bloom_down`, `bloom_up`, `tone`; `pt_trace`, `pt_aov`, `pt_denoise`/`pt_resolve` in the path engine), the shadow layers `reused`/`rendered`, and `dropped_passes`/`dropped_by_label` (a stage is reported as dropped, never averaged as zero, when the query pool is full or the driver returned a non-monotonic pair). Without `--timings` nothing is timed and the render path is unchanged; adapters without timestamp support report `"available": false`.
+
+`lampiao compare a.png b.png [--diff diff.png]` compares two images pixel by pixel and prints `differing_pixels`, `max_channel_diff` and `psnr_db` (`null` when identical) as JSON; `--diff` writes an image that marks the differing pixels in red over a dimmed copy of `a`. It is also an MCP tool. `lampiao check` takes `--target game|unity|mobile|print` on top of `--profile`: each target carries triangle, texture-side and LOD budgets (planning defaults; each row states where its numbers come from), and violations are reported per object as warnings.
+
+The MCP server journals every `tools/call`: a `start` line hits disk *before* the call runs and an `end` line follows it, so a crash still names the call that was running (`src/journal.rs`; `LAMPIAO_JOURNAL` picks the file, `0` disables; `~/Library/Logs/lampiao/journal.jsonl` / `$XDG_STATE_HOME/lampiao/journal.jsonl` by default; rotates past 16 MB). Arguments are summarized, never copied, and secret-looking keys are `<redacted>`. MCP writes (`out`, `diff`, `video`, …) are confined to the server's current directory; `LAMPIAO_ALLOW_WRITES` accepts a `PATH`-style list of extra roots or `any`.
 
 ## Current Limits
 

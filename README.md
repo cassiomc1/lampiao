@@ -6,7 +6,7 @@
 
 Every scene is a deterministic JSON file (`scene.json` + `frames.jsonl`): the same input produces the same image, and edits made by agents on disk hot-reload live in the GUI (and vice versa).
 
-![lampião hero render](docs/hero.png)
+![Lampião: pure-Rust 3D modeling, simulation & rendering engine](docs/hero.gif)
 
 ## Quick Start
 

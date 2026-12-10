@@ -26,7 +26,7 @@ pub const ALL_CONSTRAINTS: &[&str] = &[
 /// All compositor nodes Lampião supports.
 pub const ALL_COMPOSITOR_NODES: &[&str] = &[
     "exposure", "color_balance", "hue_sat", "blur", "glare", "vignette",
-    "lens_distortion", "sharpen", "mix_color",
+    "lens_distortion", "sharpen", "mix_color", "film_grain", "halation",
 ];
 
 /// All 13 AOV passes Lampião supports (kept in sync with `crate::pt::AOV_NAMES`).
@@ -587,15 +587,17 @@ impl SceneDoc {
             self.root["compositor"] = json!([]);
         }
         let node = match kind {
-            "exposure" => json!({"type": "exposure", "ev": 0.25}),
+            "exposure" => json!({"type": "exposure", "stops": 0.25}),
             "color_balance" => json!({"type": "color_balance", "lift": [1.0, 1.0, 1.0], "gamma": [1.0, 1.0, 1.0], "gain": [1.0, 1.0, 1.0]}),
             "hue_sat" => json!({"type": "hue_sat", "hue": 0.0, "sat": 1.1, "val": 1.0}),
             "blur" => json!({"type": "blur", "radius": 3.0}),
-            "glare" => json!({"type": "glare", "threshold": 1.0, "mix": 0.25, "size": 6}),
-            "vignette" => json!({"type": "vignette", "strength": 0.35, "radius": 0.75}),
+            "glare" => json!({"type": "glare", "threshold": 1.0, "strength": 0.25, "radius": 6.0}),
+            "vignette" => json!({"type": "vignette", "strength": 0.35, "softness": 0.5}),
             "lens_distortion" => json!({"type": "lens_distortion", "distort": 0.02, "dispersion": 0.01}),
             "sharpen" => json!({"type": "sharpen", "amount": 0.35}),
-            "mix_color" => json!({"type": "mix_color", "color": [1.0, 0.95, 0.9], "factor": 0.1}),
+            "mix_color" => json!({"type": "mix_color", "color": [1.0, 0.95, 0.9], "fac": 0.1}),
+            "film_grain" => json!({"type": "film_grain", "amount": 0.04, "size": 1.0, "seed": 0}),
+            "halation" => json!({"type": "halation", "threshold": 0.7, "strength": 0.25, "radius": 12.0}),
             _ => json!({"type": kind}),
         };
         self.root["compositor"].as_array_mut().unwrap().push(node);
@@ -679,5 +681,17 @@ mod tests {
         doc.insert_keyframe("objects.1.loc", 24.0, json!([2.0, 0.0, 0.5]));
         assert_eq!(doc.root["anim"][0]["keys"].as_array().unwrap().len(), 2);
         assert!(doc.validate_scene().is_ok());
+    }
+
+    #[test]
+    fn every_compositor_default_parses() {
+        let mut doc = SceneDoc::default_scene();
+        for k in ALL_COMPOSITOR_NODES {
+            doc.add_compositor_node(k);
+        }
+        for n in doc.root["compositor"].as_array().unwrap() {
+            serde_json::from_value::<crate::compositor::CompNode>(n.clone())
+                .unwrap_or_else(|e| panic!("default node {n} does not parse: {e}"));
+        }
     }
 }

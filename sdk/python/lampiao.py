@@ -22,7 +22,7 @@ class Scene:
     anim: List[Dict[str, Any]] = field(default_factory=list)
     drivers: List[Dict[str, Any]] = field(default_factory=list)
     frames: List[Dict[str, Any]] = field(default_factory=list)
-    # named parameters: {"R": 0.05, "H": "=R*4"}; any "=expr" string in the scene reads them
+    # named parameters: {"R": 0.05, "H": "=R*4"}; with at least one, any "=expr" string in the scene reads them
     params: Dict[str, Any] = field(default_factory=dict)
 
     def add_material(self, name: str, **props: Any) -> "Scene":

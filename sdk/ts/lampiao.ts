@@ -32,8 +32,8 @@ export interface SceneSpec {
   objects: Record<string, unknown>[];
   anim?: Record<string, unknown>[];
   drivers?: Record<string, unknown>[];
-  /** named parameters (`{"R": 0.05, "H": "=R*4"}`); any `"=expr"` string in the scene reads them */
-  params?: Record<string, number | string | unknown>;
+  /** named parameters (`{"R": 0.05, "H": "=R*4"}`); with this block, any `"=expr"` string in the scene reads them */
+  params?: Record<string, unknown>;
 }
 
 /** Bones simulated as capsules joined by spherical joints (see `lampiao spec --topic physics`). */

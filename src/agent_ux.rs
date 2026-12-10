@@ -125,7 +125,7 @@ const SPEC_RENDER: &str = r#"# Lampião Topic: render
 - Shadow layers with an unchanged light matrix and draw list are reused across frames (identical pixels; `LAMPIAO_SHADOW_CACHE=0` forces a full re-render).
 - Panoramic cameras (`camera.projection`: `"equirect"` 360°×180° or `"fisheye"` equidistant with `fov`, degrees; Blender 5.3): `path` only — the raster warns and renders perspective; no DoF/motion blur in panoramic (as in EEVEE). Great for a single 360° `look`.
 - `aniso` (material) now also roughens glass/transmission in `path`; `prim: "quadsphere"` (all-quad sphere); `curve_to_mesh` gains `miter_scale`; `kind: "splat"` accepts `.spz` (v1–4).
-- Named parameters: `"params": {"R": 0.05, "H": "=R*4"}` and any `"=expr"` string in the scene (`"r": "=R"`, `"loc": ["=H/2", 0, 0]`); change one number, every size follows.
+- Named parameters: `"params": {"R": 0.05, "H": "=R*4"}` and any `"=expr"` string in that scene outside `props` (`"r": "=R"`, `"loc": ["=H/2", 0, 0]`); change one number, every size follows. Without a `params` block nothing is evaluated.
 - `prim: "glb"` (a glTF/USD file as an editable mesh, modifiers apply) and `prim: "geofunc"` (a GeoFunc `.py` program built by the `geofunc` runtime into a cached GLB; `params` override its constants).
 "#;
 

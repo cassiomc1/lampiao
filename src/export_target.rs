@@ -120,7 +120,7 @@ pub fn check(t: &ExportTarget, tris_per_obj: &[(String, usize)]) -> Vec<String> 
 }
 
 pub fn json_of(t: &ExportTarget, ext: &str) -> Value {
-    let applied = !matches!(ext, "glb" | "usda" | "usdz" | "tscn" | "xml" | "urdf" | "3mf");
+    let applied = !matches!(ext, "glb" | "usda" | "usdz" | "tscn" | "xml" | "urdf" | "3mf" | "ifc");
     json!({
         "name": t.name,
         "units_per_m": t.units_per_m,

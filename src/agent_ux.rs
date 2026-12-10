@@ -130,6 +130,10 @@ Formats in `lampiao export scene.json --out <file>`:
 - `.3mf` (OPC compliant, respects `scene.units`), `.usdz` (64-byte aligned + `UsdPhysics`), `.usda` (with `UsdPhysics.MassAPI`/`CollisionAPI`)
 - `.obj` (+ `.mtl`), `.ply`, `.stl`
 - Robotics & Engines: `.xml` (MuJoCo MJCF with exact Blow & Binstock inertia + `UCX_*` convex hulls), `.urdf` (ROS/Gazebo/Isaac URDF), `.tscn` (Godot 4 StaticBody3D + ConvexPolygonShape3D)
+- BIM: `.ifc` (IFC4: one product per object from `props.ifc_class`/`guid`/`storey`/`material`/`psets`, triangulated colored body)
+BIM/CAD input: `.ifc/.ifczip/.step/.stp/.iges/.brep` work in place of scene.json (cached; `lampiao import` to keep the scene).
+`lampiao qto` (area/volume/mass CSV/XLSX), `diff` (two versions by guid/name), `clash` (hard/clearance, review.json pins, BCF),
+`check --rules rules.json|.ids` (failures + coverage), `draw --sheet` (A3: plan cut, sections, elevations, hidden lines, quantity table).
 - Conditioning: `lampiao condition scene.json --stabilize --fair 2 --hulls 8 --lods 0.5,0.25 --out ready.glb --quantize`
 - Batch & streaming: `lampiao batch --out-dir ./ready *.json` and `--in -` / `--out -`
 - Destination presets: `--target blender|godot|unity|unreal|roblox` bakes unit + up axis into OBJ/STL/PLY (glTF/USD untouched) and checks the destination's triangle budget; every export warns with a per-material `lossy` list when the format drops material data.
@@ -286,6 +290,12 @@ pub fn run_doctor() -> Result<Value> {
     let blender = check_cmd("blender", "--version");
     let gltf_val = check_cmd("gltf_validator", "--version");
     let has_gui = cfg!(feature = "gui");
+    let found = |p: Option<std::path::PathBuf>, what: &str| match p {
+        Some(p) => json!({"available": true, "path": p}),
+        None => json!({"available": false, "detail": format!("{what} not found on PATH")}),
+    };
+    let ifcconvert = found(crate::cad::ifcconvert_bin(), "IfcConvert");
+    let freecad = found(crate::cad::freecad_bin(), "FreeCADCmd");
 
     let mut recommendations: Vec<String> = Vec::new();
     if !gpu_status {
@@ -296,6 +306,12 @@ pub fn run_doctor() -> Result<Value> {
     }
     if !blender["available"].as_bool().unwrap_or(false) {
         recommendations.push("blender not found: direct .blend import is disabled (.glb/.obj/.stl/.usda/.fbx remain native).".into());
+    }
+    if !ifcconvert["available"].as_bool().unwrap_or(false) {
+        recommendations.push("IfcConvert not found: .ifc import uses the native reader (openings are not cut); install IfcOpenShell's IfcConvert for exact geometry.".into());
+    }
+    if !freecad["available"].as_bool().unwrap_or(false) {
+        recommendations.push("FreeCADCmd not found: .step/.stp/.iges/.brep import is disabled; install FreeCAD or set FREECAD_BIN.".into());
     }
     if !has_gui {
         recommendations.push("Built headless (no GUI): to launch `lampiao ui`, build with `cargo build --release --features gui`.".into());
@@ -314,6 +330,8 @@ pub fn run_doctor() -> Result<Value> {
             "ffmpeg": ffmpeg,
             "blender": blender,
             "gltf_validator": gltf_val,
+            "ifcconvert": ifcconvert,
+            "freecad": freecad,
         },
         "recommendations": recommendations,
     }))
@@ -343,6 +361,10 @@ description: Pure-Rust headless 3D modeling, simulation, rendering, mesh conditi
    - Diagnostic visual lenses: `lampiao look scene.json --lens zebra|clay|curvature --out diag.jpg`
    - Final render & MP4: `lampiao render scene.json frames.jsonl --out out --profile final --video out.mp4 --strict`
    - Validated compact GLB / Robotics: `lampiao export scene.json --out asset.glb --quantize --validate` (or `.3mf`, `.usdz`, `.xml` MJCF, `.urdf`, `.tscn`).
+5. **BIM/CAD** (`.ifc`, `.step` work in place of scene.json; `lampiao spec --topic export`):
+   - Quantities, versions, clashes: `lampiao qto model.ifc --by ifc_class --out q.xlsx`, `lampiao diff v1.ifc v2.ifc`, `lampiao clash model.ifc --a ifc_class=IfcDuct* --b ifc_class=IfcBeam --clearance 0.05 --pins`
+   - Rules and sheets: `lampiao check model.ifc --rules rules.json|spec.ids`, `lampiao draw model.ifc --sheet --cut-z 1.2 --out sheet.svg`
+   - Rehearse writes: `lampiao edit-scene scene.json patch.json --dry-run` then `--confirm <token>`; IFC4 out: `lampiao export scene.json --out model.ifc`
 "#;
 
 pub fn run_skills_cli(args: &[String]) -> Result<()> {

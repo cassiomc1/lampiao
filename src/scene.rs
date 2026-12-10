@@ -419,6 +419,9 @@ pub enum Kind {
         /// skinning mode: "lbs" (default) or "cor" (Center-of-Rotation, avoids candy-wrapper collapse)
         #[serde(default = "d_skinning")]
         skinning: String,
+        /// physics on the skeleton: one capsule body per bone, spherical joints, pose following
+        #[serde(default)]
+        ragdoll: Option<Ragdoll>,
     },
     Text {
         body: String,
@@ -551,6 +554,15 @@ pub enum Prim {
         #[serde(default = "d_segs")]
         segs: u32,
     },
+    /// quad patch spanned by 4 boundary curves going around a loop (Coons patch; see `patch.rs`); add a
+    /// `shrinkwrap` modifier to land it on a reference surface (patch retopology)
+    Patch {
+        curves: Vec<Vec<[f32; 3]>>,
+        #[serde(default = "d_patch_n")]
+        u: u32,
+        #[serde(default = "d_patch_n")]
+        v: u32,
+    },
     /// procedural SDF rock with a fracture network (joint-set fracture, inspired by loverocks)
     Rock {
         #[serde(default = "d_rock_r")]
@@ -580,7 +592,7 @@ pub enum Prim {
         #[serde(default)]
         up: crate::import::Up,
     },
-    /// USD ASCII (.usda)
+    /// USD text layer (.usda) or package (.usdz), composed (sublayers, references, variants); see `usd.rs`
     Usda {
         path: String,
         #[serde(default = "d_up_y")]
@@ -594,6 +606,7 @@ pub enum Prim {
     },
 }
 
+fn d_patch_n() -> u32 { 16 }
 fn d_up_y() -> crate::import::Up { crate::import::Up::Y }
 fn d_rock_r() -> f32 { 0.6 }
 fn d_rock_detail() -> u32 { 2 }
@@ -706,8 +719,113 @@ pub struct Body {
     pub shape: Option<String>,
     #[serde(default = "d_max_hulls")]
     pub max_hulls: usize,
+    /// powered ragdoll: an active body pulled towards its animated pose (`frames.jsonl`/`anim` loc/rot)
+    #[serde(default)]
+    pub follow: Option<Follow>,
 }
 fn d_max_hulls() -> usize { 8 }
+
+/// A value that is constant or keyed over time: `0.5`, `[x, y, z]`, or `[[t, v], ...]` / `[[t, x, y, z], ...]`
+/// (seconds, linear between keys, held outside them).
+#[derive(Deserialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum Keyed {
+    Num(f32),
+    Vec([f32; 3]),
+    Keys(Vec<Vec<f32>>),
+}
+
+impl Keyed {
+    /// Value at time `t` (a scalar fills x, y and z).
+    pub fn at(&self, t: f32) -> [f32; 3] {
+        let row = |k: &[f32]| -> [f32; 3] {
+            match k.len() {
+                0 | 1 => [0.0; 3],
+                2 => [k[1]; 3],
+                _ => [k[1], *k.get(2).unwrap_or(&0.0), *k.get(3).unwrap_or(&0.0)],
+            }
+        };
+        match self {
+            Keyed::Num(v) => [*v; 3],
+            Keyed::Vec(v) => *v,
+            Keyed::Keys(k) if k.is_empty() => [0.0; 3],
+            Keyed::Keys(k) => {
+                if t <= k[0][0] {
+                    return row(&k[0]);
+                }
+                let last = &k[k.len() - 1];
+                if t >= last[0] {
+                    return row(last);
+                }
+                let i = k.partition_point(|r| r[0] <= t).saturating_sub(1);
+                let (a, b) = (row(&k[i]), row(&k[i + 1]));
+                let span = k[i + 1][0] - k[i][0];
+                let u = if span > 0.0 { (t - k[i][0]) / span } else { 0.0 };
+                std::array::from_fn(|j| a[j] + (b[j] - a[j]) * u)
+            }
+        }
+    }
+}
+
+/// Pose matching for an active body: `strength` 1 follows the animation (still colliding), 0 is a limp ragdoll.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Follow {
+    #[serde(default = "d_keyed_one")]
+    pub strength: Keyed,
+    /// seconds to halve the pose error at full strength (smaller = stiffer)
+    #[serde(default = "d_follow_halflife")]
+    pub halflife: f32,
+}
+fn d_keyed_one() -> Keyed { Keyed::Num(1.0) }
+fn d_follow_halflife() -> f32 { 0.05 }
+
+/// Ragdoll on a GLB skeleton: each bone in `bones` (default: every skinned joint) becomes a capsule from its head
+/// to its children's heads, linked to its nearest simulated ancestor by a spherical joint (`limit`: ± angle about
+/// each axis, rad). Bodies collide with `passive` rigid bodies and the `ground` plane (z, m), not with each other
+/// unless `self_collide`. `follow` pulls every bone towards the animated pose (as on objects); without it the
+/// skeleton is limp from the first frame.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Ragdoll {
+    #[serde(default)]
+    pub bones: Vec<String>,
+    #[serde(default = "d_rag_radius")]
+    pub radius: f32,
+    /// kg per bone
+    #[serde(default = "d_one")]
+    pub mass: f32,
+    #[serde(default = "d_rag_friction")]
+    pub friction: f32,
+    #[serde(default)]
+    pub limit: Option<f32>,
+    #[serde(default)]
+    pub ground: Option<f32>,
+    #[serde(default)]
+    pub self_collide: bool,
+    #[serde(default)]
+    pub follow: Option<Follow>,
+}
+fn d_rag_radius() -> f32 { 0.04 }
+fn d_rag_friction() -> f32 { 0.8 }
+
+/// Joint motor (rapier position motor): drives a revolute angle (rad), a prismatic offset (m) or a spherical
+/// joint's three angles towards `target`.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Motor {
+    #[serde(default = "d_keyed_zero")]
+    pub target: Keyed,
+    #[serde(default = "d_motor_stiff")]
+    pub stiffness: f32,
+    #[serde(default = "d_motor_damp")]
+    pub damping: f32,
+    #[serde(default)]
+    pub max_force: Option<f32>,
+}
+fn d_keyed_zero() -> Keyed { Keyed::Num(0.0) }
+fn d_motor_stiff() -> f32 { 1000.0 }
+fn d_motor_damp() -> f32 { 10.0 }
 fn d_active() -> String { "active".into() }
 fn d_bounce_b() -> f32 { 0.35 }
 fn d_friction() -> f32 { 0.5 }
@@ -730,6 +848,9 @@ pub struct JointSpec {
     pub axis: [f32; 3],
     #[serde(default)]
     pub limits: Option<[f32; 2]>,
+    /// position motor (revolute, prismatic, spherical)
+    #[serde(default)]
+    pub motor: Option<Motor>,
 }
 
 // ------------------------------------------------------------------ frames

@@ -564,10 +564,10 @@ fn tools() -> Value {
         },
         {
             "name": "spec",
-            "description": "Input format by topic (core|materials|modifiers|anim|physics|render|export|mcp|all). Use topic='core' to save tokens.",
+            "description": "Input format by topic (core|materials|modifiers|anim|physics|render|export|mcp|plan|all). Use topic='core' to save tokens.",
             "inputSchema": {
                 "type": "object",
-                "properties": {"topic": {"type": "string", "description": "core|materials|modifiers|anim|physics|render|export|mcp|all"}},
+                "properties": {"topic": {"type": "string", "description": "core|materials|modifiers|anim|physics|render|export|mcp|plan|all"}},
                 "additionalProperties": false
             }
         },
@@ -643,6 +643,23 @@ fn tools() -> Value {
                     "diff": {"type": "string", "description": "optional path of the difference image to write (.png)"}
                 },
                 "required": ["a", "b"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "plan",
+            "description": "Builds a 3D model from a declarative floor plan (plan.json): walls with doors and windows, rooms with floor/ceiling finishes, slabs and roofs, pools, stairs, typical floors repeated into tall buildings, and ruins (broken walls/slabs with rubble). Finishes like concrete, wood, paint:<color>, tile, glass, water, brick, stone get seamless textures. Writes scene.json + frames.jsonl + plan.svg with BIM props (qto/draw/export .ifc) and game hints (export .glb). Change one element with patch (JSON merge patch on the id-keyed maps) and rebuild. Returns room areas and issues.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "plan": {"type": "string", "description": "path of plan.json (see `lampiao plan --example` / spec topic plan)"},
+                    "out": {"type": "string", "description": "output folder (default <plan>_build)"},
+                    "patch": {"type": "string", "description": "JSON merge patch applied to plan.json before building (inline JSON or a file), e.g. {\"walls\":{\"w2\":{\"finish\":\"brick\"}}}; null removes an element"},
+                    "level": {"type": "string", "description": "level drawn in plan.svg (default: the first)"},
+                    "svg": {"type": "boolean", "description": "write plan.svg (default true)"},
+                    "strict": {"type": "boolean", "description": "fail when the plan has errors"}
+                },
+                "required": ["plan"],
                 "additionalProperties": false
             }
         },
@@ -1235,6 +1252,14 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             v.extend(["compare".into(), need(a, "a")?, need(a, "b")?]);
             if let Some(d) = str_arg(a, "diff")? { v.extend(["--diff".into(), d]); }
         }
+        "plan" => {
+            v.extend(["plan".into(), need(a, "plan")?]);
+            if let Some(o) = str_arg(a, "out")? { v.extend(["--out".into(), o]); }
+            if let Some(p) = str_arg(a, "patch")? { v.extend(["--patch".into(), p]); }
+            if let Some(l) = str_arg(a, "level")? { v.extend(["--level".into(), l]); }
+            if !bool_arg(a, "svg", true)? { v.push("--no-svg".into()); }
+            if bool_arg(a, "strict", false)? { v.push("--strict".into()); }
+        }
         "qto" => {
             v.extend(["qto".into(), need(a, "scene")?]);
             if let Some(f) = str_arg(a, "frames")? { v.push(f); }
@@ -1431,6 +1456,7 @@ fn tool_keys(name: &str) -> &'static [&'static str] {
         "export" => &["scene", "frames", "out", "frame", "quantize", "validate", "target"],
         "draw" => &["scene", "frames", "frame", "out", "objects", "sheet", "views", "cut_z", "by", "title", "hidden"],
         "qto" => &["scene", "frames", "frame", "by", "density", "out"],
+        "plan" => &["plan", "out", "patch", "level", "svg", "strict"],
         "diff" => &["a", "b", "out", "measure"],
         "clash" => &["scene", "frames", "frame", "a", "b", "clearance", "tolerance", "group_by", "pins", "review", "bcf", "out"],
         "import" => &["file", "out", "engine", "spaces"],
@@ -1535,6 +1561,24 @@ fn enforce_write_roots(name: &str, args: &Map<String, Value>, roots: &[std::path
         if let Some(Value::String(path)) = args.get(*key) {
             if let Err(e) = write_path_allowed(path, roots) {
                 return Some(format!("tool \"{name}\": {e}"));
+            }
+        }
+    }
+    // `plan` with `patch` rewrites the plan file itself, and without `out` it builds into <plan>_build beside it
+    if name == "plan" {
+        if let Some(Value::String(plan)) = args.get("plan") {
+            if args.get("patch").is_some() {
+                if let Err(e) = write_path_allowed(plan, roots) {
+                    return Some(format!("tool \"{name}\": patch rewrites {plan}: {e}"));
+                }
+            }
+            if args.get("out").is_none() {
+                let p = std::path::Path::new(plan);
+                let stem = p.file_stem().and_then(|x| x.to_str()).unwrap_or("plan");
+                let dflt = p.with_file_name(format!("{stem}_build"));
+                if let Err(e) = write_path_allowed(&dflt.to_string_lossy(), roots) {
+                    return Some(format!("tool \"{name}\": without out it writes {}: {e}. Fix: pass out", dflt.display()));
+                }
             }
         }
     }
@@ -1713,7 +1757,7 @@ fn call_tool(name: &str, args: &Map<String, Value>, read_only: bool) -> Value {
                 Err(e) => text(e, true),
             }
         }
-        "check" | "compare" | "qto" | "diff" | "clash" | "import" | "measure" | "stage" | "bake" | "bake_sim" | "edit" | "tween"
+        "check" | "compare" | "plan" | "qto" | "diff" | "clash" | "import" | "measure" | "stage" | "bake" | "bake_sim" | "edit" | "tween"
         | "draw" | "trace" | "condition" | "check_level"
         | "voxel_init" | "voxel_info" | "voxel_equip" | "voxel_add_cube" | "voxel_add_accessory"
         | "voxel_paint" | "voxel_export" | "voxel_import_bbmodel" => match command_args(name, args) {

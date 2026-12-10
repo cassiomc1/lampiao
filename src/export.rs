@@ -59,6 +59,47 @@ pub struct Stats {
     pub vertices: usize,
 }
 
+/// What a format drops from each material: `[{"material", "lost": [..]}]`, only for materials that lose something.
+/// It lists color and roughness always, the other features only when the material uses them. glTF keeps everything this
+/// exporter knows; MTL keeps factors, color/normal/emission maps and alpha; the other formats write geometry only.
+pub fn lossy(ext: &str, sc: &ExpScene) -> Vec<Value> {
+    let used = |m: &ExpMat| -> Vec<&'static str> {
+        // every material has a color and a roughness; the rest only when set
+        let mut f = vec!["base_color", "roughness"];
+        if m.base[3] < 1.0 { f.push("alpha"); }
+        if m.metal > 0.0 { f.push("metallic"); }
+        if m.emit.iter().any(|&c| c > 0.0) { f.push("emission"); }
+        if m.transm > 0.0 { f.push("transmission"); }
+        if m.blend { f.push("alpha_blend"); }
+        if m.mask { f.push("alpha_mask"); }
+        if m.nearest { f.push("nearest_sampling"); }
+        for (slot, name) in [(0, "color_map"), (1, "normal_map"), (2, "metal_rough_map"), (3, "emission_map")] {
+            if m.img[slot].is_some() { f.push(name); }
+        }
+        f
+    };
+    let kept: &[&str] = match ext {
+        "glb" => return Vec::new(),
+        "obj" => &["base_color", "alpha", "roughness", "metallic", "emission", "alpha_blend", "color_map", "normal_map", "emission_map"],
+        _ => &[],
+    };
+    let mut in_use = vec![false; sc.mats.len()];
+    for o in &sc.objs {
+        for (_, mi) in &o.parts {
+            if let Some(u) = in_use.get_mut(*mi) { *u = true; }
+        }
+    }
+    sc.mats
+        .iter()
+        .zip(in_use)
+        .filter(|(_, u)| *u)
+        .filter_map(|(m, _)| {
+            let lost: Vec<&str> = used(m).into_iter().filter(|f| !kept.contains(f)).collect();
+            (!lost.is_empty()).then(|| json!({"material": m.name, "lost": lost}))
+        })
+        .collect()
+}
+
 /// Format by the destination extension.
 pub fn write(path: &str, sc: &ExpScene) -> Result<(Vec<(String, Vec<u8>)>, Stats)> {
     write_opts(path, sc, false)
@@ -565,6 +606,12 @@ fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
+/// Stored zip, for other modules' tests (`.usdz` reading).
+#[cfg(test)]
+pub fn zip_for_tests(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    zip_store(entries, true)
+}
+
 fn zip_store(entries: &[(&str, &[u8])], align64: bool) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
@@ -1063,6 +1110,22 @@ mod tests {
             hi = hi.max(b);
         }
         assert!(lo.distance(Vec3::new(-0.5, -1.0, -1.5)) < 1e-5 && hi.distance(Vec3::new(5.5, 1.0, 11.5)) < 1e-5, "{lo} {hi}");
+    }
+
+    #[test]
+    fn lossy_reports_only_used_features_the_format_drops() {
+        let sc = scene();
+        assert!(lossy("glb", &sc).is_empty());
+        let obj = lossy("obj", &sc);
+        // "lâmpada" uses blend + color map + emission, all kept by MTL; nothing to report  // pt-ok: material name
+        assert!(obj.is_empty(), "{obj:?}");
+        let stl = lossy("stl", &sc);
+        assert_eq!(stl.len(), 2);
+        let lamp = stl.iter().find(|v| v["material"] != "bright green").unwrap();
+        let lost: Vec<&str> = lamp["lost"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
+        for f in ["alpha", "metallic", "emission", "alpha_blend", "color_map"] {
+            assert!(lost.contains(&f), "{f} missing in {lost:?}");
+        }
     }
 
     #[test]

@@ -5,6 +5,8 @@ minimalist dark-theme 3D GUI is available via `--features gui` with `lampiao ui 
 
 1. `lampiao spec [--topic core|materials|modifiers|anim|physics|render|export|mcp|all]` prints the format (use `--topic core` for ~900 tokens). Use `lampiao doctor` to check GPU/tools, `lampiao init <dir>` to scaffold, `lampiao skills install` to install the bundled `SKILL.md`, and `lampiao watch` for headless hot-reload.
 2. Build `scene.json` (full scene; supports `units`: `m|cm|mm|in|ft`, `post.look`: `agx_punchy|agx|khronos_neutral`, material `dispersion`, audio-reactive drivers `audio.low/mid/high/energy`, `inertialize(...)`) and `frames.jsonl` (one line per frame, only what changes; changes persist). Typed SDKs in `sdk/python/lampiao.py` and `sdk/ts/lampiao.ts`.
+   Write only key poses and let `lampiao tween keys.jsonl --out frames.jsonl` fill the in-betweens (`--library walk.bvh` layers captured motion detail on bone in-betweens: the best-matching clip window, or with `--model mlp` a small neural network trained on the clips). `lampiao commands` lists every subcommand and MCP tool (JSON).
+   USD (`.usda`/`.usdc`/`.usdz`) loads as a mesh prim or, with UsdSkel rigs and animations, as `kind: "glb"`; GLB characters take a bone `ragdoll`.
    For a Blender scene: pass `.blend` directly to `lampiao render file.blend` (cached via `py/lampiao_blender.py`) or run `blender -b -P py/lampiao_blender.py -- <script.py> --out <folder> -- <script args>`.
    Materials can have `preset` (32 calibrated PBR presets, or direct `"mat": "preset:brushed_steel"` — list with
    `lampiao presets`), inline `shader` shorthand (`"g=noise(pos*6); rough=0.1+g*0.5"`), full `nodes` + `out` JSON
@@ -16,7 +18,7 @@ minimalist dark-theme 3D GUI is available via `--features gui` with `lampiao ui 
    `--timings report.json` writes per-stage medians/p95 (CPU: load, frame, encode, queue; GPU `TIMESTAMP_QUERY`: shadow, main, gi, scatter, fog, fx, bloom, tone, pt_trace/denoise, plus shadow layers reused/rendered); without it nothing is measured.
    In `load`, `ms` includes node graph compilation + GPU shader compile (notice scenes with many graph materials).
 4. Need the scene as a model file (another tool, Blender, a 3D printer, QuickLook, MuJoCo/ROS/Godot)? `lampiao export scene.json frames.jsonl
-   --frame N --out x.glb|x.obj|x.ply|x.stl|x.3mf|x.usda|x.usdz|x.xml|x.urdf|x.tscn|- [--quantize] [--validate]` writes it as evaluated at frame N (`--quantize`
+   --frame N --out x.glb|x.obj|x.ply|x.stl|x.3mf|x.usda|x.usdz|x.xml|x.urdf|x.tscn|- [--quantize] [--validate] [--target blender|godot|unity|unreal|roblox]` writes it as evaluated at frame N and warns per material what the format loses (`lossy`); `--target` bakes the destination's unit/up axis into OBJ/STL/PLY and checks its triangle budget (`--quantize`
    enables full `KHR_mesh_quantization` i16/i8/u16 in `.glb`; `--validate` runs glTF 2.0 spec validation); use `lampiao condition` for weld/LODs/CoACD convex hulls/`--stabilize`/`--fair`/`--section`/self-intersections/wall thickness, `lampiao batch` for multi-core batch export,
    `lampiao draw` for 4-view dimensioned SVG blueprints, `lampiao trace` for PNG→Bezier 2D curves, `lampiao check --anim` for animation lint, and `lampiao check-level`
    for voxel leak/navmesh/A*/LOS checks.
@@ -27,7 +29,7 @@ As an MCP server: `lampiao mcp [--read-only] [--compact]` (stdio) exposes `spec`
 (with `--anim`, pairwise contact graph, Euler genus, exact Blow & Binstock inertia, and stability), `measure`, `look` (returns a
 labeled multi-angle or temporal JPEG contact sheet inline + diagnostic `lens` + render oracle), `stage`, `render` (`--profile`, `--video`, `--strict`),
 `snapshot`, `export` (`.glb`/`.3mf`/`.usdz`/`.obj`/`.ply`/`.stl`/`.xml`/`.urdf`/`.tscn` + `--quantize` + `--validate`), `bake` (`albedo|normal|ao|rough|emit|orm`),
-`bake_sim`, `condition`, `draw`, `trace`, `check_level`, `compare` (two images → PSNR/max diff/differing pixels, optional diff image),
+`bake_sim`, `condition`, `draw`, `trace`, `check_level`, `commands` (command index), `tween` (in-betweens), `compare` (two images → PSNR/max diff/differing pixels, optional diff image),
 `edit`, fused `edit_scene` (with `auto_tx`, `expected_sync` staleness guard, inline `check`/`look_out`/`export_out` + `sync` hash), `tx` (O(1) in-memory transactional snapshots:
 `save|rollback|diff|list`), `job` (async queue: `submit|status|wait|collect|cancel|list`; `wait` accepts one `job_id` or 1–128 unique `job_ids`, optional `any`, and `timeout_ms` 0–60000, default 30000; at most 16 outstanding waits; timeout does not cancel jobs; cancellation is logical, not subprocess termination), and modular voxel/Blockbench tools; `--compact` exposes a 6-tool schema (< 900 tokens). Use
 `lampiao worker` for warm-GPU persistent JSON-lines execution. Plus MCP prompts (`product_render`, `game_asset`, `print_ready`,

@@ -28,6 +28,9 @@ fn d_axis_z() -> String { "z".into() }
 fn d_axis_x() -> String { "x".into() }
 fn d_voxel() -> f32 { 0.1 }
 fn d_skin_r() -> f32 { 0.05 }
+fn d_tube_sides() -> usize { 12 }
+fn d_tube_blend() -> f32 { 0.02 }
+fn d_tube_voxel() -> f32 { 0.02 }
 fn d_bool_op() -> String { "difference".into() }
 fn d_ones3() -> [f32; 3] { [1.0, 1.0, 1.0] }
 fn d_lat_res() -> [u32; 3] { [2, 2, 2] }
@@ -255,12 +258,41 @@ pub enum Modifier {
         #[serde(default = "d_skin_r")]
         radius: f32,
     },
+    /// fused, watertight branching tubes from the mesh's edges (or an inline `points` + `edges` graph)
+    TubeGraph {
+        #[serde(default = "d_skin_r")]
+        radius: f32,
+        /// per-vertex radius (index = vertex); missing entries use `radius`
+        #[serde(default)]
+        radii: Vec<f32>,
+        /// junction smoothing (smooth-min width, m)
+        #[serde(default = "d_tube_blend")]
+        blend: f32,
+        #[serde(default = "d_tube_voxel")]
+        voxel_size: f32,
+        #[serde(default = "d_true")]
+        smooth: bool,
+        /// inline graph replacing the input mesh
+        #[serde(default)]
+        points: Vec<[f32; 3]>,
+        #[serde(default)]
+        edges: Vec<[u32; 2]>,
+        /// "sdf" (fused smooth union, Surface Nets; default) or "rings" (flow-aligned quad rings, hull junctions)
+        #[serde(default)]
+        method: Option<String>,
+        /// ring vertices for "rings" (even, ≥ 4)
+        #[serde(default = "d_tube_sides")]
+        sides: usize,
+    },
     /// unwraps UVs automatically (Smart UV Project by dihedral angle + seams + packing into [0,1]²)
     UvUnwrap {
         #[serde(default = "d_uv_angle")]
         angle: f32,
         #[serde(default = "d_uv_margin")]
         margin: f32,
+        /// chart flattening: "planar" (projection, default) or "lscm" (angle-preserving)
+        #[serde(default)]
+        method: Option<String>,
     },
     /// Geometry Nodes graph evaluated on the CPU
     Nodes {
@@ -351,6 +383,33 @@ pub const PRE_WELD: f32 = 1e-5;
 
 /// Applies the stack in order (after welding the mesh at `PRE_WELD`).
 #[allow(dead_code)]
+/// Modifiers with the file paths of their target primitives (`shrinkwrap`/`boolean` on an imported mesh)
+/// resolved against the scene folder.
+pub fn resolve_paths(mods: &[Modifier], resolve: &dyn Fn(&str) -> String) -> Vec<Modifier> {
+    use crate::scene::Prim;
+    let fix = |p: &Prim| -> Prim {
+        let mut p = p.clone();
+        match &mut p {
+            Prim::Raw { path } | Prim::Obj { path, .. } | Prim::Ply { path, .. } | Prim::Stl { path, .. } | Prim::Usda { path, .. } | Prim::Fbx { path, .. } => {
+                *path = resolve(path)
+            }
+            _ => {}
+        }
+        p
+    };
+    mods.iter()
+        .map(|m| match m {
+            Modifier::Shrinkwrap { mesh, loc, rot, scale, offset } => {
+                Modifier::Shrinkwrap { mesh: fix(mesh), loc: *loc, rot: *rot, scale: *scale, offset: *offset }
+            }
+            Modifier::Boolean { op, mesh, loc, rot, scale } => {
+                Modifier::Boolean { op: op.clone(), mesh: fix(mesh), loc: *loc, rot: *rot, scale: *scale }
+            }
+            other => other.clone(),
+        })
+        .collect()
+}
+
 pub fn apply(m: &mut Mesh, mods: &[Modifier]) -> anyhow::Result<()> {
     apply_with(m, mods, None)
 }
@@ -475,8 +534,46 @@ pub fn apply_with(m: &mut Mesh, mods: &[Modifier], height: Option<HeightFn>) -> 
                 *m = crate::mesh_ops::skin(m, *radius);
                 Ok(())
             }
-            Modifier::UvUnwrap { angle, margin } => {
-                crate::uv_bake::uv_unwrap(m, *angle, *margin);
+            Modifier::TubeGraph { radius, radii, blend, voxel_size, smooth, points, edges, method, sides } => {
+                let src = if points.is_empty() {
+                    None
+                } else {
+                    let mut g = Mesh::default();
+                    g.pos = points.iter().map(|p| glam::Vec3::from(*p)).collect();
+                    g.gen = g.pos.clone();
+                    for e in edges {
+                        anyhow::ensure!((e[0] as usize) < g.pos.len() && (e[1] as usize) < g.pos.len(), "tube_graph: edge {:?} out of range", e);
+                        let start = g.corner_vert.len() as u32;
+                        for v in e {
+                            g.corner_vert.push(*v);
+                            g.corner_uv.push(glam::Vec2::ZERO);
+                            g.corner_nrm.push(glam::Vec3::Z);
+                        }
+                        g.faces.push(crate::mesh::Face { start, len: 2, mat: 0, smooth: false });
+                    }
+                    Some(g)
+                };
+                let g = src.as_ref().unwrap_or(m);
+                *m = match method.as_deref() {
+                    None | Some("sdf") => crate::mesh_ops::tube_graph(g, *radius, radii, *blend, *voxel_size, *smooth),
+                    Some("rings") => {
+                        let (t, warns) = crate::tube::tube_rings(g, *radius, radii, *sides, *smooth);
+                        for w in warns {
+                            eprintln!("{}", serde_json::json!({"ev": "warn", "msg": w}));
+                        }
+                        t
+                    }
+                    Some(o) => anyhow::bail!("tube_graph: method \"{o}\" unknown (sdf|rings)"),
+                };
+                Ok(())
+            }
+            Modifier::UvUnwrap { angle, margin, method } => {
+                let lscm = match method.as_deref() {
+                    None | Some("planar") => false,
+                    Some("lscm") => true,
+                    Some(o) => anyhow::bail!("uv_unwrap: method \"{o}\" unknown (planar|lscm)"),
+                };
+                crate::uv_bake::uv_unwrap_opts(m, *angle, *margin, lscm);
                 Ok(())
             }
             Modifier::Nodes { nodes, out } => {
@@ -535,7 +632,23 @@ fn prim_to_local_mesh(prim: &crate::scene::Prim, loc: [f32; 3], rot: [f32; 3], s
         Prim::Cyl { r, r2, h, v } => crate::geom::make_cyl(*r, r2.unwrap_or(*r), *h, *v),
         Prim::Sphere { r, segs } => crate::geom::make_sphere(*r, *segs),
         Prim::Rock { radius, seed, detail, fractures } => crate::geom::make_rock(*radius, *seed, *detail, *fractures),
-        _ => anyhow::bail!("boolean/shrinkwrap: use primitive box, plane, cyl or sphere"),
+        Prim::QuadSphere { r, segs } => crate::geom::make_quad_sphere(*r, *segs),
+        Prim::Patch { curves, u, v } => crate::patch::make_patch(curves, *u, *v)?,
+        Prim::Raw { path } => crate::geom::load_raw(path)?,
+        // an imported reference mesh (scan, sculpt): patch retopology shrinkwraps onto it
+        p => match p.file() {
+            Some((path, fmt, up)) => {
+                let mut im = crate::import::load(path, fmt, up)?.mesh;
+                let xf = glam::Mat4::from_scale_rotation_translation(
+                    Vec3::from(scale),
+                    glam::Quat::from_euler(glam::EulerRot::ZYX, rot[2], rot[1], rot[0]),
+                    Vec3::from(loc),
+                );
+                im.pos.iter_mut().for_each(|q| *q = xf.transform_point3(*q));
+                return Ok(im);
+            }
+            None => anyhow::bail!("boolean/shrinkwrap: target must be a primitive or a mesh file"),
+        },
     };
     let xf = glam::Mat4::from_scale_rotation_translation(
         Vec3::from(scale),

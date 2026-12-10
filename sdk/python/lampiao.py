@@ -66,6 +66,38 @@ class Scene:
         self.objects.append(obj)
         return self
 
+    def add_glb(self, name: str, path: str, ragdoll: Optional[Dict[str, Any]] = None, **extra: Any) -> "Scene":
+        """A character or model: .glb/.gltf, or a USD stage (.usda/.usdc/.usdz, UsdSkel rigs included).
+
+        ragdoll: {"bones", "radius", "mass", "friction", "limit", "ground", "self_collide",
+        "follow": {"strength": 1 | [[t, s], ...], "halflife"}}.
+        """
+        obj: Dict[str, Any] = {"name": name, "kind": "glb", "path": path}
+        if ragdoll is not None:
+            obj["ragdoll"] = ragdoll
+        obj.update(extra)
+        self.objects.append(obj)
+        return self
+
+    def add_tube_graph(
+        self,
+        name: str,
+        points: Sequence[Sequence[float]],
+        edges: Sequence[Sequence[int]],
+        radius: float = 0.05,
+        radii: Optional[Sequence[float]] = None,
+        method: str = "sdf",
+        sides: int = 12,
+        mat: Optional[str] = None,
+        **extra: Any,
+    ) -> "Scene":
+        """Watertight branching tubes from a graph; method "rings" gives flow-aligned quads."""
+        mod: Dict[str, Any] = {"type": "tube_graph", "points": [list(p) for p in points], "edges": [list(e) for e in edges],
+                               "radius": radius, "method": method, "sides": sides}
+        if radii is not None:
+            mod["radii"] = list(radii)
+        return self.add_mesh(name, prim="box", size=(0.01, 0.01, 0.01), mat=mat, modifiers=[mod], **extra)
+
     def add_light(
         self,
         name: str,
@@ -148,13 +180,34 @@ class Lampiao:
             cmd.append("--strict")
         return self._run(*cmd).stderr
 
-    def export(self, scene: str, out: str, quantize: bool = True, validate: bool = True) -> str:
+    def export(self, scene: str, out: str, quantize: bool = True, validate: bool = True, target: Optional[str] = None) -> str:
+        """`target`: blender|godot|unity|unreal|roblox (unit/up axis baked into OBJ/STL/PLY + triangle budget)."""
         cmd = ["export", scene, "--out", out]
         if quantize:
             cmd.append("--quantize")
         if validate:
             cmd.append("--validate")
+        if target:
+            cmd += ["--target", target]
         return self._run(*cmd).stderr
+
+    def tween(self, frames: str, out: str, ease: str = "monotone", favor: float = 0.0, step: int = 1,
+              library: Optional[Sequence[str]] = None, fps: float = 24.0, max_angle: float = 30.0,
+              model: str = "nearest", epochs: int = 30) -> str:
+        """In-betweens from key poses: writes every frame between the keys of each numeric value.
+
+        library: .bvh/.glb/.usd clips; bone in-betweens take the motion detail of the best-matching window
+        (model "nearest") or of a small neural network trained on the clips (model "mlp").
+        """
+        args = ["tween", frames, "--out", out, "--ease", ease, "--favor", str(favor), "--step", str(step)]
+        if library:
+            args += ["--library", ",".join(library), "--fps", str(fps), "--max-angle", str(max_angle),
+                     "--model", model, "--epochs", str(epochs)]
+        return self._run(*args).stderr
+
+    def commands(self) -> Dict[str, Any]:
+        """Generated index of every CLI subcommand and MCP tool."""
+        return json.loads(self._run("commands").stdout)
 
     def check(self, scene: str, anim: bool = False, frames: Optional[str] = None) -> Dict[str, Any]:
         cmd = ["check", scene]

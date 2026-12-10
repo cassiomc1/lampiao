@@ -803,6 +803,10 @@ Limits: animated modifiers other than armature/shape keys come out frozen; arbit
   material name) becomes a GPU-instanced emitter centred on the EMPTY (snow, rain, dust). Negative `start` prewarms.
 - **Look:** view transform `Khronos PBR Neutral` maps to `khronos_neutral` (keeps saturated emission hue);
   env `LAMPIAO_LOOK` overrides it.
+- **Post and compositor overrides:** env `LAMPIAO_POST` (a JSON object, e.g. `{"bloom": 0.04, "sky_probes": 8}` or
+  `{"engine": "path", "samples": 128}`) is merged over the `post` the bridge builds, in every segment; env
+  `LAMPIAO_COMPOSITOR` (a JSON list of compositor nodes, e.g. `[{"type": "film_grain", "amount": 0.03}]`) becomes the
+  scene `compositor`. Lets a pipeline give each channel its own grade without touching the Blender scene.
 - Procedural textures with an unlinked Vector use `generated` coordinates, as in Blender.
 
 ## Agent Extensions (Presets, Shader Shorthand, Placement, Conditioning & Verification)

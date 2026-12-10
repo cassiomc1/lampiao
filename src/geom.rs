@@ -20,6 +20,11 @@ pub struct MeshData {
 }
 
 impl MeshData {
+    /// Appends a vertex (position, normal, UV) and returns its index.
+    pub fn push_vertex(&mut self, p: Vec3, n: Vec3, uv: Vec2) -> u32 {
+        self.push(p, n, uv)
+    }
+
     fn push(&mut self, p: Vec3, n: Vec3, uv: Vec2) -> u32 {
         self.v.push(Vertex { pos: p.into(), nrm: n.into(), uv: uv.into(), gen: [0.0; 3], opos: p.into() });
         (self.v.len() - 1) as u32
@@ -378,6 +383,11 @@ pub fn y_to_z() -> Mat4 {
 }
 
 pub fn load_glb(path: &str) -> anyhow::Result<Glb> {
+    // a USD stage loads through the same model path, skeletons and SkelAnimations included
+    let lower = path.to_ascii_lowercase();
+    if [".usda", ".usdz", ".usd", ".usdc"].iter().any(|e| lower.ends_with(e)) {
+        return crate::usd::load_glb(path);
+    }
     let (doc, bufs, imgs) = gltf::import(path).map_err(|e| anyhow::anyhow!("{path}: {e}"))?;
     let images = imgs
         .into_iter()

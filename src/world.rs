@@ -36,6 +36,8 @@ struct SkinJob {
     ik: Vec<crate::anim::IkSpec>,
     cor: bool,
     extra_anims: Vec<crate::anim::Anim>,
+    /// simulated bone globals per frame time (ragdoll), applied over the animated pose
+    ragdoll: Option<Rc<Vec<(f32, HashMap<usize, Mat4>)>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -139,6 +141,67 @@ fn lerp_m(a: &Mat4, b: &Mat4, u: f32) -> Mat4 {
     let (sa, ra, ta) = a.to_scale_rotation_translation();
     let (sb, rb, tb) = b.to_scale_rotation_translation();
     Mat4::from_scale_rotation_translation(sa.lerp(sb, u), ra.slerp(rb, u), ta.lerp(tb, u))
+}
+
+/// An object's world matrix at each frame time, replaying frames.jsonl (changes persist) and the rigid simulation
+/// over the load-time states. Drivers are not replayed.
+fn world_track(
+    sc: &Scene,
+    st0: &[ObjState],
+    order: &[usize],
+    curves: &[Option<crate::pathcurve::PathCurve>],
+    sim: Option<&crate::physics::Sim>,
+    frames: &[Frame],
+    obj: usize,
+) -> Vec<(f32, Mat4)> {
+    let mut st = st0.to_vec();
+    let mut world = vec![Mat4::IDENTITY; st.len()];
+    let mut fs: Vec<&Frame> = frames.iter().collect();
+    fs.sort_by_key(|f| f.f);
+    let mut out = Vec::with_capacity(fs.len());
+    for f in fs {
+        for (k, d) in &f.set {
+            if let Some(s) = k.parse::<usize>().ok().and_then(|i| st.get_mut(i)) {
+                if let Some(v) = d.loc { s.loc = v.into(); }
+                if let Some(v) = d.rot { s.rot = v.into(); }
+                if let Some(v) = d.scale { s.scale = v.into(); }
+                if let Some(v) = d.path_offset { s.path_offset = Some(v); }
+            }
+        }
+        if let Some(p) = sim.and_then(|s| s.poses.get(&f.f)) {
+            for &(i, l, r) in p {
+                st[i].loc = l;
+                st[i].rot = r;
+            }
+        }
+        for &i in order {
+            let l = local(&st[i]);
+            let mut m = match sc.objects[i].parent { Some(p) => world[p] * l, None => l };
+            if !sc.objects[i].constraints.is_empty() {
+                m = crate::constraints::apply_constraints(m, &sc.objects[i].constraints, &world, curves, st[i].path_offset);
+            }
+            world[i] = m;
+        }
+        out.push((f.t.unwrap_or(f.f as f32 / sc.fps), world[obj]));
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
+}
+
+/// A track's matrix at time t: TRS interpolated between its samples, held before the first and after the last.
+fn sample_track(track: &[(f32, Mat4)], t: f32) -> Mat4 {
+    let k = track.partition_point(|x| x.0 <= t);
+    if k == 0 {
+        return track.first().map(|x| x.1).unwrap_or(Mat4::IDENTITY);
+    }
+    if k >= track.len() {
+        return track[k - 1].1;
+    }
+    let ((t0, a), (t1, b)) = (track[k - 1], track[k]);
+    let u = ((t - t0) / (t1 - t0).max(1e-9)).clamp(0.0, 1.0);
+    let (sa, ra, pa) = a.to_scale_rotation_translation();
+    let (sb, rb, pb) = b.to_scale_rotation_translation();
+    Mat4::from_scale_rotation_translation(sa.lerp(sb, u), ra.slerp(rb, u), pa.lerp(pb, u))
 }
 
 fn local(s: &ObjState) -> Mat4 {
@@ -467,6 +530,7 @@ impl World {
         };
         let mut prim_cache: HashMap<String, Rc<MeshData>> = HashMap::new();
         let mut glb_cache: HashMap<String, Rc<geom::Glb>> = HashMap::new();
+        let mut bvh_cache: HashMap<String, Rc<crate::anim::Rig>> = HashMap::new();
         let mut glb_mats: HashMap<(String, bool), Vec<usize>> = HashMap::new();
         let mut glb_tex: HashMap<(String, usize, bool), Rc<tex::Tex>> = HashMap::new();
         let mut glb_cpu: HashMap<(String, usize, bool), Rc<crate::pt::Img>> = HashMap::new();
@@ -550,7 +614,7 @@ impl World {
             let o = &sc.objects[i];
             let rigged = matches!(
                 &o.kind,
-                Kind::Glb { anim: Some(_), .. } | Kind::Glb { retarget: Some(_), .. }
+                Kind::Glb { anim: Some(_), .. } | Kind::Glb { retarget: Some(_), .. } | Kind::Glb { ragdoll: Some(_), .. }
             ) || matches!(&o.kind, Kind::Glb { nla, ik, .. } if !nla.is_empty() || !ik.is_empty())
                 || posed[i];
             let is_static = !moves[i] && !other[i] && !rigged;
@@ -584,7 +648,7 @@ impl World {
                         if !imp_parts.contains_key(&key) {
                             let mut pm = im.mesh.clone();
                             if !modifiers.is_empty() {
-                                crate::modifiers::apply_with(&mut pm, modifiers, Some(&height)).map_err(|e| anyhow::anyhow!("object \"{}\": {e}", o.name))?;
+                                crate::modifiers::apply_with(&mut pm, &crate::modifiers::resolve_paths(modifiers, &resolve), Some(&height)).map_err(|e| anyhow::anyhow!("object \"{}\": {e}", o.name))?;
                             }
                             let v: Vec<(u32, Rc<MeshData>)> = pm.mat_slots().into_iter().map(|k| (k, Rc::new(pm.to_meshdata_where(Some(k))))).collect();
                             imp_parts.insert(key.clone(), Rc::new(v));
@@ -609,7 +673,7 @@ impl World {
                         if !modifiers.is_empty() && !prim_cache.contains_key(&key) {
                             let base = prim_mesh(mesh, &resolve);
                             let mut pm = crate::mesh::Mesh::from_meshdata(&base);
-                            crate::modifiers::apply_with(&mut pm, modifiers, Some(&height)).map_err(|e| anyhow::anyhow!("object \"{}\": {e}", o.name))?;
+                            crate::modifiers::apply_with(&mut pm, &crate::modifiers::resolve_paths(modifiers, &resolve), Some(&height)).map_err(|e| anyhow::anyhow!("object \"{}\": {e}", o.name))?;
                             prim_cache.insert(key.clone(), Rc::new(pm.to_meshdata()));
                         }
                         let md = prim_cache
@@ -665,27 +729,61 @@ impl World {
                     let mut extra_anims: Vec<crate::anim::Anim> = Vec::new();
                     if let (Kind::Glb { retarget: Some(rt), .. }, Some(dst_rig)) = (&o.kind, &g.rig) {
                         let rp = resolve(&rt.from);
-                        let src_glb = match glb_cache.get(&rp) {
-                            Some(x) => x.clone(),
-                            None => {
-                                let x = Rc::new(geom::load_glb(&rp)?);
-                                glb_cache.insert(rp.clone(), x.clone());
-                                x
-                            }
+                        let is_bvh = rp.to_ascii_lowercase().ends_with(".bvh");
+                        let (bvh_rig, src_glb);
+                        let src_rig: Option<&crate::anim::Rig> = if is_bvh {
+                            bvh_rig = match bvh_cache.get(&rp) {
+                                Some(x) => x.clone(),
+                                None => {
+                                    let x = Rc::new(crate::bvh::load(&rp)?);
+                                    bvh_cache.insert(rp.clone(), x.clone());
+                                    x
+                                }
+                            };
+                            Some(&*bvh_rig)
+                        } else {
+                            src_glb = match glb_cache.get(&rp) {
+                                Some(x) => x.clone(),
+                                None => {
+                                    let x = Rc::new(geom::load_glb(&rp)?);
+                                    glb_cache.insert(rp.clone(), x.clone());
+                                    x
+                                }
+                            };
+                            src_glb.rig.as_ref()
                         };
-                        if let Some(src_rig) = &src_glb.rig {
+                        if let Some(src_rig) = src_rig {
                             let sai = rt.anim.as_deref().and_then(|a| src_rig.find(a)).unwrap_or(0);
-                            if let Some(an) = crate::anim::retarget_anim(src_rig, sai, dst_rig, rt.preset.as_deref(), &rt.map) {
+                            if let Some(an) = crate::anim::retarget_anim(src_rig, sai, dst_rig, rt.preset.as_deref(), &rt.map, is_bvh) {
                                 extra_anims.push(an);
                             }
                         }
                     }
                     let ai = match (&o.kind, &g.rig) {
                         (Kind::Glb { anim: Some(a), .. }, Some(r)) => r.find(a).map(Some).or(if posed[i] || !extra_anims.is_empty() { Some(None) } else { None }),
-                        (Kind::Glb { nla, ik, .. }, Some(_)) if !nla.is_empty() || !ik.is_empty() || !extra_anims.is_empty() => Some(None),
+                        (Kind::Glb { nla, ik, ragdoll, .. }, Some(_)) if !nla.is_empty() || !ik.is_empty() || !extra_anims.is_empty() || ragdoll.is_some() => Some(None),
                         (_, Some(_)) if posed[i] => Some(None),
                         // shape keys with default weight ≠ 0: needs the morph path even without a pose
                         (_, Some(r)) if r.prims.iter().any(|p| !p.morph_pos.is_empty() && p.morph_default.iter().any(|w| *w != 0.0)) => Some(None),
+                        _ => None,
+                    };
+                    // ragdoll: simulated once per object over the whole frame list
+                    let ragdoll = match (&o.kind, &g.rig, ai) {
+                        (Kind::Glb { ragdoll: Some(rd), anim_speed, anim_offset, anim_loop, nla, .. }, Some(r), Some(a)) => {
+                            let ov = crate::anim::Over::default();
+                            let pose_at = |t: f32| r.pose_full(a, t * anim_speed + anim_offset, *anim_loop, &ov, nla, &extra_anims, &[]).0;
+                            // the object's world matrix over time: parents, constraints, frames.jsonl and the rigid simulation
+                            let track = if moves[i] { world_track(&sc, &st, &order, &curves, sim.as_ref(), frames, i) } else { vec![(0.0, world[i])] };
+                            let obj_xf = |t: f32| sample_track(&track, t);
+                            crate::physics::simulate_ragdoll(&sc, frames, &obj_xf, r, &pose_at, rd, &o.name).map(|bp| {
+                                let mut v: Vec<(f32, HashMap<usize, Mat4>)> = frames
+                                    .iter()
+                                    .filter_map(|f| bp.get(&f.f).map(|m| (f.t.unwrap_or(f.f as f32 / sc.fps), m.clone())))
+                                    .collect();
+                                v.sort_by(|a, b| a.0.total_cmp(&b.0));
+                                Rc::new(v)
+                            })
+                        }
                         _ => None,
                     };
                     for (pi, (md, mi)) in g.prims.iter().enumerate() {
@@ -696,7 +794,7 @@ impl World {
                             skin_jobs.push(SkinJob {
                                 obj: i, glb: g.clone(), prim: pi, first: meshes[mesh].base as u32, mesh, anim: a,
                                 speed: *anim_speed, offset: *anim_offset, looped: *anim_loop, cor: skinning.eq_ignore_ascii_case("cor"),
-                                nla: nla.clone(), ik: ik.clone(), extra_anims: extra_anims.clone(),
+                                nla: nla.clone(), ik: ik.clone(), extra_anims: extra_anims.clone(), ragdoll: ragdoll.clone(),
                             });
                             skinned_parts.push(Src { mesh, mat: m });
                             continue;
@@ -1913,6 +2011,10 @@ fn prim_mesh(mesh: &Prim, resolve: &dyn Fn(&str) -> String) -> MeshData {
         Prim::Sphere { r, segs } => geom::make_sphere(*r, *segs),
         Prim::QuadSphere { r, segs } => geom::make_quad_sphere(*r, *segs),
         Prim::Rock { radius, seed, detail, fractures } => geom::make_rock(*radius, *seed, *detail, *fractures),
+        Prim::Patch { curves, u, v } => crate::patch::make_patch(curves, *u, *v).unwrap_or_else(|e| {
+            eprintln!("{}", serde_json::json!({"ev": "warn", "msg": format!("{e:#}")}));
+            MeshData::default()
+        }),
         Prim::Raw { path } => geom::load_raw(&resolve(path)).unwrap_or_else(|e| {
             eprintln!("{{\"ev\":\"warn\",\"msg\":\"mesh {path}: {e}\"}}");
             MeshData::default()
@@ -1952,6 +2054,12 @@ fn skin_of(s: &ObjState, j: &SkinJob, tq: f32, world: &[Mat4]) -> Option<Vec<Ver
             });
         }
     }
-    let (g, w) = r.pose_full(j.anim, at, j.looped, &s.pose, &j.nla, &j.extra_anims, &iks);
+    let (mut g, w) = r.pose_full(j.anim, at, j.looped, &s.pose, &j.nla, &j.extra_anims, &iks);
+    if let Some(rd) = &j.ragdoll {
+        // the simulated frame nearest this time
+        if let Some((_, m)) = rd.iter().min_by(|a, b| (a.0 - tq).abs().total_cmp(&(b.0 - tq).abs())) {
+            r.override_globals(&mut g, m);
+        }
+    }
     Some(r.skin_mode(j.prim, &g, &w, &s.pose, j.cor))
 }

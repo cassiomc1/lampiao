@@ -17,7 +17,9 @@ mod place;
 mod presets;
 mod profiling;
 mod budgets;
+mod bvh;
 mod compare;
+mod commands;
 mod journal;
 mod splat;
 mod nodes;
@@ -29,6 +31,7 @@ mod mesh;
 mod mesh_ops;
 mod modifiers;
 mod particles;
+mod patch;
 mod sequencer;
 mod sha256;
 mod sim;
@@ -38,11 +41,17 @@ mod import;
 mod inspect;
 mod look;
 mod export;
+mod export_target;
 mod mcp;
 mod gpu;
 mod scene;
 mod snapshot;
 mod tex;
+mod motion_match;
+mod neural_tween;
+mod tube;
+mod tween;
+mod usd;
 mod uv_bake;
 mod video;
 mod voxel;
@@ -94,7 +103,8 @@ usage:
   lampiao check-level <scene.json> [--voxel 0.25] [--player-height 1.8] [--seed x,y,z] [--reach a:b]
                       checks leaks (flood fill), voxel navmesh, A* and line of sight (LOS)
   lampiao presets     lists the 32 calibrated PBR materials (preset:<name>)
-  lampiao worker      persistent JSON-lines worker over stdin/stdout (reuses the process between calls)
+  lampiao worker      persistent JSON-lines worker over stdin/stdout (reuses the process between calls);
+                      a line is {\"args\": [..]} or the {\"commandId\", \"arguments\"} envelope of `lampiao commands`
   lampiao check <scene.json> [frames.jsonl] [--profile general|game|print] [--target game|unity|mobile|print] [--max-tris N] [--objects a,b] [--frame N]
                       geometry audit (non-manifold, normals, watertight, UVs, triangle budget);
                       --target adds per-target budgets (triangles per object and maximum texture side)
@@ -111,8 +121,10 @@ usage:
                       modular voxel/pixel-art modeler in Blockbench style (swappable accessories, .bbmodel, .glb, --studio)
   lampiao snapshot <snapshot.json|-> --out <img.jpg|img.png> [--width N] [--height N] [--samples N] [--quality N]
                       renders a DuMalEngine RemoteSceneSnapshot (replaces the blender_cycles backend)
-  lampiao export <scene.json> [frames.jsonl] --out <x.glb|x.obj|x.ply|x.stl|x.3mf|x.usda|x.usdz> [--frame N] [--quantize]
-                      exports the scene evaluated at frame N (default: the first) with modifiers applied
+  lampiao export <scene.json> [frames.jsonl] --out <x.glb|x.obj|x.ply|x.stl|x.3mf|x.usda|x.usdz|x.xml|x.urdf|x.tscn|-> [--frame N] [--quantize] [--validate] [--target blender|godot|unity|unreal|roblox]
+                      exports the scene evaluated at frame N (default: the first) with modifiers applied;
+                      warns with a lossy list per material when the format drops material data; --target bakes the
+                      destination's unit and up axis into OBJ/STL/PLY and checks its triangle budget
   lampiao bake <scene.json> --object <name|idx> --pass <albedo|normal|ao|rough|emit|orm> [--size N] --out <img.png>
                       bakes a UV-space pass of the object into a PNG texture
   lampiao bake-sim <scene.json> <frames.jsonl> --out <folder>
@@ -120,6 +132,21 @@ usage:
   lampiao montar <plan.json> <output.mp4> [--threads N]
       final assembly without ffmpeg (macOS only): clips → Lanczos scale + CAS, subtitle layer,
       voice + SFX + room tone + music with sidechain, -14 LUFS, H.264 (VideoToolbox) + AAC (AudioToolbox)
+  lampiao doctor      environment diagnostics: GPU adapters, ffmpeg, blender, gltf_validator (JSON)
+  lampiao init [dir] [--preset product]
+                      scaffolds a starter scene.json + frames.jsonl in <dir> (default lampiao_shot)
+  lampiao skills [install|print] [--stdout]
+                      installs (or prints) the bundled SKILL.md for agents
+  lampiao watch <scene.json> [frames.jsonl] --out <preview.jpg> [--views iso,front] [--profile previs] [--once]
+                      headless hot-reload: re-renders a contact sheet whenever the scene changes on disk
+  lampiao export-shader <scene.json> --material <name> --out <mat.wgsl|mat.html>
+                      exports one material as a standalone WGSL shader or a WebGPU HTML preview
+  lampiao batch <a.json> [b.json ...] [--out-dir batch_out] [--out-fmt glb] [--jobs 4] [--quantize]
+                      exports many scenes in parallel (multi-core)
+  lampiao tween <frames.jsonl> --out <dense.jsonl> [--ease monotone|catmull|linear|smooth] [--favor F] [--step N]
+                      in-betweens from key poses: fills every frame between the keys of each numeric value
+  lampiao commands [--name X] [--text]
+                      generated index of every CLI subcommand and MCP tool, with the {commandId, arguments} envelope
   lampiao version     version, commit and bridge contract (JSON)
   lampiao spec        prints the input format (for the agent to read)
   lampiao probe       shows the GPU found (JSON)
@@ -134,6 +161,11 @@ Output .jpg = JPEG; .png = PNG with alpha (post.transparent, like Cycles' Film >
 format png16 = 16-bit PNG; exr/exr32 = scene-linear EXR with the passes (post.aov) as layers.
 
 events on stderr (one JSON per line): load, frame (every 25), warn, done, error";
+
+/// Subcommands the `worker` runs in-process (kept equal to its dispatch by a test in `commands`).
+const WORKER_COMMANDS: &[&str] = &[
+    "render", "look", "export", "check", "measure", "inspect", "stage", "draw", "trace", "condition", "check-level", "edit-scene", "doctor", "commands",
+];
 
 fn arg(a: &[String], k: &str) -> Option<String> {
     a.iter().position(|x| x == k).and_then(|i| a.get(i + 1).cloned())
@@ -150,6 +182,8 @@ fn main() {
         Some("edit") => edit_cli(&a),
         Some("edit-scene") => edit_scene_cli(&a),
         Some("montar") => montar_cli(&a),
+        Some("commands") => commands::run_cli(&a, USAGE, WORKER_COMMANDS),
+        Some("tween") => tween::run_cli(&a),
         Some("version") | Some("--version") => {
             // BRIDGE: version of the bridge ↔ binary contract (segments, --hash receipt, bridge particles)
             println!("{}", serde_json::json!({"version": env!("CARGO_PKG_VERSION"), "git": env!("LAMPIAO_GIT"), "bridge": 3}));
@@ -460,7 +494,16 @@ fn worker_cli() -> anyhow::Result<()> {
             continue;
         }
         let mut argv = vec!["lampiao".to_string()];
-        if let Some(arr) = req.get("args").and_then(|v| v.as_array()) {
+        if let Some(env) = commands::envelope_argv(&req) {
+            match env {
+                Ok(v) => argv.extend(v),
+                Err(e) => {
+                    writeln!(stdout, "{}", serde_json::json!({"ok": false, "error": e}))?;
+                    stdout.flush()?;
+                    continue;
+                }
+            }
+        } else if let Some(arr) = req.get("args").and_then(|v| v.as_array()) {
             for item in arr {
                 if let Some(s) = item.as_str() {
                     argv.push(s.to_string());
@@ -482,6 +525,7 @@ fn worker_cli() -> anyhow::Result<()> {
             Some("check-level") => level::run_check_level_cli(&argv),
             Some("edit-scene") => edit_scene_cli(&argv),
             Some("doctor") => agent_ux::run_doctor().map(|r| println!("{}", serde_json::to_string(&r).unwrap())),
+            Some("commands") => commands::run_cli(&argv, USAGE, WORKER_COMMANDS),
             Some(other) => Err(anyhow::anyhow!("worker: unsupported command '{other}'")),
             None => Err(anyhow::anyhow!("worker: missing args")),
         };
@@ -779,6 +823,28 @@ fn export(a: &[String]) -> anyhow::Result<()> {
     let quantize = a.iter().any(|x| x == "--quantize");
     let validate = a.iter().any(|x| x == "--validate");
     let target_name = if out == "-" { format!("stdout.{out_fmt}") } else { out.clone() };
+    let ext = export_target::ext_of(&target_name);
+    let dest = arg(a, "--target").map(|t| export_target::find(&t).map_err(|e| anyhow::anyhow!(e))).transpose()?;
+    if let Some(t) = dest {
+        let fix = export_target::world_fix(t, &ext);
+        if fix != glam::Mat4::IDENTITY {
+            for o in &mut es.objs {
+                for x in &mut o.xf {
+                    *x = fix * *x;
+                }
+            }
+        }
+        let tris: Vec<(String, usize)> =
+            es.objs.iter().map(|o| (o.name.clone(), o.parts.iter().map(|(m, _)| m.i.len() / 3).sum())).collect();
+        for m in export_target::check(t, &tris) {
+            eprintln!("{}", serde_json::json!({"ev": "warn", "msg": m}));
+        }
+        eprintln!("{}", serde_json::json!({"ev": "target", "target": export_target::json_of(t, &ext)}));
+    }
+    let lost = export::lossy(&ext, &es);
+    if !lost.is_empty() {
+        eprintln!("{}", serde_json::json!({"ev": "warn", "msg": format!(".{ext} drops material data (see lossy)"), "lossy": lost}));
+    }
     let (files, st) = export::write_opts(&target_name, &es, quantize)?;
     if validate && target_name.to_ascii_lowercase().ends_with(".glb") {
         let rep = export::validate_glb(&files[0].1)?;

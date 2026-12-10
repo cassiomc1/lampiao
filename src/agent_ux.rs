@@ -79,27 +79,34 @@ const SPEC_MATERIALS: &str = r#"# Lampião Topic: materials
 "#;
 
 const SPEC_MODIFIERS: &str = r#"# Lampião Topic: modifiers
-24 modifiers in `obj.modifiers`:
+25 modifiers in `obj.modifiers`:
 - `subdivision` (Catmull-Clark, `levels`, `creases`), `bevel` (`width`, `segments`, `selector`: top|bottom|sides|vertical|top_rim|bottom_rim|outer_rim),
 - `crease` (`selector`, `weight`), `mirror`, `array`, `solidify`, `weld`, `triangulate`, `smooth_by_angle`,
 - `displace` (height/node-graph + `adaptive_levels`), `decimate` (QEM `ratio`), `boolean` (f64 BSP CSG: `union|difference|intersect`),
-- `remesh` (Surface Nets SDF), `screw`, `shrinkwrap`, `lattice` (FFD), `curve`, `skin`, `uv_unwrap`,
+- `remesh` (Surface Nets SDF), `screw`, `shrinkwrap` (target: primitive or mesh file), `lattice` (FFD), `curve`, `skin`,
+- `tube_graph` (fused watertight branching tubes from edges or inline `points`/`edges`, per-vertex `radii`, `blend`; `method: "rings"` for flow-aligned quad rings with `sides` and hull junctions),
+- `uv_unwrap` (`method`: `planar` default | `lscm` angle-preserving charts),
 - `nodes` (Geometry Nodes CPU DAG: `rock`, `set_position`, `extrude`, `inset`, `delete`, `subdivide`, `boolean`, `volume_remesh`, `distribute_points_on_faces`, `instance_on_points`, `curve_to_mesh`, `repeat`),
 - `cloth`, `soft_body`, `smoke`, `liquid`.
 Relational placement: `"place": {"on": "floor", "align": {"x": "center", "y": "min"}, "offset": [0,0,0]}`.
 Parametric primitives: `{"prim": "loft", "sections": [...], "closed": false}` and `{"prim": "sweep", "profile": [...], "rail": [...]}`.
+Patch retopology: `{"prim": "patch", "curves": [c0, c1, c2, c3], "u": 16, "v": 16}` (Coons quad patch from 4 boundary polylines going around a loop) + a `shrinkwrap` onto the reference mesh.
 "#;
 
 const SPEC_ANIM: &str = r#"# Lampião Topic: anim
 - Keyframe F-Curves in `scene.anim`: targets on objects, bones, morphs, materials (`materials.<m>.nodes.<n>.<in>`), camera, world; bezier handles, easings, extrapolation, cycles/noise.
-- 16 `constraints` (topological sort + cycle detection), 2-bone & FABRIK IK, Actions/NLA strips, skeleton `retarget` (Mixamo/VRM/Rigify), `skinning: "cor"` (Le & Hodgins CoR).
+- USD characters: `kind: "glb"` with a `.usda`/`.usdc`/`.usdz` path loads UsdSkel skeletons, skin weights and `SkelAnimation`s like a GLB rig.
+- 16 `constraints` (topological sort + cycle detection), 2-bone & FABRIK IK, Actions/NLA strips, skeleton `retarget` (Mixamo/VRM/Rigify; `from` a `.glb` or BVH mocap `.bvh`), `skinning: "cor"` (Le & Hodgins CoR).
+- In-betweens: write only key poses, then `lampiao tween keys.jsonl --out frames.jsonl [--ease monotone|catmull|linear|smooth] [--favor F] [--library clips.bvh,... [--model nearest|mlp]]` (library: bone in-betweens take the motion detail of the clips — nearest window, or a small neural network trained on them; keys exact).
 - `drivers`: safe math expressions reading `t`, `f`, object/bone/morph/material props, AND audio FFT bands (`audio.low`, `audio.mid`, `audio.high`, `audio.energy`) + `spring(val, target, stiffness, damping)` + `inertialize(from, to, t, dur)`.
 - Animation Lint: `lampiao check scene.json frames.jsonl --anim` (0-token when clean; checks `QUAT_FLIP`, `LOOP_CLOSURE`, `LOOP_SEAM_VEL`, `FOOT_SLIDE`, `SKIN_COLLAPSE`, swept inter-part collisions).
 "#;
 
 const SPEC_PHYSICS: &str = r#"# Lampião Topic: physics
 - Rigid bodies (`rapier3d`): `physics: {"body": "active"|"passive"|"kinematic", "shape": "box"|"sphere"|"capsule"|"convex_hull"|"convex_hulls"|"trimesh", "mass": 1.0, "friction": 0.5, "restitution": 0.2}`.
-- `joints`: `fixed`, `revolute`, `spherical`, `prismatic`.
+- `joints`: `fixed`, `revolute`, `spherical`, `prismatic`; `motor: {"target": 0.5 | [x,y,z] | [[t, v], ...], "stiffness": 1000, "damping": 10, "max_force": ..}` (force-based position motor, keyable target).
+- Skeleton ragdoll: `kind: "glb"` + `ragdoll: {"radius": 0.04, "ground": 0, "limit": 0.8, "follow": {"strength": [[0, 1], [1, 0]]}}` (capsule per bone, spherical joints).
+- Powered ragdoll: `rigid.follow: {"strength": 1 | [[t, s], ...], "halflife": 0.05}` pulls an active body towards its frames/anim pose; keying strength 1→0 hands it to physics.
 - `particles` (GPU-instanced deterministic, cacheable with `lampiao bake-sim`).
 - XPBD `cloth` & `soft_body`, Eulerian `smoke`, SPH + Surface Nets `liquid`.
 "#;
@@ -125,6 +132,7 @@ Formats in `lampiao export scene.json --out <file>`:
 - Robotics & Engines: `.xml` (MuJoCo MJCF with exact Blow & Binstock inertia + `UCX_*` convex hulls), `.urdf` (ROS/Gazebo/Isaac URDF), `.tscn` (Godot 4 StaticBody3D + ConvexPolygonShape3D)
 - Conditioning: `lampiao condition scene.json --stabilize --fair 2 --hulls 8 --lods 0.5,0.25 --out ready.glb --quantize`
 - Batch & streaming: `lampiao batch --out-dir ./ready *.json` and `--in -` / `--out -`
+- Destination presets: `--target blender|godot|unity|unreal|roblox` bakes unit + up axis into OBJ/STL/PLY (glTF/USD untouched) and checks the destination's triangle budget; every export warns with a per-material `lossy` list when the format drops material data.
 "#;
 
 const SPEC_MCP: &str = r#"# Lampião Topic: mcp
@@ -134,7 +142,8 @@ Run: `lampiao mcp [--read-only] [--compact]` (JSON-RPC 2.0 stdio).
 - Async jobs: use the `job` tool with `action`: `submit|status|wait|collect|cancel|list` (full schema only; blocked by `--read-only`).
 - `job` + `action: "wait"`: pass exactly one `job_id` or `job_ids` (1..128 unique IDs), optional `any: true`, and integer `timeout_ms` (0..60000, default 30000). Returns ordered `jobs`, `completed_ids`, `all_done`, `timed_out`; done/error/canceled are terminal. Wait never collects output or cancels jobs on timeout.
 - Up to 16 concurrent waits keep MCP ping/status/cancel responsive; match responses by JSON-RPC ID, keep stdin open, and drain stdout. Input EOF interrupts unfinished waits. `cancel` is logical (does not stop the subprocess); jobs exist only within the server process.
-- Warm worker: `lampiao worker` reuses the `wgpu` GPU context across JSON-lines commands.
+- Warm worker: `lampiao worker` reuses the `wgpu` GPU context across JSON-lines commands; a line is `{"args": [..]}` or the `{"commandId": "<tool>", "arguments": {..}}` envelope.
+- Command index: `lampiao commands` (MCP `commands`) lists every CLI subcommand and MCP tool with arguments and read-only flag, generated from the binary's own dispatch.
 - Journal: every `tools/call` writes `start` (before it runs) and `end` JSON-lines to `LAMPIAO_JOURNAL` (default `~/Library/Logs/lampiao/journal.jsonl` on macOS, `$XDG_STATE_HOME/lampiao/journal.jsonl` elsewhere; `0` = off). Args are summarized, secrets `<redacted>`; a `start` without `end` names the call a crash died in.
 - Write roots: MCP writes (`out`, `diff`, `video`, …) must stay inside the server's current directory; `LAMPIAO_ALLOW_WRITES` takes a `PATH`-style list of extra roots or `any`.
 - CLI helper `lampiao compare a.png b.png [--diff out.png]` (MCP tool `compare`): PSNR dB, max channel diff, differing pixels; `--diff` marks them red.

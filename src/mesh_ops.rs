@@ -776,6 +776,14 @@ pub fn remesh_voxel(m: &Mesh, voxel_size: f32, smooth: bool) -> Mesh {
         }
     }
 
+    surface_nets(origin, step, [nx, ny, nz], &sdf, smooth)
+}
+
+/// Surface Nets over a sampled signed distance field (negative inside): one vertex per sign-changing cell at
+/// the mean of its edge crossings, one quad per sign-changing grid edge.
+fn surface_nets(origin: Vec3, step: Vec3, n: [usize; 3], sdf: &[f32], smooth: bool) -> Mesh {
+    let [nx, ny, nz] = n;
+    let idx = |x: usize, y: usize, z: usize| x + nx * (y + ny * z);
     let mut out = Mesh::default();
     let mut cell_v: HashMap<(usize, usize, usize), u32> = HashMap::new();
     const EDGES: [(usize, usize); 12] = [
@@ -858,6 +866,74 @@ pub fn remesh_voxel(m: &Mesh, voxel_size: f32, smooth: bool) -> Mesh {
     out
 }
 
+/// Tube graph: the mesh's edges (or its vertex chain, without faces) become one watertight, branching surface —
+/// a smooth union of round cones whose radius goes from `radii[a]` to `radii[b]` along each edge (`radius` for
+/// vertices without one), blended at junctions by `blend` (polynomial smooth-min, meters), polygonized with
+/// Surface Nets at `voxel_size` (each axis capped at 160 cells). Unlike `skin`, junctions are fused.
+pub fn tube_graph(m: &Mesh, radius: f32, radii: &[f32], blend: f32, voxel_size: f32, smooth: bool) -> Mesh {
+    let mut edges: HashSet<(usize, usize)> = HashSet::new();
+    for f in &m.faces {
+        let (s, n) = (f.start as usize, f.len as usize);
+        for k in 0..n {
+            let a = m.corner_vert[s + k] as usize;
+            let b = m.corner_vert[s + (k + 1) % n] as usize;
+            edges.insert(if a < b { (a, b) } else { (b, a) });
+        }
+    }
+    if edges.is_empty() {
+        for i in 0..m.pos.len().saturating_sub(1) {
+            edges.insert((i, i + 1));
+        }
+    }
+    let r_of = |i: usize| radii.get(i).copied().unwrap_or(radius).max(1e-4);
+    // a fixed order: the smooth-min over three or more segments depends on it
+    let mut edges: Vec<(usize, usize)> = edges.into_iter().collect();
+    edges.sort_unstable();
+    let segs: Vec<(Vec3, Vec3, f32, f32)> = edges.iter().map(|&(a, b)| (m.pos[a], m.pos[b], r_of(a), r_of(b))).collect();
+    if segs.is_empty() {
+        return m.clone();
+    }
+    let rmax = segs.iter().map(|s| s.2.max(s.3)).fold(0.0f32, f32::max);
+    let mut lo = Vec3::splat(f32::MAX);
+    let mut hi = Vec3::splat(f32::MIN);
+    for s in &segs {
+        lo = lo.min(s.0).min(s.1);
+        hi = hi.max(s.0).max(s.1);
+    }
+    let vs = voxel_size.max(1e-3);
+    let pad = Vec3::splat(rmax + blend.max(0.0) + vs * 2.0);
+    let origin = lo - pad;
+    let span = (hi + pad) - origin;
+    let cells = |d: f32| ((d / vs).ceil() as usize + 1).clamp(4, 160);
+    let (nx, ny, nz) = (cells(span.x), cells(span.y), cells(span.z));
+    let step = Vec3::new(span.x / (nx - 1) as f32, span.y / (ny - 1) as f32, span.z / (nz - 1) as f32);
+    let k = blend.max(0.0);
+    let smin = |a: f32, b: f32| {
+        if k <= 0.0 {
+            return a.min(b);
+        }
+        let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
+        b + (a - b) * h - k * h * (1.0 - h)
+    };
+    let mut sdf = vec![0.0f32; nx * ny * nz];
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                let p = origin + Vec3::new(x as f32 * step.x, y as f32 * step.y, z as f32 * step.z);
+                let mut d = f32::MAX;
+                for &(a, b, ra, rb) in &segs {
+                    let ab = b - a;
+                    let t = if ab.length_squared() > 1e-12 { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+                    let di = p.distance(a + ab * t) - (ra + (rb - ra) * t);
+                    d = if d == f32::MAX { di } else { smin(d, di) };
+                }
+                sdf[x + nx * (y + ny * z)] = d;
+            }
+        }
+    }
+    surface_nets(origin, step, [nx, ny, nz], &sdf, smooth)
+}
+
 pub fn skin(m: &Mesh, radius: f32) -> Mesh {
     let r = radius.max(1e-4);
     let mut edges: HashSet<(usize, usize)> = HashSet::new();
@@ -908,6 +984,68 @@ pub fn skin(m: &Mesh, radius: f32) -> Mesh {
 mod tests {
     use super::*;
     use crate::geom;
+
+    /// Boundary edges (used by one face) and non-manifold edges (more than two).
+    fn open_edges(m: &Mesh) -> usize {
+        let mut c: HashMap<(u32, u32), u32> = HashMap::new();
+        for f in &m.faces {
+            let (s, n) = (f.start as usize, f.len as usize);
+            for k in 0..n {
+                let (a, b) = (m.corner_vert[s + k], m.corner_vert[s + (k + 1) % n]);
+                *c.entry(if a < b { (a, b) } else { (b, a) }).or_default() += 1;
+            }
+        }
+        c.values().filter(|&&n| n != 2).count()
+    }
+
+    #[test]
+    fn tube_graph_fuses_a_y_junction_into_one_closed_quad_mesh() {
+        // a Y: three edges meeting at the origin, no faces
+        let mut g = Mesh::default();
+        g.pos = vec![Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.7, 0.0, -0.7), Vec3::new(-0.7, 0.0, -0.7)];
+        g.gen = g.pos.clone();
+        // the edge list comes from faces; a degenerate "face" per edge is how a line graph arrives from `raw`
+        for (a, b) in [(0u32, 1u32), (0, 2), (0, 3)] {
+            let start = g.corner_vert.len() as u32;
+            for v in [a, b] {
+                push_corner(&mut g, v, Vec2::ZERO);
+            }
+            g.faces.push(Face { start, len: 2, mat: 0, smooth: false });
+        }
+        let t = tube_graph(&g, 0.12, &[0.2], 0.05, 0.04, true);
+        assert!(t.faces.len() > 200 && t.faces.iter().all(|f| f.len == 4), "quads only: {}", t.faces.len());
+        assert_eq!(open_edges(&t), 0, "watertight and manifold");
+        // one connected shell: every vertex reachable from vertex 0
+        let mut adj: Vec<Vec<u32>> = vec![Vec::new(); t.pos.len()];
+        for f in &t.faces {
+            let (s, n) = (f.start as usize, f.len as usize);
+            for k in 0..n {
+                let (a, b) = (t.corner_vert[s + k], t.corner_vert[s + (k + 1) % n]);
+                adj[a as usize].push(b);
+                adj[b as usize].push(a);
+            }
+        }
+        let mut seen = vec![false; t.pos.len()];
+        let mut st = vec![0u32];
+        seen[0] = true;
+        while let Some(v) = st.pop() {
+            for &w in &adj[v as usize] {
+                if !seen[w as usize] {
+                    seen[w as usize] = true;
+                    st.push(w);
+                }
+            }
+        }
+        assert!(seen.iter().all(|x| *x), "one shell");
+        // the root radius (0.2) is fatter than the tips (0.12)
+        let near = |c: Vec3, r: f32| t.pos.iter().filter(|p| p.distance(c) < r).count();
+        let lo = t.pos.iter().fold(f32::MAX, |m, p| m.min(p.z));
+        assert!(lo < -0.7 - 0.08 && lo > -0.7 - 0.2, "tip cap radius ≈ 0.12: {lo}");
+        assert!(near(Vec3::ZERO, 0.25) > 0);
+        // reproducible: the same graph gives the same mesh
+        let t2 = tube_graph(&g, 0.12, &[0.2], 0.05, 0.04, true);
+        assert_eq!(t.pos, t2.pos);
+    }
 
     #[test]
     fn decimate_reduces_the_sphere_triangles() {

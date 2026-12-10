@@ -388,6 +388,27 @@ and before constraints:
   `noise(x)` / `noise(x, seed)` is smooth 1D gradient noise in [-1, 1] (0 at integer `x`, deterministic): `noise(t * 1.5, 3) * 0.02`
   sways a camera or a lamp without a visible period.
 
+### params (named parameters)
+
+Change one number and every size that depends on it follows. `params` holds names; any string in the scene that
+starts with `=` is an expression, replaced by its value when the scene is read (before anything else sees it):
+
+```json
+{"params": {"R": 0.054, "LEN": 1.02, "W": "=LEN * 0.36", "SIZE": [1, 0.6, 0.1], "N": 48},
+ "objects": [{"name": "wheel", "kind": "mesh", "mesh": {"prim": "cyl", "r": "=R", "h": "=R * 0.9", "v": "=N"},
+              "loc": ["=LEN * 0.34", "=W * 0.55", "=R"], "rot": ["=rad(90)", 0, 0], "mat": "rubber"},
+             {"name": "deck", "kind": "mesh", "mesh": {"prim": "box", "size": "=SIZE"}, "mat": "wood"}]}
+```
+
+- A parameter is a number, an expression (`"=..."`) over the other parameters in any order, or any other JSON
+  value (an array, a plain string), which only `"=NAME"` takes whole.
+- Expressions use the driver syntax and functions (`drivers` above; `pi`, `tau`, `e`); a whole result is written as
+  an integer, so counts (`v`, `segs`, `count`) take expressions too.
+- An unknown name or function, a cycle, or a non-numeric parameter inside arithmetic is an error naming the place
+  (`objects[0].loc[1]: "=R": unknown parameter R`). Strings that do not start with `=` are never touched.
+- Only `scene.json` is read this way (not `frames.jsonl`); `params` comes back evaluated, so `inspect`/`edit-scene`
+  see numbers.
+
 ### shot (camera moves)
 
 `lampiao shot shots.json --out frames.jsonl [--into frames.jsonl]` (MCP `shot`) writes a camera track from named moves,
@@ -501,6 +522,20 @@ differ in the last bits across GPUs. A missing material or one without `out.heig
 ```
 
 Imported files (`prim` `obj`, `ply`, `stl`, `usda`, `fbx`; optional `up`: `"y"` or `"z"`, default `"y"` for OBJ/USDA/FBX and `"z"` for PLY/STL).
+`prim: "glb"` (`{"prim": "glb", "path": "part.glb"}`, also `.gltf`/USD) takes every mesh of a glTF as one editable
+mesh (Z up like `kind: "glb"`, the file's materials unless the object sets `mat`; modifiers apply; skins and
+animations are left out — use `kind: "glb"` for those).
+
+**GeoFunc programs** (`prim: "geofunc"`): `{"prim": "geofunc", "path": "skateboard.py", "params": {"RADIUS": 0.08}}`
+runs a [GeoFunc](https://github.com/dyfcalid/code-any-shape) program (the `gf.*` geometry language that
+Code-Any-Shape writes from one image) through the `geofunc` runtime (`pip install geofunc`; Blender 5.0.1, Linux
+x86-64; `LAMPIAO_GEOFUNC` names another command) and uses the GLB it builds, like `prim: "glb"`. `params` replaces the
+program's module-level constants (`RADIUS = .054` → `RADIUS = 0.08`; arrays become tuples; values may be `"=expr"`
+over the scene's `params`) — only constants assigned on one line, else an error says which. The GLB is cached in
+`<tmp>/lampiao_geofunc_cache/` by program text, so the runtime runs once per version; a `{"ev":"geofunc"}` line
+reports each build. Without the runtime the error says how to install it, or to build the GLB elsewhere (`geofunc run
+x.py -o x.glb`, the Code-Any-Shape demo) and use `prim: "glb"`. `lampiao compare part.py ref.glb` scores a program
+against a mesh.
 USD (`prim: "usda"`, a `.usda` layer or a `.usdz` package) is composed before reading: `subLayers` (earlier =
 stronger), `references`/`payload` (`@file.usda@</Prim>`, `@file.usda@` = its `defaultPrim`, internal `</Prim>`;
 paths inside are remapped under the referencing prim), `inherits`/`specializes`, and the selected `variants` of each
@@ -821,5 +856,6 @@ Limits: animated modifiers other than armature/shape keys come out frozen; arbit
 - **CoR Skinning & CoACD Colliders:** Set `"skinning": "cor"` on `kind: "glb"` for Center-of-Rotation skinning (avoids LBS candy-wrapper collapse), and `"shape": "convex_hulls", "max_hulls": 8` on `rigid` for CoACD-style compound colliders.
 - **Upgraded Deformables (`cloth` & `soft_body`):** `cloth` supports opt-in `bending` (0..1), `self_collision` (deterministic 3D spatial hash vertex–triangle repulsion with smooth C² contact), `thickness` (m), C¹ IPC tangential `friction`, and panel `stitches` (`[[v0, v1], ...]`, `stitch_stiffness`). `soft_body` supports opt-in `polar: true` (Müller polar rotation extraction), `volume_preserve` (0..1), and C¹ `friction`.
 - **Post-Processing Extensions:** `post.gi_mode: "ssgi"|"sdf"`, `post.reconstruct: true` (low-spp guided denoising), `post.upscale: true` (2× spatial upscaling in `path`).
+- **Shape comparison (`lampiao compare a b`, MCP `compare`):** two meshes (`.glb`/`.gltf`/USD, `.obj`, `.ply`, `.stl`, `.fbx`, a GeoFunc `.py`, or a scene/`.ifc`/`.step`/`.blend`, all objects at its first frame) are normalized the same way (centered on the box midpoint, longest side 1, no alignment; `--absolute` keeps units) and scored like Code-Any-Shape's CAS-Bench: `chamfer` (mean of the two directional mean distances from `--samples` 8192 area-weighted samples to the other surface — exact point-to-triangle, where CAS-Bench approximates it with denser samples), `precision`/`recall`/`fscore` at `--tau` 0.02 (`b` is the reference), `hausdorff`, voxel `iou` of the filled solids on a `--res` 64 grid (0 skips it), and `success` (Chamfer < 0.02). Sampling is seeded (`--seed`), so the same files give the same numbers. Use it for export round trips (`--absolute`), LOD/weld/hull error from `condition`, IFC/STEP conversions against a reference, or a GeoFunc program against a scan. Images (`.png`/`.jpg`) keep the pixel comparison.
 - **CLI & MCP Tools:** `render --strict` / `look --frames 1,8,16 --strict` (mathematical render oracle), `export --quantize` (`KHR_mesh_quantization` `.glb`, `.3mf`, `.usda`, 64-byte aligned `.usdz`), `bake --pass orm`, `condition` (weld + LODs + CoACD hulls + Blow & Binstock inertia + stability), `draw` (4-view dimensioned SVG), `trace` (PNG→Bezier 2D curves), `check-level` (voxel leak flood-fill, navmesh + A\*, LOS), `worker` (persistent JSON-lines), and `mcp --compact` (6-tool schema < 900 tokens + O(1) `tx` snapshots).
 - **MCP Background Job Waits (full schema):** Call `job` with `action: "wait"`, exactly one `job_id` or `job_ids` (1–128 distinct IDs), optional `any: true` (default: wait for all), and integer `timeout_ms` (0–60000, default 30000; zero is an immediate snapshot). The `job_wait` payload contains ordered `jobs` snapshots (`job_id`, `tool`, `status`, `ok`), `completed_ids`, `all_done`, and `timed_out`. Completion includes `done`, `error`, and `canceled`; inspect `ok` and use `collect` for output. Timeout does not cancel jobs. At most 16 waits run concurrently without blocking ping/status/cancel; responses may arrive out of order. Keep stdin open and drain stdout; input EOF interrupts unfinished waits. `cancel` marks running jobs canceled but does not stop subprocesses or undo output files. Jobs are process-local; all `job` actions remain blocked by `--read-only`. See the README's background-job workflow for lifecycle and transport limits.

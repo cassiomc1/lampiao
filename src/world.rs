@@ -632,6 +632,9 @@ impl World {
                         Ok(he.eval(&gpu, g.id, [&t[0].view, &t[1].view, &t[2].view], inp))
                     };
                     let key = format!("{mesh:?}{modifiers:?}");
+                    if let crate::scene::Prim::Geofunc { path, .. } = mesh {
+                        anyhow::bail!("object \"{}\": GeoFunc program {path} was not built (read the scene with scene::read)", o.name);
+                    }
                     if let Some((path, fmt, up)) = mesh.file() {
                         let p = resolve(path);
                         let im = match imp_cache.get(&format!("{p}{up:?}")) {
@@ -2021,7 +2024,7 @@ fn prim_mesh(mesh: &Prim, resolve: &dyn Fn(&str) -> String) -> MeshData {
             MeshData::default()
         }),
         // imported files go through the polygon mesh (`import.rs`), not through here
-        Prim::Obj { .. } | Prim::Ply { .. } | Prim::Stl { .. } | Prim::Usda { .. } | Prim::Fbx { .. } => MeshData::default(),
+        Prim::Obj { .. } | Prim::Ply { .. } | Prim::Stl { .. } | Prim::Usda { .. } | Prim::Fbx { .. } | Prim::Glb { .. } | Prim::Geofunc { .. } => MeshData::default(),
     }
 }
 

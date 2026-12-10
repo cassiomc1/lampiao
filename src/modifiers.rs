@@ -390,7 +390,7 @@ pub fn resolve_paths(mods: &[Modifier], resolve: &dyn Fn(&str) -> String) -> Vec
     let fix = |p: &Prim| -> Prim {
         let mut p = p.clone();
         match &mut p {
-            Prim::Raw { path } | Prim::Obj { path, .. } | Prim::Ply { path, .. } | Prim::Stl { path, .. } | Prim::Usda { path, .. } | Prim::Fbx { path, .. } => {
+            Prim::Raw { path } | Prim::Obj { path, .. } | Prim::Ply { path, .. } | Prim::Stl { path, .. } | Prim::Usda { path, .. } | Prim::Fbx { path, .. } | Prim::Glb { path } | Prim::Geofunc { path, .. } => {
                 *path = resolve(path)
             }
             _ => {}

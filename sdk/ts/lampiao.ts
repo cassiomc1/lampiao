@@ -32,6 +32,8 @@ export interface SceneSpec {
   objects: Record<string, unknown>[];
   anim?: Record<string, unknown>[];
   drivers?: Record<string, unknown>[];
+  /** named parameters (`{"R": 0.05, "H": "=R*4"}`); any `"=expr"` string in the scene reads them */
+  params?: Record<string, number | string | unknown>;
 }
 
 /** Bones simulated as capsules joined by spherical joints (see `lampiao spec --topic physics`). */
@@ -86,6 +88,14 @@ export class SceneBuilder {
 
   plane(name: string, size: [number, number], opts: Record<string, unknown> = {}): this {
     this.spec.objects.push({ name, kind: "mesh", mesh: { prim: "plane", size }, ...opts });
+    return this;
+  }
+
+  /** A GeoFunc program (`.py`) as a mesh; `params` override its module-level constants (needs `pip install geofunc`). */
+  geofunc(name: string, path: string, params: Record<string, unknown> = {}, opts: Record<string, unknown> = {}): this {
+    const mesh: Record<string, unknown> = { prim: "geofunc", path };
+    if (Object.keys(params).length) mesh.params = params;
+    this.spec.objects.push({ name, kind: "mesh", mesh, ...opts });
     return this;
   }
 

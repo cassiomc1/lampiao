@@ -107,7 +107,7 @@ pub fn check_identity(before: &Value, identity: &Value) -> Result<()> {
 pub fn read_back(path: &str, expected: &Value) -> Result<Value> {
     let txt = std::fs::read_to_string(path)?;
     let got: Value = serde_json::from_str(&txt)?;
-    let _: crate::scene::Scene = serde_json::from_value(got.clone()).map_err(|e| anyhow::anyhow!("read back: {e}"))?;
+    let _: crate::scene::Scene = crate::scene::from_value(got.clone(), None).map_err(|e| anyhow::anyhow!("read back: {e:#}"))?;
     if &got != expected {
         bail!("read back: {path} does not hold the rehearsed scene (another process wrote it?)");
     }

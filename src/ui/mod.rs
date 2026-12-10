@@ -256,7 +256,7 @@ impl App {
                 // `object` pass always on for exact per-pixel selection and the amber outline
                 sc_val["post"]["aov"] = serde_json::json!(["object"]);
             }
-            match serde_json::from_value::<crate::scene::Scene>(sc_val) {
+            match crate::scene::from_value(sc_val, Some(&self.doc.base_dir)) {
                 Ok(sc) => {
                     // Marks every object as dynamic through `f0.set` for ~1 ms transforms without `World::load`
                     let f0 = Frame {

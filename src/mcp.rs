@@ -664,13 +664,17 @@ fn tools() -> Value {
         },
         {
             "name": "compare",
-            "description": "Compares two images (PNG/JPEG) pixel by pixel: PSNR in dB, maximum per-channel difference and differing pixel count; with diff, writes an image marking the differing pixels in red.",
+            "description": "Compares two images (PNG/JPEG) pixel by pixel: PSNR in dB, maximum per-channel difference and differing pixel count; with diff, writes an image marking the differing pixels in red. Two meshes (.glb/.obj/.ply/.stl/.usd, a GeoFunc .py, or a scene/.ifc/.step) instead give the shape distance after normalizing both to a unit longest side: chamfer, precision/recall/fscore at tau, hausdorff, voxel iou and success (chamfer < 0.02); b is the reference.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "a": {"type": "string", "description": "first image (.png/.jpg)"},
-                    "b": {"type": "string", "description": "second image (.png/.jpg), same size as a"},
-                    "diff": {"type": "string", "description": "optional path of the difference image to write (.png)"}
+                    "a": {"type": "string", "description": "first image (.png/.jpg) or mesh/scene (the candidate)"},
+                    "b": {"type": "string", "description": "second image (same size as a) or mesh/scene (the reference)"},
+                    "diff": {"type": "string", "description": "images only: path of the difference image to write (.png)"},
+                    "samples": {"type": "integer", "minimum": 1, "description": "meshes: surface samples per mesh (default 8192)"},
+                    "tau": {"type": "number", "exclusiveMinimum": 0, "description": "meshes: F-score distance threshold (default 0.02)"},
+                    "res": {"type": "integer", "minimum": 0, "maximum": 512, "description": "meshes: IoU grid resolution (default 64; 0 = no IoU)"},
+                    "absolute": {"type": "boolean", "description": "meshes: keep scene units instead of normalizing (export round trips, LOD error in meters)"}
                 },
                 "required": ["a", "b"],
                 "additionalProperties": false
@@ -1263,6 +1267,13 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
         "compare" => {
             v.extend(["compare".into(), need(a, "a")?, need(a, "b")?]);
             if let Some(d) = str_arg(a, "diff")? { v.extend(["--diff".into(), d]); }
+            if let Some(n) = int_arg(a, "samples")? { v.extend(["--samples".into(), n.to_string()]); }
+            if let Some(n) = i64_arg(a, "res")? { v.extend(["--res".into(), n.to_string()]); }
+            if let Some(t) = a.get("tau").filter(|x| !x.is_null()) {
+                let t = t.as_f64().ok_or_else(|| "tau must be a number".to_string())?;
+                v.extend(["--tau".into(), t.to_string()]);
+            }
+            if bool_arg(a, "absolute", false)? { v.push("--absolute".into()); }
         }
         "plan" => {
             v.extend(["plan".into(), need(a, "plan")?]);
@@ -1465,7 +1476,7 @@ fn tool_keys(name: &str) -> &'static [&'static str] {
     match name {
         "inspect" => &["scene", "frames", "frame", "object"],
         "check" => &["scene", "frames", "frame", "profile", "max_tris", "objects", "anim", "target", "rules"],
-        "compare" => &["a", "b", "diff"],
+        "compare" => &["a", "b", "diff", "samples", "tau", "res", "absolute"],
         "measure" => &["scene", "frames", "frame", "action", "objects"],
         "look" => &["scene", "frames", "frame", "frames_list", "out", "views", "objects", "size", "max_side", "quality", "strict", "lens"],
         "stage" => &["scene", "out", "frames_out", "view", "preset", "objects"],
@@ -2210,6 +2221,13 @@ mod tests {
         assert!(check["inputSchema"]["properties"].get("target").is_some());
         let cmp = tools.iter().find(|t| t["name"] == "compare").unwrap();
         assert_eq!(cmp["inputSchema"]["required"], json!(["a", "b"]));
+    }
+
+    #[test]
+    fn compare_passes_mesh_options() {
+        let args = serde_json::json!({"a": "x.glb", "b": "y.glb", "samples": 100, "tau": 0.01, "res": 0, "absolute": true});
+        let argv = command_args("compare", args.as_object().unwrap()).unwrap();
+        assert_eq!(argv, ["compare", "x.glb", "y.glb", "--samples", "100", "--res", "0", "--tau", "0.01", "--absolute"]);
     }
 
     #[test]

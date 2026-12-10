@@ -232,8 +232,7 @@ pub fn load_cache(path: &Path) -> anyhow::Result<ParticleCache> {
 
 /// CLI `lampiao bake-sim <scene.json> <frames.jsonl> --out <cache_dir>`
 pub fn run_bake_sim(scene_path: &str, frames_path: &str, out_dir: &str) -> anyhow::Result<()> {
-    let txt = std::fs::read_to_string(scene_path)?;
-    let sc: crate::scene::Scene = serde_json::from_str(&txt)?;
+    let sc = crate::scene::read(scene_path)?;
     let frames = crate::scene::load_frames(frames_path)?;
     let fts: Vec<(i64, f32)> = frames.iter().map(|f| (f.f, f.t.unwrap_or(f.f as f32 / sc.fps))).collect();
     let mut count = 0usize;

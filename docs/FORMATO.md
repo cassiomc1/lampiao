@@ -384,7 +384,32 @@ and before constraints:
 - `vars`: map of identifier → readable property path (same paths plus `t`/`time` and `f`/`frame`).
 - `expr`: arithmetic (`+ - * / % ^`), comparisons (`< <= > >= == !=`), ternary (`c ? a : b`), constants (`pi`, `tau`, `e`, `t`, `frame`),
   and functions (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `abs`, `sqrt`, `pow`, `exp`, `log`, `floor`, `ceil`,
-  `round`, `fract`, `sign`, `min`, `max`, `clamp`, `mix`/`lerp`, `step`, `smoothstep`, `rad`, `deg`).
+  `round`, `fract`, `sign`, `min`, `max`, `clamp`, `mix`/`lerp`, `step`, `smoothstep`, `rad`, `deg`, `noise`).
+  `noise(x)` / `noise(x, seed)` is smooth 1D gradient noise in [-1, 1] (0 at integer `x`, deterministic): `noise(t * 1.5, 3) * 0.02`
+  sways a camera or a lamp without a visible period.
+
+### shot (camera moves)
+
+`lampiao shot shots.json --out frames.jsonl [--into frames.jsonl]` (MCP `shot`) writes a camera track from named moves,
+one `{"f", "cam"}` line per frame; `--into` puts the `cam` into an existing file's frames (others added, sorted by `f`).
+
+```json
+{"fps": 24, "start": 1, "shots": [
+  {"kind": "dolly", "frames": 48, "from": [0, -6, 1.6], "to": [0, -3, 1.4], "target": [0, 0, 1.2], "lens": 35},
+  {"kind": "orbit", "frames": 96, "center": [0, 0, 1.2], "radius": 4, "height": 0.4, "start_deg": -90, "sweep_deg": 120},
+  {"kind": "handheld", "frames": 48, "pos": [2, -3, 1.6], "target": [0, 0, 1.3], "shake": {"amp": 0.03, "seed": 7}},
+  {"kind": "dolly_zoom", "frames": 72, "from": [0, -8, 1.5], "to": [0, -2.5, 1.5], "target": [0, 0, 1.5], "lens": 24}
+]}
+```
+
+- `static` (`pos`, `target`); `dolly` (`from` → `to`, aim at `target`, `target_to` to move the aim); `orbit` (`center`,
+  `radius`, `height` above the center, `start_deg`, `sweep_deg` counter-clockwise from above, default 90; `from` gives
+  radius/angle/height when they are omitted); `handheld` (`pos`/`target`, or `from`/`to` for a walking handheld, with a
+  default shake of 2 cm at 0.8 Hz); `dolly_zoom` (dolly while the lens follows the distance to `target`, so the subject
+  keeps its size: dolly in = zoom out).
+- Every shot: `frames`, `lens` (50) and `lens_to` (a zoom; not with `dolly_zoom`), `ease` (`linear`, `in`, `out`,
+  `in_out` default, `smooth`), `fstop`/`focus`, `shake` (`amp` m, `freq` Hz, `rot` m of aim drift = 2 × amp, `seed`).
+  Shots follow each other from `start`; the same file always gives the same frames.
 
 ### object
 
@@ -588,9 +613,14 @@ motion in the clips given — there is no pretrained model. The `done` event rep
 
 ### compositor, video & audio
 
-- `"compositor"`: list of post-processing nodes applied in float RGBA after each frame in both engines (`exposure`, `color_balance` lift/gamma/gain, `hue_sat`, `blur` (`radius` px, σ = radius/2: exact separable Gaussian up to 32 px, progressive downsampled above — no radius cap, ~17 ms for radius 200 at 1080p; `glare` uses the same; pixel radii are written for the scene `width` and scale with the rendered width, so `lampiao look` tiles and per-frame `width` covers match the full render), `glare`, `vignette`, `lens_distortion` with chromatic `dispersion`, `sharpen`, `mix_color`).
+- `"compositor"`: list of post-processing nodes applied in float RGBA after each frame in both engines (`exposure`, `color_balance` lift/gamma/gain, `hue_sat`, `blur` (`radius` px, σ = radius/2: exact separable Gaussian up to 32 px, progressive downsampled above — no radius cap, ~17 ms for radius 200 at 1080p; `glare` uses the same; pixel radii are written for the scene `width` and scale with the rendered width, so `lampiao look` tiles and per-frame `width` covers match the full render), `glare`, `vignette`, `lens_distortion` with chromatic `dispersion`, `sharpen`, `mix_color`, `film_grain` (`amount` ≈ standard deviation in display values, default 0.04, `size` px, `seed`; monochrome, strongest in the mid-tones, a new pattern every frame and the same pattern for the same frame), `halation` (`threshold` 0.7, `strength` 0.25, `radius` 12 px, `tint` [1, 0.28, 0.08]: the red-orange glow film shows around highlights)).
 - `--video <out.avi|out.y4m>` on `lampiao render`: writes pure-Rust MJPEG `.avi` or YUV4MPEG2 `.y4m` video without ffmpeg.
-- `"audio"`: list of audio tracks (`path` WAV PCM 16-bit or `tone_hz`, `start`, `duration`, `volume`, `pan`, `fade_in`, `fade_out`) mixed to 48 kHz stereo `audio.wav`.
+- `"audio"`: list of audio tracks (`path` WAV PCM 16-bit, `tone_hz`, or `sfx`; `start`, `duration`, `volume`, `pan`, `fade_in`, `fade_out`) mixed to 48 kHz stereo `audio.wav`.
+- `sfx`: a synthesized sound effect, no sample file — `whoosh`, `swish`, `impact`, `thud`, `boom`, `pop`, `click`, `ding`, `riser`,
+  `rumble`, `footstep`, `blip` — with `seed` (another noise pattern) and `pitch` (0.25..4, scales the frequencies and the
+  length inversely): `{"sfx": "whoosh", "start": 2.0, "volume": 0.7}`. Each preset is normalized to its own peak; the
+  same inputs give the same samples. `lampiao sfx <preset> --out x.wav` (MCP `sfx`) writes one alone; `lampiao sfx list`
+  names them with their use.
 - `lampiao edit <edit.json> --out <dir>`: non-linear sequencer with `color`, `image`, `sequence` and `text` clips, `fade_in`/`fade_out`/`wipe` transitions, burned-in `.srt` subtitles, audio mixdown and optional `.avi`/`.y4m` output.
 - `lampiao edit-scene <scene.json> --patch <patch.json> --out <out.json>`: applies an RFC 7396 JSON Merge Patch to `scene.json` and validates the result against the scene schema.
 - `width`/`height`/`out`: only for this frame (covers). With `format` `jpg`, `out` ending in `.png` writes PNG with alpha;

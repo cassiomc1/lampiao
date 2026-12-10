@@ -395,7 +395,7 @@ The object's index in the list is the id used in `frames.jsonl`.
 |---|---|
 | `empty` | — (group / pivot) |
 | `mesh` | `mesh`: `{"prim":"box","size":[x,y,z]}` · `{"prim":"plane","size":[x,y]}` · `{"prim":"cyl","r":..,"r2":..,"h":..,"v":12}` · `{"prim":"sphere","r":..,"segs":24}` · `{"prim":"quadsphere","r":..,"segs":8}` (Blender 5.3's Quad Sphere: a cube projected onto the sphere, all quads, no pole fans) · `{"prim":"raw","path":"meshes/x.bin"}` (raw mesh: u32 nv, u32 ni, nv×(pos3,nrm3,uv2) f32, ni×u32, little-endian; UV origin top); `{"prim":"obj","path":"chair.obj"}` · `{"prim":"ply","path":..}` · `{"prim":"stl","path":..}` (files, below); `mat`; `modifiers` (below) |
-| `glb` | `path`; `anim` (name or index of file animation: skeleton/skin and node animation), `anim_speed` (1), `anim_offset` (s), `anim_loop` (true); `nla` (list of NLA strips `{"action", "start", "end", "speed", "repeat", "blend_in", "blend_out", "influence", "blend": "replace"|"add"}`); `ik` (list of IK chains `{"bone", "target"|[x,y,z], "target_obj"|idx, "pole"|[x,y,z], "pole_obj"|idx, "chain_len": 2, "influence": 1, "stretch": false}`: 2-bone analytic for `chain_len == 2`, FABRIK for `>= 3`); `retarget` (`{"from": "other.glb", "anim": .., "preset": "auto"|"mixamo"|"vrm", "map": {"dst": "src"}}` with rest-pose compensation); `flame`: `[bright0, bright1, height0, height1]` makes the light-and-high part of the texture become emission (painted flame) with strength `emit_k`. Materials: base color/normal/metal-roughness textures, emission (with `KHR_materials_emissive_strength`), `BLEND`, and `MASK` as alpha test with a fixed 0.5 cutoff (`alphaCutoff` is not read) |
+| `glb` | `path` (`.glb`/`.gltf`, or a USD stage `.usda`/`.usdc`/`.usdz`: its `Skeleton`s become the rig, meshes bound to them are skinned by `primvars:skel:jointIndices`/`jointWeights`, and each `SkelAnimation` reached through `skel:animationSource` is an animation named after its prim, time codes ÷ `timeCodesPerSecond`); `anim` (name or index of file animation: skeleton/skin and node animation), `anim_speed` (1), `anim_offset` (s), `anim_loop` (true); `nla` (list of NLA strips `{"action", "start", "end", "speed", "repeat", "blend_in", "blend_out", "influence", "blend": "replace"|"add"}`); `ik` (list of IK chains `{"bone", "target"|[x,y,z], "target_obj"|idx, "pole"|[x,y,z], "pole_obj"|idx, "chain_len": 2, "influence": 1, "stretch": false}`: 2-bone analytic for `chain_len == 2`, FABRIK for `>= 3`); `retarget` (`{"from": "other.glb" | "mocap.bvh", "anim": .., "preset": "auto"|"mixamo"|"vrm", "map": {"dst": "src"}}` with rest-pose compensation; a BVH is Y-up, Euler channels in their listed order, its root resting at the first frame's position, and root motion scaled by the ratio of skeleton sizes, so centimeter mocap drives a meter rig); `flame`: `[bright0, bright1, height0, height1]` makes the light-and-high part of the texture become emission (painted flame) with strength `emit_k`; `ragdoll` (`{"bones": [..] (default: every skinned joint), "radius": 0.04, "mass": 1 (kg per bone), "friction": 0.8, "limit": rad, "ground": z, "self_collide": false, "follow": {"strength": 1 | [[t, s], ...], "halflife": 0.05}}`: each bone becomes a capsule from its head to its children's heads, joined to its nearest simulated ancestor by a spherical joint (`limit` ± about each axis), colliding with `passive` rigid bodies and the `ground` plane; `follow` pulls the bones towards the animated pose, so keying `strength` 1→0 lets an animated character collapse; without `follow` the skeleton is limp from the first frame; the bones live in world space while the object — its parents, constraints, frames.jsonl changes and rigid simulation included, drivers not — moves: a followed ragdoll is carried along, a limp one stays where it fell). Materials: base color/normal/metal-roughness textures, emission (with `KHR_materials_emissive_strength`), `BLEND`, and `MASK` as alpha test with a fixed 0.5 cutoff (`alphaCutoff` is not read) |
 | `light` | `type` POINT/SPOT/SUN/AREA, `energy` (W), `color`, `size`, `size_y` (AREA rect/ellipse), `shape` (`square`/`rect`/`disk`/`ellipse`, AREA), `spread` (beam angle in rad, AREA), `visible` (AREA visible to camera and reflections in `path`), `spot` (total angle, rad), `blend`, `shadow` — calibrated against reference (1/(d²+r²) falloff, area = lambertian emitter P/π); emissive meshes are also importance-sampled with NEE + MIS in `path` |
 | `fog` | volumetric fog box: `size`, `dens` [min, max] (extinction; homogeneous when equal, 3D fbm noise when different), `col` (scattering albedo; absorption is `(1 − col) · d`), `aniso` (Henyey-Greenstein g), `noise` (fbm scale), `emit` (optional volumetric emission `[r, g, b]` per meter); works in both `raster` (ray-march) and `path` (delta/ratio tracking, multiple scattering, NEE through volumes) |
 | `text` | `body`, `size` (height in m), `font` (.ttf), `align_x` LEFT/CENTER/RIGHT, `align_y`, `mat` — plane with the letters, facing +Z |
@@ -429,7 +429,8 @@ like Blender's modifier stack. Parameters and defaults are Blender's; angles in 
 | `lattice` | `res` (`[2,2,2]`), `offsets` (list of `[dx,dy,dz]` control displacements) — trilinear FFD deformation |
 | `curve` | `points` (Bezier/polyline points), `cyclic` (false), `axis` (`"x"`/`"y"`/`"z"`) — deform mesh along curve |
 | `skin` | `radius` (0.05 m) — wrap mesh edges into square tubes |
-| `uv_unwrap` | `angle` (1.1519 rad = 66°), `margin` (0.02) — Smart UV Project chart segmentation (respecting seams) + shelf packing in `[0,1]²` |
+| `tube_graph` | `radius` (0.05 m), `radii` (per vertex), `blend` (0.02 m), `voxel_size` (0.02 m), `smooth` (true), `points` + `edges` (inline graph replacing the mesh) — the edges become one watertight, branching quad surface: a smooth union of round cones (radius from `radii[a]` to `radii[b]`), fused at junctions by `blend`, polygonized with Surface Nets (≤160 cells per axis) ; `method: "rings"` builds it explicitly instead — `sides` (12, even) quads around each chain of edges, frames parallel-transported along it (no twist), rounded quad caps on free ends, and at each branch point the convex hull of the incoming rings (all on one sphere; nearly flat triangle pairs become quads); tubes narrow into a junction whose branches are too close in angle for their radius (warned)|
+| `uv_unwrap` | `angle` (1.1519 rad = 66°), `margin` (0.02), `method` (`"planar"` default, `"lscm"`) — Smart UV Project chart segmentation (respecting seams) + shelf packing in `[0,1]²`; `lscm` flattens each chart with a Least Squares Conformal Map (angle-preserving, scaled to the chart's 3D area, never mirrored) instead of projecting it |
 | `nodes` | `nodes` (map of node name → `{"type": ...}`), `out` (output node name) — CPU Geometry Nodes graph supporting `input`, `cube`, `grid`, `cylinder`, `uv_sphere`, `icosphere`, `transform`, `set_position` (with 3D fbm noise), `join`, `subdivide`, `extrude`, `inset`, `delete`, `set_shade_smooth`, `boolean`, `volume_remesh`, `store_named_attribute`, `distribute_points_on_faces` (Poisson-disc `min_dist`), `instance_on_points`, `curve_line`, `curve_circle`, `curve_spiral`, `curve_to_mesh` (with `miter_scale`: the Blender 5.3 miter — at bends the section stretches along the bisector by `min(√(2/(1+cos turn)), limit)` to keep tube width visually constant; omitted = old behavior), and `repeat` |
 | `cloth` | `steps` (30), `dt`, `gravity` (1), `wind`, `stiffness` (0.85), `pin_y_above`, `pin_z_above`, `floor_z`, `collider_sphere` (`[cx,cy,cz,r]`) — deterministic XPBD cloth simulation |
 | `soft_body` | `steps` (30), `dt`, `gravity` (1), `stiffness` (0.5), `floor_z` (0) — deterministic XPBD shape-matching soft body |
@@ -475,6 +476,27 @@ differ in the last bits across GPUs. A missing material or one without `out.heig
 ```
 
 Imported files (`prim` `obj`, `ply`, `stl`, `usda`, `fbx`; optional `up`: `"y"` or `"z"`, default `"y"` for OBJ/USDA/FBX and `"z"` for PLY/STL).
+USD (`prim: "usda"`, a `.usda` layer or a `.usdz` package) is composed before reading: `subLayers` (earlier =
+stronger), `references`/`payload` (`@file.usda@</Prim>`, `@file.usda@` = its `defaultPrim`, internal `</Prim>`;
+paths inside are remapped under the referencing prim), `inherits`/`specializes`, and the selected `variants` of each
+`variantSet`, strongest first (local, inherits, variants, references). `over` only adds opinions, `class` prims are
+skipped, as are `active = false` and `visibility = "invisible"`. Every `Mesh` is read in world space from its
+`xformOpOrder` (translate, scale, rotateX/Y/Z and the Euler orders, orient, transform, `!invert!`,
+`!resetXformStack!`), with `primvars:st` (vertex/face-varying, indexed), `normals`, `orientation`, and
+`material:binding` to a `UsdPreviewSurface` (diffuseColor — or a `UsdUVTexture` file —, roughness, metallic,
+emissiveColor, opacity). A time-sampled attribute takes its first sample. When the root layer declares `upAxis`
+(and `metersPerUnit`), those win over `up`. Binary crate files (`.usdc`, also inside `.usdz`, any layer of the
+stack) read into the same model as text (crate 0.4–0.10: LZ4, compressed integer/float arrays, list ops, time
+samples). Not read:
+UsdSkel skinning/animation on a mesh prim (it stays in bind pose, with a warning: load the file as `kind: "glb"` to
+skin and animate it) and gprims other than `Mesh` (warned).
+`GeomSubset` children (`elementType = "face"`, family `materialBind`) bind their `indices` faces to their own
+material; a reference to a prim that exists only through its ancestors' arcs is found by expanding them first.
+Patch retopology: `{"prim": "patch", "curves": [c0, c1, c2, c3], "u": 16, "v": 16}` builds a `u`×`v` quad grid (a
+Coons patch) from four boundary polylines that go around a loop (`c0` corner 00→10, `c1` 10→11, `c2` 11→01, `c3`
+01→00; resampled by arc length; corners must meet). Add `{"type": "shrinkwrap", "mesh": {"prim": "obj", "path":
+"scan.obj"}}` to land the patch on a dense reference surface — `shrinkwrap` and `boolean` take a mesh file
+(`obj`/`ply`/`stl`/`usda`/`fbx`/`raw`, path relative to the scene) as well as a primitive.
 CLI baking: `lampiao bake <scene.json> --object <name|idx> --pass <albedo|normal|ao|rough|emit> [--size N] --out <img.png>` bakes the evaluated mesh into UV space with 4px island margin dilation.
 does. OBJ: Y-up is turned into Z-up in the mesh (Blender does it in the object rotation); vertices follow the file's
 indexing; with any `vn` in the file the file normals are used (sharp where they differ; a corner without `vn` takes
@@ -507,15 +529,43 @@ Physics: any parentless object can have `"rigid": {"type": "active"|"passive"|"k
 "center": [..], "bounce": 0.35, "friction": 0.5, "mass": 1, "vel": [..], "spin": [..]}`. Without `size`/`radius` uses the
 mesh primitive (box, plane, sphere, cylinder). `kinematic` bodies follow their `frames.jsonl`/`anim` transform and push
 active bodies. Top-level `"joints": [{"type": "fixed"|"revolute"|"spherical"|"prismatic", "a": i, "b": j, "anchor_a": [..],
-"anchor_b": [..], "axis": [0,0,1], "limits": [min,max]}]` links pairs of rigid bodies (with self-collision disabled between
-the pair). Simulation (rapier3d) is pre-calculated on load for all `frames.jsonl` frames, so `--only`/`--every` give the
-same result. Active bodies ignore `loc`/`rot` from frames.
+"anchor_b": [..], "axis": [0,0,1], "limits": [min,max], "motor": {..}}]` links pairs of rigid bodies (with self-collision disabled between
+the pair). `motor` is a force-based position motor: `{"target": 0.5 | [x,y,z] | [[t, v], ...] | [[t, x, y, z], ...],
+"stiffness": 1000 (N·m/rad, N/m on prismatic), "damping": 10, "max_force": ..}` — a revolute angle (rad), a prismatic
+offset (m) or a spherical joint's three angles, with the target keyed in seconds (linear between keys).
+Powered ragdolls: `"rigid": {"type": "active", "follow": {"strength": 1 | [[t, s], ...], "halflife": 0.05}}` pulls the
+body towards its `frames.jsonl`/`anim` pose every substep (velocity blend; the pose error halves every `halflife` s,
+the animation's own velocity is fed forward), still colliding: `strength` 1 tracks the animation, 0 is a limp body,
+and keying it 1→0 hands an animated body over to physics. Simulation (rapier3d) is pre-calculated on load for all `frames.jsonl` frames, so `--only`/`--every` give the
+same result. Active bodies ignore `loc`/`rot` from frames (unless `follow` uses them as targets).
 
 GLB: Y-up is converted to Z-up; to "rest on the floor at height H", use a parent `empty` with `scale` and `loc`.
 
 ## frames.jsonl
 
 One line per frame. Everything that changes **persists** in following frames.
+
+Key poses only: `lampiao tween keys.jsonl --out frames.jsonl [--ease monotone|catmull|linear|smooth] [--favor F]
+[--step N]` fills every frame between the first and last key of each numeric value (any number or numeric array:
+`set.<obj>.loc`, `bones`, `cam`, `mat`, `t`). `monotone` (default) is a cubic through the keys that never overshoots
+them (a repeated key holds); `catmull` is Catmull–Rom (may overshoot); `smooth` eases in and out of every key;
+`--favor` (−1..1) leans each segment's timing towards its next key. Strings, booleans and the per-frame `width`,
+`height`, `skip`, `out` stay in their own lines;
+Euler angles are interpolated per component; `t` is always linear.
+`--library walk.bvh,jump.glb [--fps 24] [--max-angle 30]` makes the bone in-betweens example-based: for each gap
+between a character's key poses, the window of a library clip (any `.bvh`, `.glb`/`.gltf` or USD animation;
+start frame and a 0.6–1.6× time warp searched) whose start pose and change of pose per bone best match the two
+keys lends its detail — its motion minus its own straight path between the window's ends — on top of the spline,
+so keys stay exact and the arcs, overlap and anticipation come from the capture. It is nearest-neighbour motion
+matching over those clips, not a trained network; bones match by name (case, `prefix:` and punctuation ignored)
+and compare as rotations from each skeleton's rest, so clips of the same skeleton transfer best. The `done` event
+lists per gap the clip, window and mean error; a gap whose best match is off by more than `--max-angle` degrees
+keeps its spline. `--model mlp [--epochs 30]` learns instead: a small neural network (two hidden tanh layers of 64,
+Adam, seeded and deterministic) is trained on windows cut from the library clips to predict the detail from the
+start pose, the change of pose and the phase, then predicts it for each gap; its output is scaled by sin(πu), so
+the keys stay exact. It interpolates between the examples (a gap need not appear in any clip), but knows only the
+motion in the clips given — there is no pretrained model. The `done` event reports its training samples and fit
+(`train_rms_deg`).
 
 ```json
 {"f": 120, "t": 6.0,
@@ -565,6 +615,17 @@ poses — and writes what is visible then. The format comes from the extension:
 | `.obj` | OBJ in world space, Y-up like Blender's exporter, one `o` per object, positions welded per part; `.mtl` next to it with `Kd`, `Ns`, `Pr`, `Pm`, `Ke`, `d`, `illum` and `map_Kd`/`map_Bump`/`map_Ke` (textures written as `<name>_<k>.png/.jpg`) |
 | `.ply` | binary little-endian, world space, Z-up, `x y z nx ny nz s t` per vertex |
 | `.stl` | binary, world space, Z-up, one face normal per triangle |
+| `.3mf`, `.usda`, `.usdz`, `.xml`, `.urdf`, `.tscn` | geometry only (see Agent Extensions) |
+
+`--target blender|godot|unity|unreal|roblox` adapts the file to a destination: in OBJ/STL/PLY (formats with no unit
+or axis) it bakes the destination's unit (Unreal: centimeters) and up axis (Unity, Godot, Roblox: Y; Blender,
+Unreal: Z); glTF (meters, Y-up by spec) and USD (`metersPerUnit`/`upAxis` metadata) are never altered. It warns when
+an object exceeds the destination's triangle budget (Roblox: 20,000 per mesh, from its mesh specifications). An
+`{"ev":"target"}` event states the preset, the source of each value (the ones not checked against the destination's
+own documentation say so) and `format_expected` (whether the format is one the destination usually reads).
+Every export also warns `{"ev":"warn","lossy":[{"material","lost":[..]}]}` listing, per used material, what the
+format drops (glTF keeps everything the exporter knows; MTL loses `transmission`, `alpha_mask`, `nearest_sampling` and
+the metal/roughness map; the other formats write no material at all).
 
 Meshes are the evaluated ones: modifiers applied, imported files, GLB skinned/morphed to the frame's pose (baked to a
 static mesh, no skeleton or animation), grass, text (the frame's `body`) and instance copies. Lights, cameras, fog and
@@ -577,7 +638,12 @@ same bounds and material values; re-rendered in lampião (`kind: "glb"`) the exp
 in both engines (identical JPEG in raster, ≥ 85 dB in path; test scenes with modifiers, parents, negative scale,
 instances with their own transform, OBJ+MTL texture, GLB with normal/metal-roughness textures, blend and emission,
 a skinned character under a scaled parent and text). GLB textures from GLB/MTL sources are re-encoded as PNG, so the
-file can be larger than the source. Events: `load`, `warn`, `done` (`files`, `objects`, `triangles`, `vertices`, `bytes`).
+file can be larger than the source. Events: `load`, `warn`, `target`, `done` (`files`, `objects`, `triangles`, `vertices`, `bytes`).
+
+Command index: `lampiao commands` prints JSON with every CLI subcommand (synopsis, summary, the MCP tools that run it,
+whether the `worker` runs it) and every MCP tool (`commandId`, arguments, required, read-only). It is generated
+from the binary's own usage text and tool list, and a test fails when a dispatched subcommand is not documented.
+The same `{"commandId": "<tool>", "arguments": {..}}` envelope works as a `lampiao worker` line and as an MCP call.
 
 ## From a Blender scene (optional)
 

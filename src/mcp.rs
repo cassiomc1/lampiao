@@ -14,7 +14,7 @@ const PROTOCOL: &str = "2024-11-05";
 const MAX_INLINE_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-const READ_ONLY_TOOLS: &[&str] = &["spec", "probe", "doctor", "presets", "inspect", "check", "measure", "look", "check_level", "voxel_info"];
+const READ_ONLY_TOOLS: &[&str] = &["commands", "spec", "probe", "doctor", "presets", "inspect", "check", "measure", "look", "check_level", "voxel_info"];
 
 /// Compact 64-bit FNV-1a hash for tracking `scene.json` staleness (`sync`) across MCP and GUI edits.
 fn sync_hash(s: &str) -> String {
@@ -478,8 +478,77 @@ fn compact_tools() -> Value {
     ])
 }
 
+/// Tool names allowed under `--read-only` (for the command index).
+pub(crate) fn read_only_tools() -> &'static [&'static str] {
+    READ_ONLY_TOOLS
+}
+
+/// The full tool list (for the command index).
+pub(crate) fn tool_list() -> Value {
+    tools()
+}
+
+/// argv for a `{"commandId", "arguments"}` envelope: the subprocess tools translate as in `call_tool`,
+/// plus the in-process ones that also exist on the CLI. `job`/`tx` live only in the MCP server.
+pub(crate) fn envelope_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, String> {
+    let only = |keys: &[&str]| match a.keys().find(|k| !keys.contains(&k.as_str())) {
+        Some(k) => Err(format!("unknown argument \"{k}\" (valid: {})", keys.join(", "))),
+        None => Ok(()),
+    };
+    match name {
+        "spec" => {
+            only(&["topic"])?;
+            let mut v = vec!["spec".to_string()];
+            if let Some(t) = str_arg(a, "topic")? { v.extend(["--topic".into(), t]); }
+            Ok(v)
+        }
+        "probe" | "doctor" | "presets" => {
+            only(&[])?;
+            Ok(vec![name.to_string()])
+        }
+        "commands" => {
+            only(&["name"])?;
+            let mut v = vec!["commands".to_string()];
+            if let Some(n) = str_arg(a, "name")? { v.extend(["--name".into(), n]); }
+            Ok(v)
+        }
+        "job" | "tx" => Err(format!("\"{name}\" exists only in the MCP server (lampiao mcp)")),
+        _ => command_args(name, a),
+    }
+}
+
 fn tools() -> Value {
     json!([
+        {
+            "name": "commands",
+            "description": "Generated index of every operation: CLI subcommands and MCP tools with arguments, read-only flag and the {commandId, arguments} envelope. name= returns one entry.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"name": {"type": "string", "description": "one commandId or CLI subcommand"}},
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "tween",
+            "description": "In-betweens from key poses: reads a frames.jsonl with only key frames and writes every frame between the keys of each numeric value (loc, rot, bones, cam, materials). Ease monotone (no overshoot, default), catmull, linear or smooth; favor biases timing towards the next key; library adds captured motion detail from example clips.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "frames": {"type": "string", "description": "key frames.jsonl"},
+                    "out": {"type": "string", "description": "dense frames.jsonl to write"},
+                    "ease": {"type": "string", "description": "monotone|catmull|linear|smooth"},
+                    "favor": {"type": "number", "description": "-1..1, timing bias towards the next key"},
+                    "step": {"type": "integer", "description": "write every N-th in-between (keys always kept)"},
+                    "library": {"type": "string", "description": "comma-separated .bvh/.glb/.usd clips: bone in-betweens take the motion detail of the nearest matching clip window (example-based, keys stay exact)"},
+                    "fps": {"type": "number", "description": "frame rate the library is sampled at (24)"},
+                    "max_angle": {"type": "number", "description": "degrees: a gap whose best window differs more keeps its spline (30)"},
+                    "model": {"type": "string", "description": "nearest (best clip window, default) or mlp (a small neural network trained on the library predicts the detail; generalizes between clips)"},
+                    "epochs": {"type": "integer", "description": "mlp training passes over the library windows (30)"}
+                },
+                "required": ["frames", "out"],
+                "additionalProperties": false
+            }
+        },
         {
             "name": "spec",
             "description": "Input format by topic (core|materials|modifiers|anim|physics|render|export|mcp|all). Use topic='core' to save tokens.",
@@ -655,14 +724,17 @@ fn tools() -> Value {
         },
         {
             "name": "export",
-            "description": "Exports the scene evaluated at a frame (modifiers applied, positions/curves/physics/poses up to the frame) to .glb, .obj (+.mtl), .ply or .stl, by the extension of out. Returns the JSON events (warn, done, error).",
+            "description": "Exports the scene evaluated at a frame (modifiers applied, positions/curves/physics/poses up to the frame) by the extension of out (.glb/.obj/.ply/.stl/.3mf/.usda/.usdz/.xml/.urdf/.tscn). Returns the JSON events (warn with per-material lossy list, target, done, error).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "scene": {"type": "string", "description": "path of scene.json"},
                     "frames": {"type": "string", "description": "path of frames.jsonl (optional)"},
-                    "out": {"type": "string", "description": "output file (.glb, .obj, .ply or .stl)"},
-                    "frame": {"type": "integer", "description": "frame (default: the first)"}
+                    "out": {"type": "string", "description": "output file (.glb, .obj, .ply, .stl, .3mf, .usda, .usdz, .xml, .urdf, .tscn)"},
+                    "frame": {"type": "integer", "description": "frame (default: the first)"},
+                    "quantize": {"type": "boolean", "description": "KHR_mesh_quantization in .glb"},
+                    "validate": {"type": "boolean", "description": "glTF 2.0 validation of a .glb"},
+                    "target": {"type": "string", "description": "blender|godot|unity|unreal|roblox: unit/up axis baked into OBJ/STL/PLY + triangle budget"}
                 },
                 "required": ["scene", "out"],
                 "additionalProperties": false
@@ -1113,6 +1185,18 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             if let Some(n) = i64_arg(a, "frame")? { v.extend(["--frame".into(), n.to_string()]); }
             if bool_arg(a, "quantize", false)? { v.push("--quantize".into()); }
             if bool_arg(a, "validate", false)? { v.push("--validate".into()); }
+            if let Some(t) = str_arg(a, "target")? { v.extend(["--target".into(), t]); }
+        }
+        "tween" => {
+            v.extend(["tween".into(), need(a, "frames")?, "--out".into(), need(a, "out")?]);
+            if let Some(e) = str_arg(a, "ease")? { v.extend(["--ease".into(), e]); }
+            if let Some(x) = a.get("favor").and_then(|x| x.as_f64()) { v.extend(["--favor".into(), x.to_string()]); }
+            if let Some(n) = int_arg(a, "step")? { v.extend(["--step".into(), n.to_string()]); }
+            if let Some(l) = str_arg(a, "library")? { v.extend(["--library".into(), l]); }
+            if let Some(x) = a.get("fps").and_then(|x| x.as_f64()) { v.extend(["--fps".into(), x.to_string()]); }
+            if let Some(x) = a.get("max_angle").and_then(|x| x.as_f64()) { v.extend(["--max-angle".into(), x.to_string()]); }
+            if let Some(m) = str_arg(a, "model")? { v.extend(["--model".into(), m]); }
+            if let Some(n) = int_arg(a, "epochs")? { v.extend(["--epochs".into(), n.to_string()]); }
         }
         "bake" => {
             v.extend(["bake".into(), need(a, "scene")?, "--object".into(), need(a, "object")?, "--out".into(), need(a, "out")?]);
@@ -1196,12 +1280,13 @@ fn tool_keys(name: &str) -> &'static [&'static str] {
         "stage" => &["scene", "out", "frames_out", "view", "preset", "objects"],
         "render" => &["scene", "frames", "out", "only", "every", "skip_existing", "threads", "video", "profile", "strict"],
         "snapshot" => &["scene", "out", "width", "height", "samples", "quality", "return_image"],
-        "export" => &["scene", "frames", "out", "frame", "quantize", "validate"],
+        "export" => &["scene", "frames", "out", "frame", "quantize", "validate", "target"],
         "draw" => &["scene", "frames", "frame", "out", "objects"],
         "trace" => &["image", "out"],
         "condition" => &["scene", "out", "lods", "hulls", "quantize"],
         "check_level" => &["scene", "reach", "seed"],
         "bake" => &["scene", "object", "pass", "size", "out"],
+        "tween" => &["frames", "out", "ease", "favor", "step", "library", "fps", "max_angle", "model", "epochs"],
         "bake_sim" => &["scene", "frames", "out"],
         "edit" => &["spec", "out"],
         "edit_scene" => &["scene", "patch", "out", "auto_tx", "expected_sync", "check", "look_out", "export_out", "views", "lens", "strict", "quantize"],
@@ -1337,6 +1422,10 @@ fn call_tool(name: &str, args: &Map<String, Value>, read_only: bool) -> Value {
             }
         }
         "probe" => run_self(&["probe".into()]),
+        "commands" => match envelope_args("commands", args) {
+            Ok(a) => run_self(&a),
+            Err(e) => text(e, true),
+        },
         "doctor" => match crate::agent_ux::run_doctor() {
             Ok(v) => text(serde_json::to_string_pretty(&v).unwrap_or_default(), false),
             Err(e) => text(format!("{e:#}"), true),
@@ -1461,7 +1550,7 @@ fn call_tool(name: &str, args: &Map<String, Value>, read_only: bool) -> Value {
                 Err(e) => text(e, true),
             }
         }
-        "check" | "compare" | "measure" | "stage" | "bake" | "bake_sim" | "edit"
+        "check" | "compare" | "measure" | "stage" | "bake" | "bake_sim" | "edit" | "tween"
         | "draw" | "trace" | "condition" | "check_level"
         | "voxel_init" | "voxel_info" | "voxel_equip" | "voxel_add_cube" | "voxel_add_accessory"
         | "voxel_paint" | "voxel_export" | "voxel_import_bbmodel" => match command_args(name, args) {

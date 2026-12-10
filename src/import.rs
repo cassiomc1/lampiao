@@ -1,4 +1,4 @@
-//! OBJ (+MTL), PLY and STL importers. They build the polygon mesh (`mesh.rs`) directly, with the file's
+//! OBJ (+MTL), PLY, STL and FBX importers (USD lives in `usd.rs`). They build the polygon mesh (`mesh.rs`) directly, with the file's
 //! n-sided faces, so `subdivision` and the other modifiers see the original quads.
 //! The behavior follows Blender 5's importers (checked against files it exported and reimported):
 //! - OBJ: Y up → Z up, (x, y, z) → (x, −z, y) (Blender puts this in the object rotation; here it goes into the
@@ -48,17 +48,22 @@ pub enum Fmt {
 pub fn load(path: &str, fmt: Fmt, up: Up) -> Result<Imported> {
     let b = std::fs::read(path).with_context(|| format!("{path}"))?;
     let dir = Path::new(path).parent().unwrap_or(Path::new("."));
+    // a USD stage that declares upAxis is already Z-up when it comes back
+    let mut oriented = false;
     let mut im = match fmt {
         Fmt::Obj => obj(&String::from_utf8_lossy(&b), dir),
         Fmt::Ply => ply(&b),
         Fmt::Stl => stl(&b),
-        Fmt::Usda => usda(&String::from_utf8_lossy(&b)),
+        Fmt::Usda => crate::usd::import(path, &b).map(|(im, o)| {
+            oriented = o;
+            im
+        }),
         Fmt::Fbx => fbx(&b),
     }
     .with_context(|| format!("{path}"))?;
     ensure!(!im.mesh.faces.is_empty(), "{path}: no faces");
     ensure!(im.mesh.pos.iter().all(|p| p.is_finite()), "{path}: non-finite position (nan/inf)");
-    if up == Up::Y {
+    if up == Up::Y && !oriented {
         let f = |p: Vec3| Vec3::new(p.x, -p.z, p.y);
         im.mesh.pos.iter_mut().for_each(|p| *p = f(*p));
         im.mesh.corner_nrm.iter_mut().for_each(|n| *n = f(*n));
@@ -631,89 +636,6 @@ fn stl(b: &[u8]) -> Result<Imported> {
     Ok(Imported { mesh: m, mats: Vec::new(), mat_names: Vec::new(), images: Vec::new(), warns: Vec::new() })
 }
 
-// ------------------------------------------------------------------ USD (.usda ASCII)
-
-fn extract_bracket_floats(src: &str, key: &str) -> Option<Vec<f32>> {
-    let pos = src.find(key)?;
-    let rest = &src[pos + key.len()..];
-    let eq = rest.find('=')?;
-    let after = &rest[eq + 1..];
-    let open = after.find('[')?;
-    let close = after[open + 1..].find(']')?;
-    let inner = &after[open + 1..open + 1 + close];
-    let mut out = Vec::new();
-    for tok in inner.split(|c: char| c == ',' || c == '(' || c == ')' || c.is_ascii_whitespace()) {
-        if let Ok(v) = tok.parse::<f32>() {
-            out.push(v);
-        }
-    }
-    Some(out)
-}
-
-fn extract_bracket_ints(src: &str, key: &str) -> Option<Vec<i32>> {
-    let pos = src.find(key)?;
-    let rest = &src[pos + key.len()..];
-    let eq = rest.find('=')?;
-    let after = &rest[eq + 1..];
-    let open = after.find('[')?;
-    let close = after[open + 1..].find(']')?;
-    let inner = &after[open + 1..open + 1 + close];
-    let mut out = Vec::new();
-    for tok in inner.split(|c: char| c == ',' || c.is_ascii_whitespace()) {
-        if let Ok(v) = tok.parse::<i32>() {
-            out.push(v);
-        }
-    }
-    Some(out)
-}
-
-fn usda(text: &str) -> Result<Imported> {
-    ensure!(text.trim_start().starts_with("#usda"), "file does not start with #usda");
-    let pts_f = extract_bracket_floats(text, "points").ok_or_else(|| anyhow!("USDA: no points array"))?;
-    let counts = extract_bracket_ints(text, "faceVertexCounts").ok_or_else(|| anyhow!("USDA: no faceVertexCounts"))?;
-    let indices = extract_bracket_ints(text, "faceVertexIndices").ok_or_else(|| anyhow!("USDA: no faceVertexIndices"))?;
-    let uvs_f = extract_bracket_floats(text, "primvars:st").or_else(|| extract_bracket_floats(text, "st"));
-    let nrms_f = extract_bracket_floats(text, "normals");
-
-    let mut m = Mesh::default();
-    for c in pts_f.chunks_exact(3) {
-        m.pos.push(Vec3::new(c[0], c[1], c[2]));
-    }
-    let uvs: Vec<Vec2> = uvs_f
-        .map(|v| v.chunks_exact(2).map(|c| Vec2::new(c[0], 1.0 - c[1])).collect())
-        .unwrap_or_default();
-    let nrms: Vec<Vec3> = nrms_f
-        .map(|v| v.chunks_exact(3).map(|c| Vec3::new(c[0], c[1], c[2])).collect())
-        .unwrap_or_default();
-
-    let mut cursor = 0usize;
-    let has_n = !nrms.is_empty();
-    for &cnt in &counts {
-        let n = cnt.max(0) as usize;
-        if cursor + n > indices.len() || n < 3 {
-            cursor += n;
-            continue;
-        }
-        let mut vs = Vec::with_capacity(n);
-        let mut us = Vec::with_capacity(n);
-        let mut ns = Vec::with_capacity(n);
-        for k in 0..n {
-            let ci = cursor + k;
-            let vi = indices[ci].max(0) as usize;
-            ensure!(vi < m.pos.len(), "USDA: vertex index {vi} out of range");
-            vs.push(vi as u32);
-            let uv = if uvs.len() == indices.len() { uvs[ci] } else if vi < uvs.len() { uvs[vi] } else { Vec2::ZERO };
-            let nrm = if nrms.len() == indices.len() { nrms[ci] } else if vi < nrms.len() { nrms[vi] } else { Vec3::ZERO };
-            us.push(uv);
-            ns.push(nrm);
-        }
-        m.add_face(&vs, &us, &ns, 0, has_n);
-        cursor += n;
-    }
-    normals(&mut m, has_n);
-    Ok(Imported { mesh: m, mats: Vec::new(), mat_names: Vec::new(), images: Vec::new(), warns: Vec::new() })
-}
-
 // ------------------------------------------------------------------ FBX (ASCII)
 
 fn extract_fbx_block_nums(src: &str, key: &str) -> Option<Vec<f64>> {
@@ -786,7 +708,7 @@ def Mesh "Quad" {
     point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
     texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)]
 }"#;
-        let im_u = usda(u).unwrap();
+        let (im_u, _) = crate::usd::import("u.usda", u.as_bytes()).unwrap();
         assert_eq!(im_u.mesh.pos.len(), 4);
         assert_eq!(im_u.mesh.faces.len(), 1);
         assert_eq!(im_u.mesh.faces[0].len, 4);

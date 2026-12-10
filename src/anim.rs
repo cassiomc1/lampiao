@@ -190,6 +190,15 @@ fn sample(c: &Chan, t: f32) -> Vec4 {
 }
 
 impl Rig {
+    /// A node's local rotation in `anim` at time t (its rest rotation where no channel animates it).
+    pub fn local_rot(&self, anim: &Anim, node: usize, t: f32) -> Quat {
+        anim.chans
+            .iter()
+            .find(|c| c.node == node && c.path == Path::R && !c.times.is_empty())
+            .map(|c| Quat::from_vec4(sample(c, t)).normalize())
+            .unwrap_or(self.nodes[node].r)
+    }
+
     pub fn find(&self, name: &str) -> Option<usize> {
         if let Ok(i) = name.parse::<usize>() {
             if i < self.anims.len() {
@@ -318,6 +327,25 @@ impl Rig {
             self.solve_ik(&mut trs, &mut g, ik);
         }
         (g, wts)
+    }
+
+    /// Replaces the globals of some nodes (`world`, rig space, root included) and carries their descendants
+    /// along, each keeping its pose relative to its parent.
+    pub fn override_globals(&self, g: &mut [Mat4], world: &std::collections::HashMap<usize, Mat4>) {
+        if world.is_empty() {
+            return;
+        }
+        let orig = g.to_vec();
+        let mut changed = vec![false; g.len()];
+        for &i in &self.order {
+            if let Some(m) = world.get(&i) {
+                g[i] = *m;
+                changed[i] = true;
+            } else if let Some(p) = self.nodes[i].parent.filter(|&p| changed[p]) {
+                g[i] = g[p] * orig[p].inverse() * orig[i];
+                changed[i] = true;
+            }
+        }
     }
 
     fn compute_globals(&self, trs: &[(Vec3, Quat, Vec3)]) -> Vec<Mat4> {
@@ -758,6 +786,7 @@ pub fn retarget_anim(
     dst: &Rig,
     _preset: Option<&str>,
     explicit_map: &HashMap<String, String>,
+    by_height: bool,
 ) -> Option<Anim> {
     let an = src.anims.get(src_anim)?;
     // map source_name -> source_index (exact + canonical)
@@ -794,15 +823,30 @@ pub fn retarget_anim(
     let src_rest_r: Vec<Quat> = src_rest_g.iter().map(|m| m.to_scale_rotation_translation().1).collect();
     let dst_rest_r: Vec<Quat> = dst_rest_g.iter().map(|m| m.to_scale_rotation_translation().1).collect();
 
-    // hip translation scale ratio (first root pair found)
-    let hip_scale = pairs
-        .first()
-        .map(|&(di, si)| {
-            let sl = src_rest_g[si].w_axis.truncate().length();
-            let dl = dst_rest_g[di].w_axis.truncate().length();
-            if sl > 1e-3 && dl > 1e-3 { dl / sl } else { 1.0 }
-        })
-        .unwrap_or(1.0);
+    // root translation scale: for a GLB source, the ratio of the first pair's distances from the origin (1 when
+    // either sits at it); for mocap (`by_height`), the ratio of the mapped skeletons' rest heights (world Z extent),
+    // which does not depend on where the take starts, so centimeter mocap drives a meter rig
+    let height = |g: &[Mat4], idx: &mut dyn Iterator<Item = usize>| {
+        let (lo, hi) = idx.fold((f32::MAX, f32::MIN), |(lo, hi), i| {
+            let z = g[i].w_axis.z;
+            (lo.min(z), hi.max(z))
+        });
+        hi - lo
+    };
+    let hip_scale = if by_height {
+        let sh = height(&src_rest_g, &mut pairs.iter().map(|p| p.1));
+        let dh = height(&dst_rest_g, &mut pairs.iter().map(|p| p.0));
+        if sh > 1e-4 && dh > 1e-4 { dh / sh } else { 1.0 }
+    } else {
+        pairs
+            .first()
+            .map(|&(di, si)| {
+                let sl = src_rest_g[si].w_axis.truncate().length();
+                let dl = dst_rest_g[di].w_axis.truncate().length();
+                if sl > 1e-3 && dl > 1e-3 { dl / sl } else { 1.0 }
+            })
+            .unwrap_or(1.0)
+    };
 
     let mut rot_vals: HashMap<usize, Vec<Vec4>> = pairs.iter().map(|&(di, _)| (di, Vec::with_capacity(times.len()))).collect();
     let root_pair = pairs.iter().find(|&&(di, _)| dst.nodes[di].parent.is_none() || canonical_bone(&dst.nodes[di].name) == "hips").copied();
@@ -1092,7 +1136,7 @@ mod tests {
         });
         let mut dst = chain_rig(&["hips", "leftUpperArm"], &[1.2]);
         dst.nodes[1].r = Quat::from_rotation_x(0.4); // different rest pose
-        let ret = retarget_anim(&src, 0, &dst, Some("auto"), &HashMap::new()).unwrap();
+        let ret = retarget_anim(&src, 0, &dst, Some("auto"), &HashMap::new(), false).unwrap();
         let (g, _) = dst.pose_full(None, 1.0, false, &Over::default(), &[], &[ret], &[]);
         let got_r = g[1].to_scale_rotation_translation().1;
         let expected = (q90 * Quat::from_rotation_x(0.4)).normalize();

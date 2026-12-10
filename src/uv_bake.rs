@@ -10,7 +10,177 @@ use glam::{Vec2, Vec3};
 use std::collections::{HashMap, VecDeque};
 
 /// Unwraps the mesh UVs (`Smart UV Project` by dihedral angle + seams) packed into `[0, 1]²`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn uv_unwrap(m: &mut Mesh, angle_rad: f32, margin: f32) {
+    uv_unwrap_opts(m, angle_rad, margin, false)
+}
+
+/// Least Squares Conformal Map of one chart (Lévy et al. 2002; author name, pt-ok): per-triangle conformality equations solved by
+/// conjugate gradients on the normal equations, two farthest vertices pinned, then scaled so the chart keeps
+/// its 3D area. Returns the UV of each listed corner, or `None` when the chart is degenerate.
+fn lscm_chart(m: &Mesh, faces: &[usize]) -> Option<Vec<(usize, Vec2)>> {
+    // chart vertices (shared by corners) and triangles (fan of each polygon)
+    let mut local: HashMap<u32, usize> = HashMap::new();
+    let mut verts: Vec<Vec3> = Vec::new();
+    let mut tris: Vec<[usize; 3]> = Vec::new();
+    let mut corners: Vec<(usize, usize)> = Vec::new();
+    for &fi in faces {
+        let f = m.faces[fi];
+        let ids: Vec<usize> = (0..f.len as usize)
+            .map(|k| {
+                let ci = f.start as usize + k;
+                let v = m.corner_vert[ci];
+                let id = *local.entry(v).or_insert_with(|| {
+                    verts.push(m.pos[v as usize]);
+                    verts.len() - 1
+                });
+                corners.push((ci, id));
+                id
+            })
+            .collect();
+        for k in 1..ids.len().saturating_sub(1) {
+            tris.push([ids[0], ids[k], ids[k + 1]]);
+        }
+    }
+    let n = verts.len();
+    if n < 3 || tris.is_empty() {
+        return None;
+    }
+    // pins: the two vertices farthest apart (approximate diameter from vertex 0)
+    let far = |from: usize| (0..n).max_by(|&a, &b| verts[a].distance_squared(verts[from]).total_cmp(&verts[b].distance_squared(verts[from]))).unwrap();
+    let p0 = far(0);
+    let p1 = far(p0);
+    if p0 == p1 {
+        return None;
+    }
+    let pin = |i: usize| -> Option<(f64, f64)> {
+        if i == p0 {
+            Some((0.0, 0.0))
+        } else if i == p1 {
+            Some((verts[p0].distance(verts[p1]) as f64, 0.0))
+        } else {
+            None
+        }
+    };
+    // unknown index of each free vertex: u at 2k, v at 2k+1
+    let mut free = vec![usize::MAX; n];
+    let mut nf = 0;
+    for i in 0..n {
+        if pin(i).is_none() {
+            free[i] = nf;
+            nf += 1;
+        }
+    }
+    let dim = 2 * nf;
+    // rows of A (sparse) and right-hand side b (pinned terms moved over)
+    let mut rows: Vec<Vec<(usize, f64)>> = Vec::with_capacity(tris.len() * 2);
+    let mut rhs: Vec<f64> = Vec::with_capacity(tris.len() * 2);
+    let mut area3 = 0.0f64;
+    for t in &tris {
+        let (a, b, c) = (verts[t[0]].as_dvec3(), verts[t[1]].as_dvec3(), verts[t[2]].as_dvec3());
+        let e1 = b - a;
+        let nrm = e1.cross(c - a);
+        let ar = nrm.length() * 0.5;
+        if ar < 1e-14 {
+            continue;
+        }
+        area3 += ar;
+        let x = e1.normalize();
+        let y = nrm.normalize().cross(x);
+        let q = [glam::DVec2::ZERO, glam::DVec2::new(e1.length(), 0.0), glam::DVec2::new((c - a).dot(x), (c - a).dot(y))];
+        let s = 1.0 / (2.0 * ar).sqrt();
+        // W_j = q_l − q_k for (j, k, l) cyclic
+        let w: Vec<glam::DVec2> = (0..3).map(|j| (q[(j + 2) % 3] - q[(j + 1) % 3]) * s).collect();
+        for part in 0..2 {
+            let mut row = Vec::with_capacity(6);
+            let mut r = 0.0;
+            for j in 0..3 {
+                let (wr, wi) = (w[j].x, w[j].y);
+                // real: wr·u − wi·v ; imaginary: wi·u + wr·v
+                let (cu, cv) = if part == 0 { (wr, -wi) } else { (wi, wr) };
+                match pin(t[j]) {
+                    Some((pu, pv)) => r -= cu * pu + cv * pv,
+                    None => {
+                        row.push((2 * free[t[j]], cu));
+                        row.push((2 * free[t[j]] + 1, cv));
+                    }
+                }
+            }
+            rows.push(row);
+            rhs.push(r);
+        }
+    }
+    // conjugate gradients on AᵀA x = Aᵀb
+    let atb = {
+        let mut v = vec![0.0f64; dim];
+        for (row, &r) in rows.iter().zip(&rhs) {
+            for &(c, a) in row {
+                v[c] += a * r;
+            }
+        }
+        v
+    };
+    let mul = |x: &[f64]| -> Vec<f64> {
+        let mut out = vec![0.0f64; dim];
+        for row in &rows {
+            let d: f64 = row.iter().map(|&(c, a)| a * x[c]).sum();
+            for &(c, a) in row {
+                out[c] += a * d;
+            }
+        }
+        out
+    };
+    let mut x = vec![0.0f64; dim];
+    let mut r = atb.clone();
+    let mut p = r.clone();
+    let mut rr: f64 = r.iter().map(|v| v * v).sum();
+    let tol = rr * 1e-20;
+    for _ in 0..(dim * 4).clamp(200, 20_000) {
+        if rr <= tol {
+            break;
+        }
+        let ap = mul(&p);
+        let pap: f64 = p.iter().zip(&ap).map(|(a, b)| a * b).sum();
+        if pap.abs() < 1e-300 {
+            break;
+        }
+        let alpha = rr / pap;
+        for i in 0..dim {
+            x[i] += alpha * p[i];
+            r[i] -= alpha * ap[i];
+        }
+        let rr2: f64 = r.iter().map(|v| v * v).sum();
+        let beta = rr2 / rr;
+        rr = rr2;
+        for i in 0..dim {
+            p[i] = r[i] + beta * p[i];
+        }
+    }
+    let mut uv: Vec<glam::DVec2> = (0..n)
+        .map(|i| match pin(i) {
+            Some((u, v)) => glam::DVec2::new(u, v),
+            None => glam::DVec2::new(x[2 * free[i]], x[2 * free[i] + 1]),
+        })
+        .collect();
+    // orientation: keep the chart un-mirrored (positive UV area), then match the 3D area
+    let mut area2 = 0.0f64;
+    for t in &tris {
+        let (a, b, c) = (uv[t[0]], uv[t[1]], uv[t[2]]);
+        area2 += 0.5 * ((b - a).perp_dot(c - a));
+    }
+    if area2 < 0.0 {
+        uv.iter_mut().for_each(|p| p.x = -p.x);
+    }
+    let k = if area2.abs() > 1e-18 { (area3 / area2.abs()).sqrt() } else { 1.0 };
+    if !uv.iter().all(|p| p.is_finite()) {
+        return None;
+    }
+    Some(corners.into_iter().map(|(ci, id)| (ci, (uv[id] * k).as_vec2())).collect())
+}
+
+/// `uv_unwrap` with the chart flattening chosen: planar projection (default) or LSCM (`lscm`: angle-preserving,
+/// for curved charts that a projection would squeeze).
+pub fn uv_unwrap_opts(m: &mut Mesh, angle_rad: f32, margin: f32, lscm: bool) {
     let nf = m.faces.len();
     if nf == 0 { return; }
     let margin = margin.clamp(0.0, 0.1);
@@ -103,6 +273,13 @@ pub fn uv_unwrap(m: &mut Mesh, angle_rad: f32, margin: f32) {
                 lo = lo.min(uv);
                 hi = hi.max(uv);
                 uvs.push((ci, uv));
+            }
+        }
+        if lscm {
+            if let Some(l) = lscm_chart(m, &faces) {
+                uvs = l;
+                lo = uvs.iter().fold(Vec2::splat(f32::MAX), |a, (_, u)| a.min(*u));
+                hi = uvs.iter().fold(Vec2::splat(f32::MIN), |a, (_, u)| a.max(*u));
             }
         }
         for (_, uv) in &mut uvs { *uv -= lo; }
@@ -375,6 +552,70 @@ mod tests {
             hi = hi.max(uv);
         }
         assert!((hi.x - lo.x) > 0.3 && (hi.y - lo.y) > 0.3, "islands too small: {lo:?}..{hi:?}");
+    }
+
+    /// Mean angle distortion σ_max/σ_min of the 3D→UV map over the triangles of the given faces.
+    fn distortion(m: &Mesh, faces: &[usize]) -> f32 {
+        let mut sum = 0.0;
+        let mut n = 0.0;
+        for &fi in faces {
+            let f = m.faces[fi];
+            let c: Vec<usize> = (0..f.len as usize).map(|k| f.start as usize + k).collect();
+            for k in 1..c.len() - 1 {
+                let (a, b, cc) = (c[0], c[k], c[k + 1]);
+                let (p0, p1, p2) = (m.pos[m.corner_vert[a] as usize], m.pos[m.corner_vert[b] as usize], m.pos[m.corner_vert[cc] as usize]);
+                let x = (p1 - p0).normalize();
+                let y = (p1 - p0).cross(p2 - p0).normalize().cross(x);
+                let (q1, q2) = (Vec2::new((p1 - p0).length(), 0.0), Vec2::new((p2 - p0).dot(x), (p2 - p0).dot(y)));
+                let (u1, u2) = (m.corner_uv[b] - m.corner_uv[a], m.corner_uv[cc] - m.corner_uv[a]);
+                let det = q1.x * q2.y - q2.x * q1.y;
+                if det.abs() < 1e-12 {
+                    continue;
+                }
+                // J = [u1 u2]·[q1 q2]⁻¹
+                let inv = glam::Mat2::from_cols(q1, q2).inverse();
+                let j = glam::Mat2::from_cols(u1, u2) * inv;
+                let (a1, b1, c1, d1) = (j.x_axis.x, j.y_axis.x, j.x_axis.y, j.y_axis.y);
+                let e = (a1 * a1 + b1 * b1 + c1 * c1 + d1 * d1) * 0.5;
+                let g = ((e * e - (a1 * d1 - b1 * c1).powi(2)).max(0.0)).sqrt();
+                let (s1, s2) = ((e + g).sqrt(), (e - g).max(1e-12).sqrt());
+                sum += s1 / s2;
+                n += 1.0;
+            }
+        }
+        sum / n
+    }
+
+    #[test]
+    fn lscm_flattens_a_dome_with_less_angle_distortion_than_projection() {
+        // a dome: the sphere's faces above z = 0.1 (one chart at an 85° threshold)
+        let full = Mesh::from_meshdata(&crate::geom::make_quad_sphere(1.0, 8));
+        let mut dome = Mesh::default();
+        dome.pos = full.pos.clone();
+        dome.gen = full.gen.clone();
+        for f in &full.faces {
+            let c: Vec<usize> = (0..f.len as usize).map(|k| f.start as usize + k).collect();
+            if c.iter().all(|&ci| full.pos[full.corner_vert[ci] as usize].z > 0.1) {
+                let start = dome.corner_vert.len() as u32;
+                for &ci in &c {
+                    dome.corner_vert.push(full.corner_vert[ci]);
+                    dome.corner_uv.push(Vec2::ZERO);
+                    dome.corner_nrm.push(Vec3::Z);
+                }
+                dome.faces.push(crate::mesh::Face { start, len: f.len, mat: 0, smooth: true });
+            }
+        }
+        let all: Vec<usize> = (0..dome.faces.len()).collect();
+        let mut planar = dome.clone();
+        uv_unwrap_opts(&mut planar, 85f32.to_radians(), 0.0, false);
+        let mut conf = dome.clone();
+        uv_unwrap_opts(&mut conf, 85f32.to_radians(), 0.0, true);
+        let (dp, dl) = (distortion(&planar, &all), distortion(&conf, &all));
+        eprintln!("distortion planar {dp} lscm {dl}");
+        // piecewise-linear on a coarse dome cannot be exactly conformal; it must still beat the projection clearly
+        assert!(dl < 1.1, "LSCM is nearly conformal: {dl}");
+        assert!(dl < dp - 0.1, "LSCM {dl} vs planar {dp}");
+        assert!(conf.corner_uv.iter().all(|u| u.x >= -1e-4 && u.x <= 1.0001 && u.y >= -1e-4 && u.y <= 1.0001));
     }
 
     #[test]

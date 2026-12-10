@@ -645,6 +645,64 @@ whether the `worker` runs it) and every MCP tool (`commandId`, arguments, requir
 from the binary's own usage text and tool list, and a test fails when a dispatched subcommand is not documented.
 The same `{"commandId": "<tool>", "arguments": {..}}` envelope works as a `lampiao worker` line and as an MCP call.
 
+## BIM and CAD (IFC, STEP)
+
+`.ifc`, `.ifczip`, `.step`/`.stp`, `.iges`/`.igs` and `.brep` files work wherever a `scene.json` does (`render`, `look`,
+`inspect`, `check`, `qto`, `clash`, `diff`, `draw`, `export`): they are converted once and cached in
+`$TMPDIR/lampiao_cad_cache/<name>_<sha>` (like `.blend`). `lampiao import <file> --out <folder>` writes the converted
+scene where you want it.
+- IFC: geometry is read by a native Rust reader (extrusions, revolutions, swept disks, B-reps, face sets, mapped
+  items, CSG primitives; boolean differences such as openings are not cut and are counted in `openings_not_cut`), or
+  by IfcOpenShell's `IfcConvert` when it is on `PATH` (or `IFCCONVERT_BIN`), which cuts openings exactly.
+  `--engine native|ifcconvert` or `LAMPIAO_IFC_ENGINE` forces one. `IfcSpace` is skipped unless `--spaces`.
+- STEP/IGES/BREP go through FreeCAD (`FreeCADCmd` on `PATH` or `FREECAD_BIN`) with `py/lampiao_freecad.py`: one
+  object per solid, colors when FreeCAD keeps them.
+- Every product becomes one object (extra representation items: `name.partN` with `props.part_of`) with
+  `props`: `ifc_class`, `guid`, `ifc_id`, `name`, `storey`, `storey_elevation`, `building`, `material`, `type`,
+  `predefined_type`, `object_type`, `tag`, `psets` (instance and type property sets, quantities in meters).
+  `props` is free JSON on any object; `inspect` shows it, `aov_ids.json` lists it per object id, rules and clash
+  selectors read it.
+
+Quantities: `lampiao qto scene [--by object|material|ifc_class|storey|<prop>] [--density concrete=2400,..] [--out x.csv|x.xlsx|x.json]`
+gives area, closed volume, mass and triangles per group in metric units. Density: `props.density`, then
+`--density`, then a guess from the material name (concrete, steel, wood, glass, …; 0 when unknown).
+
+Versions: `lampiao diff a b [--out diff.json] [--no-measure]` pairs objects by `props.guid` (else name; when only
+one side has a GUID, objects with the same name pair up; a GUID match under a new name carries `renamed_from`) and lists added, removed and changed objects with
+the changed fields and area/volume/position deltas.
+
+Clashes: `lampiao clash scene [--a <sel>] [--b <sel>] [--clearance 0.05] [--tolerance 0.001] [--group-by ifc_class] [--pins] [--bcf x.bcfzip]`.
+A selector is name patterns (`Duct*,Pipe*`) or `prop=value` (`ifc_class=IfcBeam`). Hard clashes are surfaces that
+cross or one object inside another; clearance clashes are closer than `--clearance`. Results are grouped by pair of
+groups; `--pins` merges pins into `review.json` (`source: "clash"`, shown by `lampiao ui`), `--bcf` writes BCF 2.1
+topics with viewpoints. Parts with the same `props.guid` never clash with each other.
+
+Rules: `lampiao check scene --rules rules.json|rules.ids` checks each object against rules instead of the geometry
+audit and returns `errors`, `warnings` and `coverage` (share of objects some rule applied to). A rule:
+`{"id": "R1", "applies": {"ifc_class": "IfcDoor"}, "require": {"size.z": {">=": 2.1}, "props.psets.Pset_DoorCommon.FireRating": {"exists": true}}, "severity": "error"}`.
+Facts: `name`, `kind`, `mat`, `props.*`, `min|max|size|center.x|y|z`, `height`, `headroom` (free height above the
+object), `area`, `volume`, `closed`, `tris`. Operators: `exists`, `==`, `!=`, `>=`, `<=`, `>`, `<`, `in`, `match`
+(glob); a bare value is a glob or equality. `"min_count": N` checks that at least N objects match `applies`. buildingSMART
+IDS files (entity, attribute, property, material facets with simple values, enumerations and bounds) are translated
+to these rules.
+
+Sheets: `lampiao draw scene --sheet [--views plan,section:y=V,front,right] [--cut-z 1.2] [--by ifc_class] --out sheet.svg`
+draws an A3 sheet at the smallest standard scale (1:1 … 1:5000) that fits: the plan cut at `--cut-z`, sections at
+`x=`/`y=`, elevations (`front`, `back`, `left`, `right`, `top`), visible lines solid, hidden lines dashed
+(`--no-hidden` drops them), cut solids filled, overall dimensions in mm, a quantity table and a title block.
+
+IFC output: `lampiao export scene --out model.ifc` writes IFC4 (Reference View): one product per object of the class in
+`props.ifc_class` (`IfcBuildingElementProxy` otherwise), with its `props.guid` when valid, storeys from `props.storey`,
+`props.material` as `IfcMaterial`, `props.psets` as property sets (`Qto_*` as quantities), other simple props in
+`Lampiao_Props`, measured area and volume in `Qto_LampiaoBaseQuantities`, and the body as colored
+`IfcTriangulatedFaceSet`s in meters. It is geometry and data, not a parametric model (no wall axes or openings).
+
+Rehearsed edits: `lampiao edit-scene scene.json patch.json --dry-run` prints `{"ev":"rehearsed","token",..,"identity",..}`
+without writing; `--confirm <token>` writes only if scene and patch are unchanged since the rehearsal, and
+`--identity '<json>'` refuses when the touched objects changed (fingerprint or `props.guid`). After writing, the file is
+read back and checked (`readback`). `LAMPIAO_REQUIRE_REHEARSAL=1` refuses writes without a token. The MCP `edit_scene`
+takes `dry_run`, `confirm` and `identity`.
+
 ## From a Blender scene (optional)
 
 Run the script in an installed Blender (`blender -b`), evaluate each frame and write `scene.json` + `frames.jsonl`; it is the only

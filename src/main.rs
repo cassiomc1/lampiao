@@ -1,5 +1,6 @@
 //! Lampião — headless 3D renderer for agents (no graphical interface).
 //! Input: scene.json + frames.jsonl. Output: JPEGs + JSON events (one line per event) on stderr.
+#![recursion_limit = "256"]
 mod agent_ux;
 mod anim;
 mod bevel;
@@ -15,11 +16,16 @@ mod pathcurve;
 mod physics;
 mod place;
 mod presets;
+mod rules;
+mod qto;
+mod rehearse;
 mod profiling;
 mod budgets;
+mod cad;
 mod bvh;
 mod compare;
 mod commands;
+mod clash;
 mod journal;
 mod splat;
 mod nodes;
@@ -38,6 +44,10 @@ mod sim;
 mod subdiv;
 mod heighteval;
 mod import;
+mod ifc;
+mod ifc_export;
+mod sheet;
+mod step21;
 mod inspect;
 mod look;
 mod export;
@@ -90,11 +100,15 @@ usage:
                       writes fNNNN.jpg, or .png/.exr according to \"format\" in scene.json (jpg, png, png16, exr, exr32)
   lampiao edit <edit.json> --out <folder>
                       assembles clips, transitions, SRT subtitles, WAV audio and video without ffmpeg
-  lampiao edit-scene <scene.json> --patch <patch.json|JSON> [--out <out.json>]
-                      applies an RFC 7396 JSON Merge Patch (file or inline JSON), validates it and shows the diff
+  lampiao edit-scene <scene.json> --patch <patch.json|JSON> [--out <out.json>] [--dry-run] [--confirm <token>] [--identity <JSON|file>]
+                      applies an RFC 7396 JSON Merge Patch (file or inline JSON), validates it and shows the diff;
+                      --dry-run rehearses (no write) and returns a token, --confirm <token> writes only if nothing changed
+                      since and reads the result back, --identity refuses the edit if a named object is not the expected one
   lampiao look <scene.json> [frames.jsonl] --out <sheet.jpg> [--views iso,front,right,top] [--frames 1,8,16] [--objects a,b] [--size 384] [--max-side 1280] [--frame N] [--strict]
                       renders several views or temporal frames with labels into a JPEG contact sheet (no ffmpeg)
   lampiao draw <scene.json> [frames.jsonl] --out <blueprint.svg> [--objects a,b] [--frame N]
+              [--sheet [--views plan,section:y=V,section:x=V,front,back,left,right,top] [--cut-z H] [--by ifc_class|material|object]
+               [--title T] [--no-hidden]]   A3 sheet at a standard scale: plan cut at H, sections, elevations, hidden lines dashed, quantity table
                       builds a dimensioned SVG technical blueprint in 4 orthographic views (TOP/FRONT/RIGHT/ISO)
   lampiao trace <img.png> --out <curve.json> [--threshold 0.5] [--simplify 1.2] [--scale 1.0]
                       traces a PNG image into 2D curves (kind: curve) in pure Rust
@@ -105,14 +119,28 @@ usage:
   lampiao presets     lists the 32 calibrated PBR materials (preset:<name>)
   lampiao worker      persistent JSON-lines worker over stdin/stdout (reuses the process between calls);
                       a line is {\"args\": [..]} or the {\"commandId\", \"arguments\"} envelope of `lampiao commands`
-  lampiao check <scene.json> [frames.jsonl] [--profile general|game|print] [--target game|unity|mobile|print] [--max-tris N] [--objects a,b] [--frame N]
+  lampiao check <scene.json> [frames.jsonl] [--profile general|game|print] [--target game|unity|mobile|print] [--max-tris N] [--objects a,b] [--frame N] [--rules rules.json|rules.ids]
                       geometry audit (non-manifold, normals, watertight, UVs, triangle budget);
-                      --target adds per-target budgets (triangles per object and maximum texture side)
+                      --target adds per-target budgets (triangles per object and maximum texture side);
+                      --rules checks IDS-style rules (class, material, props, size, headroom) with failures and coverage
   lampiao compare <a.png|jpg> <b.png|jpg> [--diff out.png]
                       compares two images pixel by pixel: PSNR, maximum difference and differing pixels (--diff writes
                       an image marking the differing ones in red)
   lampiao measure <scene.json> [frames.jsonl] --action bounds|distance|overlaps [--objects a,b] [--frame N]
                       measures bounding boxes, distances between surfaces and overlaps in world space
+  lampiao import <file.ifc|.ifczip|.step|.stp|.iges|.igs|.brep> --out <folder> [--engine auto|native|ifcconvert] [--spaces]
+                      converts a BIM/CAD file into scene.json + frames.jsonl + meshes, one object per product with
+                      props (ifc_class, guid, storey, material, type, psets); IFC geometry is native Rust or
+                      IfcConvert (IfcOpenShell) when installed, STEP/IGES go through FreeCAD. Every command also
+                      opens these files directly (cached conversion)
+  lampiao qto <scene.json> [frames.jsonl] [--by object|material|ifc_class|storey|<prop>] [--density mat=kg/m3,..] [--out x.csv|x.xlsx|x.json] [--frame N]
+                      quantity take-off in metric units: area, closed volume, mass and triangles per group (CSV/XLSX/JSON)
+  lampiao clash <scene.json> [frames.jsonl] [--a <selector>] [--b <selector>] [--clearance M] [--tolerance M] [--group-by ifc_class|material|<prop>] [--pins] [--review review.json] [--bcf x.bcfzip] [--out clash.json] [--frame N]
+                      clash detection: hard (crossing or contained) and clearance clashes between two groups (name
+                      patterns or prop=value), grouped by class; writes review.json pins and BCF 2.1 topics
+  lampiao diff <a.json> <b.json> [--out diff.json] [--no-measure]
+                      compares two scene versions by a stable key per object (props.guid, else name): added, removed,
+                      changed fields and area/volume/position deltas
   lampiao inspect <scene.json> [frames.jsonl] [--object <name>] [--frame N]
                       compact scene summary or one object's details without dumping the whole JSON
   lampiao stage <scene.json> [--out <out.json>] [--frames-out <frames.jsonl>] [--view iso|front|...] [--preset studio|dark|bright] [--objects a,b]
@@ -121,10 +149,11 @@ usage:
                       modular voxel/pixel-art modeler in Blockbench style (swappable accessories, .bbmodel, .glb, --studio)
   lampiao snapshot <snapshot.json|-> --out <img.jpg|img.png> [--width N] [--height N] [--samples N] [--quality N]
                       renders a DuMalEngine RemoteSceneSnapshot (replaces the blender_cycles backend)
-  lampiao export <scene.json> [frames.jsonl] --out <x.glb|x.obj|x.ply|x.stl|x.3mf|x.usda|x.usdz|x.xml|x.urdf|x.tscn|-> [--frame N] [--quantize] [--validate] [--target blender|godot|unity|unreal|roblox]
+  lampiao export <scene.json> [frames.jsonl] --out <x.glb|x.obj|x.ply|x.stl|x.3mf|x.usda|x.usdz|x.xml|x.urdf|x.tscn|x.ifc|-> [--frame N] [--quantize] [--validate] [--target blender|godot|unity|unreal|roblox]
                       exports the scene evaluated at frame N (default: the first) with modifiers applied;
                       warns with a lossy list per material when the format drops material data; --target bakes the
-                      destination's unit and up axis into OBJ/STL/PLY and checks its triangle budget
+                      destination's unit and up axis into OBJ/STL/PLY and checks its triangle budget; .ifc writes IFC4
+                      (one product per object: props.ifc_class/guid/storey/material/psets, triangulated body, colors)
   lampiao bake <scene.json> --object <name|idx> --pass <albedo|normal|ao|rough|emit|orm> [--size N] --out <img.png>
                       bakes a UV-space pass of the object into a PNG texture
   lampiao bake-sim <scene.json> <frames.jsonl> --out <folder>
@@ -164,7 +193,7 @@ events on stderr (one JSON per line): load, frame (every 25), warn, done, error"
 
 /// Subcommands the `worker` runs in-process (kept equal to its dispatch by a test in `commands`).
 const WORKER_COMMANDS: &[&str] = &[
-    "render", "look", "export", "check", "measure", "inspect", "stage", "draw", "trace", "condition", "check-level", "edit-scene", "doctor", "commands",
+    "render", "look", "export", "check", "measure", "qto", "diff", "clash", "inspect", "stage", "draw", "trace", "condition", "check-level", "edit-scene", "doctor", "commands",
 ];
 
 fn arg(a: &[String], k: &str) -> Option<String> {
@@ -193,6 +222,10 @@ fn main() {
         Some("check") => check_cli(&a),
         Some("compare") => compare::run_cli(&a),
         Some("measure") => measure_cli(&a),
+        Some("import") => cad::run_import_cli(&a),
+        Some("qto") => qto::run_qto_cli(&a),
+        Some("clash") => clash::run_cli(&a),
+        Some("diff") => qto::run_diff_cli(&a),
         Some("inspect") => inspect_cli(&a),
         Some("stage") => stage_cli(&a),
         Some("draw") => draw_cli(&a),
@@ -332,11 +365,19 @@ fn json_merge_patch(target: &mut serde_json::Value, patch: &serde_json::Value) {
 }
 
 fn edit_scene_cli(args: &[String]) -> anyhow::Result<()> {
-    anyhow::ensure!(args.len() >= 3, "usage: lampiao edit-scene <scene.json> --patch <patch.json|JSON> [--out <out.json>]");
+    anyhow::ensure!(args.len() >= 3, "usage: lampiao edit-scene <scene.json> --patch <patch.json|JSON> [--out <out.json>] [--dry-run] [--confirm <token>] [--identity <JSON|file>]");
     let sp = &args[2];
     let patch_arg = arg(args, "--patch").ok_or_else(|| anyhow::anyhow!("edit-scene: missing --patch <patch.json|JSON>"))?;
     let out_p = arg(args, "--out").unwrap_or_else(|| sp.clone());
-    let before: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(sp)?)?;
+    let dry_run = args.iter().any(|x| x == "--dry-run");
+    let confirm = arg(args, "--confirm");
+    let before_txt = std::fs::read_to_string(sp)?;
+    let before: serde_json::Value = serde_json::from_str(&before_txt)?;
+    if let Some(id) = arg(args, "--identity") {
+        let id_txt = if id.trim_start().starts_with('{') { id } else { std::fs::read_to_string(&id).with_context(|| format!("reading {id}"))? };
+        let idv: serde_json::Value = serde_json::from_str(&id_txt).context("edit-scene: invalid --identity JSON")?;
+        rehearse::check_identity(&before, &idv)?;
+    }
     let mut base = before.clone();
     let patch_str = if patch_arg.trim_start().starts_with('{') {
         patch_arg
@@ -349,9 +390,34 @@ fn edit_scene_cli(args: &[String]) -> anyhow::Result<()> {
     let _: scene::Scene = serde_json::from_value(base.clone())
         .map_err(|e| anyhow::anyhow!("edit-scene: invalid resulting scene: {}", agent_ux::format_scene_error(&e.to_string())))?;
     let diff = inspect::diff_scene_json(&before, &base);
+    let tok = rehearse::token(&before_txt, &patch, &out_p);
+    if dry_run {
+        let identity = rehearse::touched_identity(&before, &diff);
+        eprintln!(
+            "{}",
+            serde_json::json!({"ev": "rehearsed", "out": out_p, "diff": diff, "token": tok, "identity": identity, "wrote": false,
+                               "next": "repeat the same call with --confirm <token> to write"})
+        );
+        return Ok(());
+    }
+    match &confirm {
+        Some(t) if *t != tok => anyhow::bail!(
+            "{}",
+            serde_json::json!({"ev": "stale_rehearsal", "wrote": false, "expected_token": t, "actual_token": tok,
+                               "fix": "The scene, the patch or --out changed since the dry run: rehearse again with --dry-run."})
+        ),
+        None if rehearse::rehearsal_required() => anyhow::bail!(
+            "edit-scene: LAMPIAO_REQUIRE_REHEARSAL is set; run with --dry-run first, then --confirm <token>"
+        ),
+        _ => {}
+    }
     let txt = serde_json::to_string_pretty(&base)?;
     atomic_write(&out_p, "edit-scene", |w| Ok(w.write_all(txt.as_bytes())?))?;
-    eprintln!("{}", serde_json::json!({"ev": "edited_scene", "out": out_p, "diff": diff}));
+    let readback = rehearse::read_back(&out_p, &base)?;
+    eprintln!(
+        "{}",
+        serde_json::json!({"ev": "edited_scene", "out": out_p, "diff": diff, "confirmed": confirm.is_some(), "readback": readback})
+    );
     Ok(())
 }
 
@@ -378,6 +444,11 @@ fn check_cli(a: &[String]) -> anyhow::Result<()> {
         };
         curves::apply(&sc, &mut frames)?;
         let res = anim::lint_animation(&sc, &frames);
+        println!("{}", serde_json::to_string_pretty(&res)?);
+        return Ok(());
+    }
+    if let Some(rp) = arg(a, "--rules") {
+        let res = rules::run_rules(sp, fp, frame, &rp)?;
         println!("{}", serde_json::to_string_pretty(&res)?);
         return Ok(());
     }
@@ -459,6 +530,22 @@ fn draw_cli(a: &[String]) -> anyhow::Result<()> {
     let out = arg(a, "--out").ok_or_else(|| anyhow::anyhow!("draw: missing --out <blueprint.svg>"))?;
     let frame = arg(a, "--frame").map(|s| s.parse::<i64>().context("--frame")).transpose()?;
     let objects = parse_csv_arg(a, "--objects");
+    let sheet_views = parse_csv_arg(a, "--views");
+    if a.iter().any(|x| x == "--sheet") || !sheet_views.is_empty() || arg(a, "--cut-z").is_some() {
+        let views = if sheet_views.is_empty() { vec!["plan".into(), "section:y".into(), "front".into(), "right".into()] } else { sheet_views };
+        let plan_z = arg(a, "--cut-z").map(|s| s.parse::<f32>().context("--cut-z")).transpose()?;
+        let opts = sheet::SheetOpts {
+            views,
+            plan_z,
+            by: arg(a, "--by"),
+            title: arg(a, "--title"),
+            objects: &objects,
+            hidden: !a.iter().any(|x| x == "--no-hidden"),
+        };
+        let res = sheet::run_sheet(sp, fp, frame, &out, &opts)?;
+        eprintln!("{}", res);
+        return Ok(());
+    }
     let res = draw::run_draw(sp, fp, frame, &out, &objects)?;
     eprintln!("{}", res);
     Ok(())
@@ -517,6 +604,9 @@ fn worker_cli() -> anyhow::Result<()> {
             Some("export") => export(&argv),
             Some("check") => check_cli(&argv),
             Some("measure") => measure_cli(&argv),
+            Some("qto") => qto::run_qto_cli(&argv),
+            Some("clash") => clash::run_cli(&argv),
+            Some("diff") => qto::run_diff_cli(&argv),
             Some("inspect") => inspect_cli(&argv),
             Some("stage") => stage_cli(&argv),
             Some("draw") => draw_cli(&argv),
@@ -771,9 +861,11 @@ fn join_jpeg_workers(workers: Vec<JpegWorker>) -> anyhow::Result<usize> {
 /// `lampiao export scene.json [frames.jsonl] --out x.glb [--frame N]`: applies the frames up to N (positions, curves,
 /// physics, poses) and writes the scene in that state.
 fn export(a: &[String]) -> anyhow::Result<()> {
-    let sp = a.get(2).filter(|x| !x.starts_with("--") || x.as_str() == "-").ok_or_else(|| anyhow::anyhow!("missing scene.json (or - for stdin)"))?;
-    let fp = a.get(3).filter(|x| !x.starts_with("--"));
-    let out = arg(a, "--out").ok_or_else(|| anyhow::anyhow!("missing --out <file.glb|.obj|.ply|.stl|.3mf|.usda|.usdz|.xml|.urdf|.tscn|->"))?;
+    let sp_raw = a.get(2).filter(|x| !x.starts_with("--") || x.as_str() == "-").ok_or_else(|| anyhow::anyhow!("missing scene.json (or - for stdin)"))?;
+    let (sp_owned, auto_fp) = if sp_raw == "-" { (sp_raw.clone(), None) } else { cad::resolve(sp_raw)? };
+    let sp = &sp_owned;
+    let fp = a.get(3).filter(|x| !x.starts_with("--")).or(auto_fp.as_ref());
+    let out = arg(a, "--out").ok_or_else(|| anyhow::anyhow!("missing --out <file.glb|.obj|.ply|.stl|.3mf|.usda|.usdz|.xml|.urdf|.tscn|.ifc|->"))?;
     let out_fmt = arg(a, "--out-fmt").unwrap_or_else(|| "glb".into());
     let want = arg(a, "--frame").map(|s| s.parse::<i64>().map_err(|_| anyhow::anyhow!("--frame {s}: invalid integer"))).transpose()?;
     let scene_txt = if sp == "-" {
@@ -786,6 +878,8 @@ fn export(a: &[String]) -> anyhow::Result<()> {
     let sc: scene::Scene = serde_json::from_str(&scene_txt)
         .map_err(|e| anyhow::anyhow!("{sp}: {}", agent_ux::format_scene_error(&e.to_string())))?;
     let unit_s = sc.unit_scale();
+    let props_by_name: std::collections::HashMap<String, serde_json::Value> =
+        sc.objects.iter().filter_map(|o| o.props.clone().map(|p| (o.name.clone(), p))).collect();
     let mut frames = match fp {
         Some(fp) => scene::load_frames(fp)?,
         None => vec![serde_json::from_str::<scene::Frame>(r#"{"f": 1}"#)?],
@@ -845,7 +939,13 @@ fn export(a: &[String]) -> anyhow::Result<()> {
     if !lost.is_empty() {
         eprintln!("{}", serde_json::json!({"ev": "warn", "msg": format!(".{ext} drops material data (see lossy)"), "lossy": lost}));
     }
-    let (files, st) = export::write_opts(&target_name, &es, quantize)?;
+    let (files, st) = if ext == "ifc" {
+        let title = std::path::Path::new(sp).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "lampiao".into());
+        let (b, st) = ifc_export::write(&es, &props_by_name, &title)?;
+        (vec![(target_name.clone(), b)], st)
+    } else {
+        export::write_opts(&target_name, &es, quantize)?
+    };
     if validate && target_name.to_ascii_lowercase().ends_with(".glb") {
         let rep = export::validate_glb(&files[0].1)?;
         eprintln!("{}", serde_json::json!({"ev": "gltf_validate", "report": rep}));
@@ -881,7 +981,7 @@ fn render(a: &[String]) -> anyhow::Result<()> {
     let mut shadow_layers = (0u64, 0u64);
     let load_started = profiling::start(timing);
     let sp_raw = a.get(2).ok_or_else(|| anyhow::anyhow!("missing scene.json (or .blend)"))?;
-    let (sp_resolved, blend_fp) = agent_ux::resolve_blend_if_needed(sp_raw)?;
+    let (sp_resolved, blend_fp) = cad::resolve(sp_raw)?;
     let sp = sp_resolved.as_str();
     let fp_owned = a.get(3).filter(|x| !x.starts_with("--")).cloned().or(blend_fp)
         .ok_or_else(|| anyhow::anyhow!("missing frames.jsonl"))?;
@@ -930,12 +1030,17 @@ fn render(a: &[String]) -> anyhow::Result<()> {
     }
     let aov_ids = sc.post.aov.iter().any(|a| a == "object" || a == "material");
     let obj_names: Vec<String> = sc.objects.iter().map(|o| o.name.clone()).collect();
+    let obj_props: Vec<serde_json::Value> = sc.objects.iter().map(|o| o.props.clone().unwrap_or(serde_json::Value::Null)).collect();
     let engine = sc.post.engine.clone();
     let mut w = world::World::load(sc, &frames, &base)?;
     if let Some(report) = &cpu_report { report.lock().unwrap().record("load", profiling::elapsed(load_started)); }
     if aov_ids {
         // id table of the object/material passes (value in the PNG = index + 1; 0 = background)
-        let ids = serde_json::json!({"objects": obj_names, "materials": w.mat_names});
+        let mut ids = serde_json::json!({"objects": obj_names, "materials": w.mat_names});
+        if obj_props.iter().any(|p| !p.is_null()) {
+            // per-object metadata (IFC class, GUID, storey...) by the same index as `objects`
+            ids["props"] = serde_json::Value::Array(obj_props);
+        }
         std::fs::write(format!("{out}/aov_ids.json"), serde_json::to_string_pretty(&ids)?)?;
     }
 

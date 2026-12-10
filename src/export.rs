@@ -81,6 +81,7 @@ pub fn lossy(ext: &str, sc: &ExpScene) -> Vec<Value> {
     let kept: &[&str] = match ext {
         "glb" => return Vec::new(),
         "obj" => &["base_color", "alpha", "roughness", "metallic", "emission", "alpha_blend", "color_map", "normal_map", "emission_map"],
+        "ifc" => &["base_color", "alpha", "transmission"],
         _ => &[],
     };
     let mut in_use = vec![false; sc.mats.len()];
@@ -612,7 +613,7 @@ pub fn zip_for_tests(entries: &[(&str, &[u8])]) -> Vec<u8> {
     zip_store(entries, true)
 }
 
-fn zip_store(entries: &[(&str, &[u8])], align64: bool) -> Vec<u8> {
+pub(crate) fn zip_store(entries: &[(&str, &[u8])], align64: bool) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
     for &(name, data) in entries {

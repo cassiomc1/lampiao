@@ -24,9 +24,7 @@ pub fn eval_scene(scene_path: &str, frames_path: Option<&str>, want_frame: Optio
     let (resolved, auto_frames) = crate::cad::resolve(scene_path)?;
     let scene_path = resolved.as_str();
     let frames_path = frames_path.or(auto_frames.as_deref());
-    let sc: scene::Scene =
-        serde_json::from_str(&std::fs::read_to_string(scene_path).with_context(|| format!("reading {scene_path}"))?)
-            .map_err(|e| anyhow::anyhow!("{scene_path}: {e}"))?;
+    let sc: scene::Scene = scene::read(scene_path)?;
     let mut frames = match frames_path {
         Some(fp) => scene::load_frames(fp)?,
         None => vec![serde_json::from_str::<scene::Frame>(r#"{"f": 1}"#)?],
@@ -1085,7 +1083,7 @@ pub fn run_stage(
     }));
 
     // Validate before writing
-    let _: scene::Scene = serde_json::from_value(doc.clone()).context("stage: invalid resulting scene")?;
+    let _: scene::Scene = scene::from_value(doc.clone(), None).context("stage: invalid resulting scene")?;
     let dest_scene = out_scene.unwrap_or(scene_path);
     let txt = serde_json::to_string_pretty(&doc)?;
     std::fs::write(dest_scene, txt.as_bytes()).with_context(|| format!("writing {dest_scene}"))?;

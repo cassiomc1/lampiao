@@ -486,8 +486,7 @@ pub fn bake_mesh(
 
 /// CLI `lampiao bake <scene.json> --object <name|idx> --pass <albedo|normal|ao|rough|emit> --size <N> --out <img.png>`
 pub fn run_bake(scene_path: &str, obj_ref: &str, pass: &str, size: u32, out_path: &str) -> anyhow::Result<()> {
-    let txt = std::fs::read_to_string(scene_path)?;
-    let sc: crate::scene::Scene = serde_json::from_str(&txt)?;
+    let sc = crate::scene::read(scene_path)?;
     let oi = sc
         .objects
         .iter()

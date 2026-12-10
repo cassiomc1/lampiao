@@ -1,4 +1,5 @@
 //! `lampiao compare <a.png|jpg> <b.png|jpg> [--diff out.png]`: compares two images pixel by pixel and answers in JSON.
+//! Two meshes (anything else: `.glb`, `.obj`, a scene...) go to `mesh_compare.rs` (Chamfer, F-score, IoU).
 //! Checks a render against a reference without having to look at the image: PSNR, maximum difference and the
 //! count of differing pixels. `--diff` writes an image where each differing pixel shows in red,
 //! scaled by the difference. Neither input is modified.
@@ -89,8 +90,15 @@ pub fn run_cli(args: &[String]) -> Result<()> {
     let a = args.get(2).filter(|x| !x.starts_with("--"));
     let b = args.get(3).filter(|x| !x.starts_with("--"));
     let (Some(a), Some(b)) = (a, b) else {
-        bail!("usage: lampiao compare <a.png|jpg> <b.png|jpg> [--diff out.png]");
+        bail!("usage: lampiao compare <a.png|jpg> <b.png|jpg> [--diff out.png]  |  lampiao compare <a> <b> (meshes: .glb/.obj/.ply/.stl/.usd/.py/scene) [--samples 8192] [--tau 0.02] [--res 64] [--absolute] [--seed 0]");
     };
+    let (ia, ib) = (crate::mesh_compare::is_image(a), crate::mesh_compare::is_image(b));
+    if !ia && !ib {
+        return crate::mesh_compare::run_cli(args, a, b);
+    }
+    if ia != ib {
+        bail!("compare: {a} and {b} are not both images (.png/.jpg/.hdr) or both meshes");
+    }
     let diff_out = super::arg(args, "--diff");
     let ia = load(a)?;
     let ib = load(b)?;

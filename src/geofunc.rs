@@ -111,10 +111,15 @@ pub fn override_constants(src: &str, params: &Map<String, Value>) -> Result<Stri
 
 /// Builds the program at `py` (with `params` overrides) into a cached GLB and returns its path.
 pub fn build(py: &Path, params: &Map<String, Value>) -> Result<PathBuf> {
+    build_with(&runtime(), py, params)
+}
+
+/// `build` with an explicit runtime command.
+pub fn build_with(rt: &str, py: &Path, params: &Map<String, Value>) -> Result<PathBuf> {
     let src = std::fs::read_to_string(py).with_context(|| format!("geofunc: reading {}", py.display()))?;
     ensure!(src.contains("def geometry"), "geofunc: {} defines no geometry() function, so it is not a GeoFunc program", py.display());
     let text = override_constants(&src, params).with_context(|| format!("geofunc: {}", py.display()))?;
-    let rt = runtime();
+    let rt = rt.to_string();
     let stem = py.file_stem().and_then(|s| s.to_str()).unwrap_or("program").to_string();
     let key = crate::sha256::hex(format!("{text}\u{0}{rt}\u{0}{}", env!("CARGO_PKG_VERSION")).as_bytes());
     let dir = std::env::temp_dir().join("lampiao_geofunc_cache").join(format!("{stem}_{}", &key[..12]));
@@ -176,6 +181,10 @@ pub fn build(py: &Path, params: &Map<String, Value>) -> Result<PathBuf> {
 /// Replaces every `{"prim": "geofunc", ...}` in a scene document with `{"prim": "glb", "path": <cached GLB>}`,
 /// paths relative to `base`.
 pub fn resolve_in(v: &mut Value, base: &Path) -> Result<()> {
+    resolve_with(v, base, &runtime())
+}
+
+fn resolve_with(v: &mut Value, base: &Path, rt: &str) -> Result<()> {
     match v {
         Value::Object(o) => {
             if o.get("prim").and_then(Value::as_str) == Some("geofunc") {
@@ -189,17 +198,17 @@ pub fn resolve_in(v: &mut Value, base: &Path) -> Result<()> {
                 for k in o.keys() {
                     ensure!(matches!(k.as_str(), "prim" | "path" | "params"), "prim geofunc: unknown field \"{k}\" (path, params)");
                 }
-                let glb = build(&p, &params)?;
+                let glb = build_with(rt, &p, &params)?;
                 *v = json!({"prim": "glb", "path": glb.to_string_lossy()});
                 return Ok(());
             }
             for x in o.values_mut() {
-                resolve_in(x, base)?;
+                resolve_with(x, base, rt)?;
             }
         }
         Value::Array(a) => {
             for x in a {
-                resolve_in(x, base)?;
+                resolve_with(x, base, rt)?;
             }
         }
         _ => {}
@@ -265,11 +274,62 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("unique_program_for_missing_runtime_test.py");
         std::fs::write(&p, format!("{SKATE}# {}\n", std::process::id())).unwrap();
-        // a runtime that does not exist (the variable is read at call time; tests in this module do not race on it)
-        std::env::set_var("LAMPIAO_GEOFUNC", "/nonexistent/geofunc-for-lampiao-test");
-        let e = build(&p, &Map::new()).unwrap_err().to_string();
-        std::env::remove_var("LAMPIAO_GEOFUNC");
+        let e = build_with("/nonexistent/geofunc-for-lampiao-test", &p, &Map::new()).unwrap_err().to_string();
         assert!(e.contains("pip install geofunc") && e.contains("prim\": \"glb"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stand-in runtime (a shell script) that writes a real GLB: the scene path from `prim: "geofunc"` to the
+    /// cached file, the constant override, the cache hit and a failing program.
+    #[cfg(unix)]
+    #[test]
+    fn a_scene_prim_is_built_once_and_cached() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("lampiao_geofunc_stub_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // a 1-triangle GLB from the exporter
+        let sc: crate::scene::Scene = serde_json::from_value(json!({"width": 8, "height": 8,
+            "objects": [{"name": "t", "kind": "mesh", "mesh": {"prim": "box", "size": [1, 1, 1]}, "mat": "m"}]})).unwrap();
+        let frames = [crate::scene::Frame { f: 1, ..Default::default() }];
+        let mut w = crate::world::World::load_opts(sc, &frames, &dir, true).unwrap();
+        w.frame(&frames[0], false);
+        let (exp, _) = w.export(0.0).unwrap();
+        let glb = dir.join("ref.glb");
+        let (files, _) = crate::export::write(glb.to_str().unwrap(), &exp).unwrap();
+        for (p, b) in files {
+            std::fs::write(p, b).unwrap();
+        }
+        // the stub: run <py> -o <glb> --json --permissive; fails when the program says so; logs every run
+        let stub = dir.join("geofunc.sh");
+        std::fs::write(&stub, format!(
+            "#!/bin/sh\necho run >> {log}\nif grep -q FAIL \"$2\"; then echo '{{\"ok\": false, \"error\": \"NameError: FAIL\"}}'; exit 1; fi\n\
+             grep -q '^R = 0.25$' \"$2\" || exit 3\ncp {glb} \"$4\"\necho '{{\"ok\": true, \"n_verts\": 24}}'\n",
+            log = dir.join("runs.log").display(), glb = glb.display())).unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let tag = format!("{}_{}", std::process::id(), dir.display().to_string().len());
+        std::fs::write(dir.join("part.py"), format!("R = .1  # {tag}\n\ndef geometry():\n    return gf.box((R, R, R))\n")).unwrap();
+        let mut doc = json!({"objects": [{"name": "p", "kind": "mesh", "mesh": {"prim": "geofunc", "path": "part.py", "params": {"R": 0.25}}}]});
+        let mut doc2 = doc.clone();
+        resolve_with(&mut doc, &dir, stub.to_str().unwrap()).unwrap();
+        assert_eq!(doc["objects"][0]["mesh"]["prim"], "glb");
+        let built = doc["objects"][0]["mesh"]["path"].as_str().unwrap().to_string();
+        assert!(Path::new(&built).exists());
+        // the cached program carries the override; the second read does not run the runtime again
+        let cached_py = Path::new(&built).with_extension("py");
+        assert!(std::fs::read_to_string(&cached_py).unwrap().starts_with("R = 0.25\n"));
+        resolve_with(&mut doc2, &dir, stub.to_str().unwrap()).unwrap();
+        assert_eq!(doc2, doc);
+        assert_eq!(std::fs::read_to_string(dir.join("runs.log")).unwrap().lines().count(), 1);
+        // the GLB reads back as a prim: "glb" mesh
+        let im = crate::import::load(&built, crate::import::Fmt::Glb, crate::import::Up::Z).unwrap();
+        let tris: usize = (0..im.mesh.faces.len()).map(|f| im.mesh.triangulate_face(f).len()).sum();
+        assert_eq!(tris, 12);
+        // a failing program reports the runtime's error
+        std::fs::write(dir.join("bad.py"), format!("R = .1  # FAIL {tag}\ndef geometry():\n    return gf.box((R, R, R))\n")).unwrap();
+        let e = build_with(stub.to_str().unwrap(), &dir.join("bad.py"), &Map::new()).unwrap_err().to_string();
+        assert!(e.contains("NameError: FAIL"), "{e}");
+        let _ = std::fs::remove_dir_all(Path::new(&built).parent().unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

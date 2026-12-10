@@ -97,7 +97,7 @@ pub fn run_cli(args: &[String]) -> Result<()> {
         return crate::mesh_compare::run_cli(args, a, b);
     }
     if ia != ib {
-        bail!("compare: {a} and {b} are not both images (.png/.jpg) or both meshes");
+        bail!("compare: {a} and {b} are not both images (.png/.jpg/.hdr) or both meshes");
     }
     let diff_out = super::arg(args, "--diff");
     let ia = load(a)?;

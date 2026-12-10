@@ -227,8 +227,8 @@ fn main() {
         Some("shot") => shot::run_cli(&a),
         Some("sfx") => sfx::run_cli(&a),
         Some("version") | Some("--version") => {
-            // BRIDGE: version of the bridge ↔ binary contract (segments, --hash receipt, bridge particles)
-            println!("{}", serde_json::json!({"version": env!("CARGO_PKG_VERSION"), "git": env!("LAMPIAO_GIT"), "bridge": 3}));
+            // BRIDGE: version of the bridge ↔ binary contract (segments, --hash receipt, bridge particles, LAMPIAO_POST/COMPOSITOR)
+            println!("{}", serde_json::json!({"version": env!("CARGO_PKG_VERSION"), "git": env!("LAMPIAO_GIT"), "bridge": 4}));
             Ok(())
         }
         Some("look") => look_cli(&a),

@@ -27,7 +27,7 @@ a mesh (per-frame text changes are not followed).
 """
 import bpy, sys, os, json, struct, math, runpy, subprocess, hashlib
 
-BRIDGE_VERSION = 3   # contract with the pipeline: 2 = material/accessory fixes (#61); 3 = segments, recibo.json, particles
+BRIDGE_VERSION = 4   # contract with the pipeline: 2 = material/accessory fixes (#61); 3 = segments, recibo.json, particles; 4 = LAMPIAO_POST and LAMPIAO_COMPOSITOR
 import mathutils
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -645,6 +645,9 @@ def sample(S, out_path, dg):
         St.world_strength = strength if hdr else 1.0
     if getattr(St, 'ink', False) and not St.post.get('outline'):
         St.post.update(outline=0.08, outline_px=1.5, outline_color=[0.11, 0.086, 0.078])
+    if not getattr(St, 'post_env', False):
+        St.post.update(_env_json('LAMPIAO_POST', dict))   # e.g. {"bloom": 0.04, "engine": "path"}: wins over the scene
+        St.post_env = True
     fr = dict(f=f, out=out_path, t=round(S.frame_current / fps, 5))
     if (rx, ry) != St.base[:2]:
         fr['width'], fr['height'] = rx, ry
@@ -757,10 +760,24 @@ def _final_out(frames):
         fr['out'] = os.path.join(FRAMES_DIR, sub, b) if sub else os.path.join(FRAMES_DIR, b)
 
 
+def _env_json(name, kind):
+    """JSON from an environment variable (LAMPIAO_POST: object, LAMPIAO_COMPOSITOR: list); empty when unset."""
+    raw = os.environ.get(name, '').strip()
+    if not raw:
+        return kind()
+    value = json.loads(raw)
+    if not isinstance(value, kind):
+        raise SystemExit(f'{name} must be a JSON {kind.__name__}')
+    return value
+
+
 def _current_segment():
     w, h, fps = St.base
     scene = dict(version=1, width=w, height=h, ss=int(os.environ.get('LAMPIAO_SS', '2')), fps=fps, quality=93,
                  world=St.world, materials=St.mats, objects=St.objs, post=St.post)
+    comp = _env_json('LAMPIAO_COMPOSITOR', list)   # e.g. [{"type": "film_grain", "amount": 0.03}]
+    if comp:
+        scene['compositor'] = comp
     return dict(scene=scene, frames=St.frames)
 
 
@@ -776,6 +793,7 @@ def _flush():
     St.in_glb = set()
     St.prev_env = {}
     St.ink = False
+    St.post_env = False
     SEG_PREFIX[0] = f's{len(SEGS):02d}_' if SEGS else ''
 
 

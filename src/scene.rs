@@ -1010,6 +1010,10 @@ pub fn read(path: &str) -> anyhow::Result<Scene> {
 
 /// A scene from its text; `base` is its folder (GeoFunc programs are built only with one).
 pub fn from_text(txt: &str, base: Option<&std::path::Path>) -> anyhow::Result<Scene> {
+    if !crate::params::needed(txt) {
+        // the direct path keeps serde's line and column in errors
+        return serde_json::from_str(txt).map_err(|e| anyhow::anyhow!("{}", crate::agent_ux::format_scene_error(&e.to_string())));
+    }
     let v: serde_json::Value = serde_json::from_str(txt).map_err(|e| anyhow::anyhow!("{}", crate::agent_ux::format_scene_error(&e.to_string())))?;
     from_value(v, base)
 }

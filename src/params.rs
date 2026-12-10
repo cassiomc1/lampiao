@@ -7,8 +7,9 @@
 //!              {"name": "deck", "kind": "mesh", "mesh": {"prim": "box", "size": "=SIZE"}}]}
 //! ```
 //!
-//! - A string that starts with `=` anywhere in the scene (outside `params`) is an expression, replaced by its value
-//!   before the scene is read: `+ - * / % ^`, comparisons, `c ? a : b`, and the driver functions (`sin`, `rad`,
+//! - In a scene that has a `params` block, a string that starts with `=` anywhere outside `params` and `props` is
+//!   an expression, replaced by its value before the scene is read (a scene without `params` is read exactly as
+//!   before, so names or BIM properties like `=A1.K2` stay text): `+ - * / % ^`, comparisons, `c ? a : b`, and the driver functions (`sin`, `rad`,
 //!   `min`, `clamp`, `mix`, ...; `pi`, `tau`, `e`). It may read any numeric parameter.
 //! - A parameter is a number, an expression (a string starting with `=`) over the other parameters in any order, or
 //!   any other JSON value (an array, a plain string...), which only `"=NAME"` takes whole.
@@ -146,6 +147,10 @@ fn substitute(v: &mut Value, env: &BTreeMap<String, Value>, nums: &HashMap<&str,
         }
         Value::Object(o) => {
             for (k, x) in o.iter_mut() {
+                // free metadata (BIM psets, notes) is never evaluated
+                if k == "props" {
+                    continue;
+                }
                 substitute(x, env, nums, &if at.is_empty() { k.clone() } else { format!("{at}.{k}") })?;
             }
         }
@@ -159,7 +164,8 @@ fn substitute(v: &mut Value, env: &BTreeMap<String, Value>, nums: &HashMap<&str,
 pub fn apply(doc: &mut Value) -> Result<()> {
     let Some(root) = doc.as_object_mut() else { return Ok(()) };
     let params = match root.get("params") {
-        None | Some(Value::Null) => Map::new(),
+        None => return Ok(()),
+        Some(Value::Null) => Map::new(),
         Some(Value::Object(m)) => m.clone(),
         Some(_) => bail!("params must be an object of name → value"),
     };
@@ -174,6 +180,11 @@ pub fn apply(doc: &mut Value) -> Result<()> {
         root.insert("params".into(), Value::Object(env.into_iter().collect()));
     }
     Ok(())
+}
+
+/// Whether a scene document needs `prepare` (a `params` block or a GeoFunc primitive); otherwise it is read as is.
+pub fn needed(txt: &str) -> bool {
+    txt.contains("\"params\"") || txt.contains("\"geofunc\"")
 }
 
 /// Everything a scene document needs before it is deserialized: parameters, then (with the scene folder) the
@@ -214,7 +225,7 @@ mod tests {
         assert!(e.contains("cycle"), "{e}");
         let e = apply(&mut json!({"params": {"A": "=Q * 2"}})).unwrap_err().to_string();
         assert!(e.contains("unknown parameter Q"), "{e}");
-        let e = format!("{:#}", apply(&mut json!({"objects": [{"loc": [0, "=R", 0]}]})).unwrap_err());
+        let e = format!("{:#}", apply(&mut json!({"params": {}, "objects": [{"loc": [0, "=R", 0]}]})).unwrap_err());
         assert!(e.contains("objects[0].loc[1]") && e.contains("unknown parameter R"), "{e}");
         let e = format!("{:#}", apply(&mut json!({"params": {"A": "=wobble(1)"}})).unwrap_err());
         assert!(e.contains("unknown function wobble"), "{e}");
@@ -223,11 +234,17 @@ mod tests {
     }
 
     #[test]
-    fn scenes_without_expressions_are_untouched() {
-        let d0 = json!({"width": 64, "objects": [{"name": "a", "mat": "preset:brushed_steel", "shader": "g=noise(pos*6)"}]});
+    fn scenes_without_params_are_untouched() {
+        let d0 = json!({"width": 64, "objects": [{"name": "=A1.K2", "mat": "preset:brushed_steel", "shader": "g=noise(pos*6)"}]});
         let mut d = d0.clone();
         apply(&mut d).unwrap();
         assert_eq!(d, d0);
+        // with params, props stay text
+        let mut d = json!({"params": {"R": 1}, "objects": [{"name": "a", "loc": ["=R", 0, 0], "props": {"tag": "=A1.K2", "psets": {"x": "=R"}}}]});
+        apply(&mut d).unwrap();
+        assert_eq!(d["objects"][0]["loc"][0], json!(1));
+        assert_eq!(d["objects"][0]["props"]["tag"], json!("=A1.K2"));
+        assert_eq!(d["objects"][0]["props"]["psets"]["x"], json!("=R"));
     }
 
     #[test]

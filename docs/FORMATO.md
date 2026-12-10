@@ -391,7 +391,9 @@ and before constraints:
 ### params (named parameters)
 
 Change one number and every size that depends on it follows. `params` holds names; any string in the scene that
-starts with `=` is an expression, replaced by its value when the scene is read (before anything else sees it):
+starts with `=` is an expression, replaced by its value when the scene is read (before anything else sees it).
+Expressions are active only in a scene that has a `params` block (even `{}`), and never inside `props`; a scene without
+one reads exactly as before:
 
 ```json
 {"params": {"R": 0.054, "LEN": 1.02, "W": "=LEN * 0.36", "SIZE": [1, 0.6, 0.1], "N": 48},
@@ -406,8 +408,8 @@ starts with `=` is an expression, replaced by its value when the scene is read (
   an integer, so counts (`v`, `segs`, `count`) take expressions too.
 - An unknown name or function, a cycle, or a non-numeric parameter inside arithmetic is an error naming the place
   (`objects[0].loc[1]: "=R": unknown parameter R`). Strings that do not start with `=` are never touched.
-- Only `scene.json` is read this way (not `frames.jsonl`); `params` comes back evaluated, so `inspect`/`edit-scene`
-  see numbers.
+- Only `scene.json` is read this way (not `frames.jsonl`). The file keeps its `"=expr"` strings: `edit-scene` and
+  `stage` write them back as they are, and the evaluated numbers exist only while a command runs.
 
 ### shot (camera moves)
 
@@ -856,6 +858,6 @@ Limits: animated modifiers other than armature/shape keys come out frozen; arbit
 - **CoR Skinning & CoACD Colliders:** Set `"skinning": "cor"` on `kind: "glb"` for Center-of-Rotation skinning (avoids LBS candy-wrapper collapse), and `"shape": "convex_hulls", "max_hulls": 8` on `rigid` for CoACD-style compound colliders.
 - **Upgraded Deformables (`cloth` & `soft_body`):** `cloth` supports opt-in `bending` (0..1), `self_collision` (deterministic 3D spatial hash vertex–triangle repulsion with smooth C² contact), `thickness` (m), C¹ IPC tangential `friction`, and panel `stitches` (`[[v0, v1], ...]`, `stitch_stiffness`). `soft_body` supports opt-in `polar: true` (Müller polar rotation extraction), `volume_preserve` (0..1), and C¹ `friction`.
 - **Post-Processing Extensions:** `post.gi_mode: "ssgi"|"sdf"`, `post.reconstruct: true` (low-spp guided denoising), `post.upscale: true` (2× spatial upscaling in `path`).
-- **Shape comparison (`lampiao compare a b`, MCP `compare`):** two meshes (`.glb`/`.gltf`/USD, `.obj`, `.ply`, `.stl`, `.fbx`, a GeoFunc `.py`, or a scene/`.ifc`/`.step`/`.blend`, all objects at its first frame) are normalized the same way (centered on the box midpoint, longest side 1, no alignment; `--absolute` keeps units) and scored like Code-Any-Shape's CAS-Bench: `chamfer` (mean of the two directional mean distances from `--samples` 8192 area-weighted samples to the other surface — exact point-to-triangle, where CAS-Bench approximates it with denser samples), `precision`/`recall`/`fscore` at `--tau` 0.02 (`b` is the reference), `hausdorff`, voxel `iou` of the filled solids on a `--res` 64 grid (0 skips it), and `success` (Chamfer < 0.02). Sampling is seeded (`--seed`), so the same files give the same numbers. Use it for export round trips (`--absolute`), LOD/weld/hull error from `condition`, IFC/STEP conversions against a reference, or a GeoFunc program against a scan. Images (`.png`/`.jpg`) keep the pixel comparison.
+- **Shape comparison (`lampiao compare a b`, MCP `compare`):** two meshes (`.glb`/`.gltf`/USD, `.obj`, `.ply`, `.stl`, `.fbx`, a GeoFunc `.py`, or a scene/`.ifc`/`.step`/`.blend`, all objects at its first frame) are normalized the same way (centered on the box midpoint, longest side 1, no alignment; `--absolute` keeps units) and scored like Code-Any-Shape's CAS-Bench: `chamfer` (mean of the two directional mean distances from `--samples` 8192 area-weighted samples to the other surface — exact point-to-triangle, where CAS-Bench approximates it with denser samples), `precision`/`recall`/`fscore` at `--tau` 0.02 (`b` is the reference), `hausdorff`, voxel `iou` of the filled solids on a `--res` 64 grid (0 skips it), and `success` (Chamfer < 0.02; `null` with `--absolute`). Sampling is seeded (`--seed`), so the same files give the same numbers. Use it for export round trips (`--absolute`), LOD/weld/hull error from `condition`, IFC/STEP conversions against a reference, or a GeoFunc program against a scan. Images (`.png`/`.jpg`) keep the pixel comparison.
 - **CLI & MCP Tools:** `render --strict` / `look --frames 1,8,16 --strict` (mathematical render oracle), `export --quantize` (`KHR_mesh_quantization` `.glb`, `.3mf`, `.usda`, 64-byte aligned `.usdz`), `bake --pass orm`, `condition` (weld + LODs + CoACD hulls + Blow & Binstock inertia + stability), `draw` (4-view dimensioned SVG), `trace` (PNG→Bezier 2D curves), `check-level` (voxel leak flood-fill, navmesh + A\*, LOS), `worker` (persistent JSON-lines), and `mcp --compact` (6-tool schema < 900 tokens + O(1) `tx` snapshots).
 - **MCP Background Job Waits (full schema):** Call `job` with `action: "wait"`, exactly one `job_id` or `job_ids` (1–128 distinct IDs), optional `any: true` (default: wait for all), and integer `timeout_ms` (0–60000, default 30000; zero is an immediate snapshot). The `job_wait` payload contains ordered `jobs` snapshots (`job_id`, `tool`, `status`, `ok`), `completed_ids`, `all_done`, and `timed_out`. Completion includes `done`, `error`, and `canceled`; inspect `ok` and use `collect` for output. Timeout does not cancel jobs. At most 16 waits run concurrently without blocking ping/status/cancel; responses may arrive out of order. Keep stdin open and drain stdout; input EOF interrupts unfinished waits. `cancel` marks running jobs canceled but does not stop subprocesses or undo output files. Jobs are process-local; all `job` actions remain blocked by `--read-only`. See the README's background-job workflow for lifecycle and transport limits.

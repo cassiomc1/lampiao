@@ -13,7 +13,7 @@
 //! - Hausdorff: the largest of those sample distances;
 //! - volumetric IoU of the solid occupancies at the cell centers of a shared `res`³ grid (64): the surface is
 //!   voxelized and every cell not reachable from outside is filled, like `trimesh`'s `voxelized().fill()`;
-//! - `success`: Chamfer (rounded to 6 decimals) below 0.02, CAS-Bench's main metric.
+//! - `success`: Chamfer (rounded to 6 decimals) below 0.02, CAS-Bench's main metric (`null` with `--absolute`).
 //!
 //! Inputs: `.glb`/`.gltf`/USD, `.obj`/`.ply`/`.stl`/`.fbx` (each with its importer's up axis), a GeoFunc program
 //! (`.py`, built through `geofunc.rs`), and anything that opens as a scene (`scene.json`, `.ifc`, `.step`, `.blend`:
@@ -406,7 +406,8 @@ pub fn compare(a: &Tris, b: &Tris, o: Opts) -> Result<Value> {
         "fscore": round(fscore, 5),
         "iou": iou_v,
         "iou_res": o.res,
-        "success": chamfer < SUCCESS,
+        // CAS-Bench's threshold is in normalized units; in scene units it would mean nothing
+        "success": if o.absolute { Value::Null } else { Value::Bool(chamfer < SUCCESS) },
     }))
 }
 
@@ -418,7 +419,7 @@ fn ext(path: &str) -> String {
 
 /// Whether `compare` treats the file as an image (else as a mesh).
 pub fn is_image(path: &str) -> bool {
-    matches!(ext(path).as_str(), "png" | "jpg" | "jpeg")
+    matches!(ext(path).as_str(), "png" | "jpg" | "jpeg" | "hdr")
 }
 
 fn push_mesh(out: &mut Tris, m: &crate::mesh::Mesh) {
@@ -531,7 +532,7 @@ mod tests {
         let r = compare(&a, &b, Opts { samples: 2000, absolute: true, res: 32, ..Default::default() }).unwrap();
         assert!(r["chamfer"].as_f64().unwrap() > 1.0, "{r}");
         assert_eq!(r["iou"], 0.0);
-        assert_eq!(r["success"], false);
+        assert!(r["success"].is_null());
     }
 
     #[test]
@@ -572,7 +573,7 @@ mod tests {
 
     #[test]
     fn mesh_or_image_is_decided_by_extension() {
-        assert!(is_image("x.PNG") && is_image("a/b.jpeg"));
+        assert!(is_image("x.PNG") && is_image("a/b.jpeg") && is_image("sky.hdr"));
         assert!(!is_image("x.glb") && !is_image("scene.json") && !is_image("part.py"));
     }
 }

@@ -15,7 +15,7 @@ pub fn uv_unwrap(m: &mut Mesh, angle_rad: f32, margin: f32) {
     uv_unwrap_opts(m, angle_rad, margin, false)
 }
 
-/// Least Squares Conformal Map of one chart (Lévy et al. 2002): per-triangle conformality equations solved by
+/// Least Squares Conformal Map of one chart (Lévy et al. 2002; author name, pt-ok): per-triangle conformality equations solved by
 /// conjugate gradients on the normal equations, two farthest vertices pinned, then scaled so the chart keeps
 /// its 3D area. Returns the UV of each listed corner, or `None` when the chart is degenerate.
 fn lscm_chart(m: &Mesh, faces: &[usize]) -> Option<Vec<(usize, Vec2)>> {

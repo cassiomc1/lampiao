@@ -1,5 +1,5 @@
 //! Lampião MCP (Model Context Protocol) server: `lampiao mcp [--read-only]` speaks JSON-RPC 2.0 over stdio
-//! (one message per line) and exposes tools (with inline image results in `look`/`snapshot`), prompts and resources.
+//! (one message per line) and exposes tools (with inline image results in `look`), prompts and resources.
 //! Heavy commands run this same executable as a subprocess, so the server's stdout stays reserved for the protocol.
 
 use serde_json::{json, Map, Value};
@@ -542,6 +542,36 @@ fn tools() -> Value {
             }
         },
         {
+            "name": "sfx",
+            "description": "Synthesized sound effect as a 48 kHz WAV, no sample files: whoosh, swish, impact, thud, boom, pop, click, ding, riser, rumble, footstep, blip (preset list returns them with their use). The same preset, seed and pitch give the same samples. Audio tracks in scene.json/edit.json take the same {sfx, seed, pitch} directly.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "preset": {"type": "string", "description": "preset name, or list"},
+                    "out": {"type": "string", "description": "output .wav (not needed for list)"},
+                    "seed": {"type": "integer", "minimum": 0, "description": "another noise pattern (0)"},
+                    "pitch": {"type": "number", "description": "0.25..4: scales the frequencies and the length inversely (1)"},
+                    "volume": {"type": "number", "description": "gain on the normalized preset (1)"}
+                },
+                "required": ["preset"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "shot",
+            "description": "Camera moves as a camera track: reads a shot list (static, dolly, orbit, handheld with seeded shake, dolly_zoom where the lens follows the distance so the subject keeps its size; each with frames, lens/lens_to, ease, fstop/focus, shake) and writes one {f, cam} line per frame. into merges the cam into an existing frames.jsonl.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "shots": {"type": "string", "description": "shot list JSON: {\"fps\": 24, \"start\": 1, \"shots\": [{\"kind\": \"dolly\", \"frames\": 48, \"from\": [..], \"to\": [..], \"target\": [..]}, ..]}"},
+                    "out": {"type": "string", "description": "frames.jsonl to write"},
+                    "into": {"type": "string", "description": "existing frames.jsonl whose frames get the cam (others added, sorted by f)"}
+                },
+                "required": ["shots", "out"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "tween",
             "description": "In-betweens from key poses: reads a frames.jsonl with only key frames and writes every frame between the keys of each numeric value (loc, rot, bones, cam, materials). Ease monotone (no overshoot, default), catmull, linear or smooth; favor biases timing towards the next key; library adds captured motion detail from example clips.",
             "inputSchema": {
@@ -802,24 +832,6 @@ fn tools() -> Value {
                     "video": {"type": "string", "description": "output video file (.avi MJPEG or .y4m)"}
                 },
                 "required": ["scene", "frames"],
-                "additionalProperties": false
-            }
-        },
-        {
-            "name": "snapshot",
-            "description": "Renders a RemoteSceneSnapshot (JSON) into a .jpg or .png image and returns the image inline when return_image != false.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "scene": {"type": "string", "description": "path of the snapshot JSON"},
-                    "out": {"type": "string", "description": "output image (.jpg or .png)"},
-                    "width": {"type": "integer", "minimum": 1},
-                    "height": {"type": "integer", "minimum": 1},
-                    "samples": {"type": "integer", "minimum": 1},
-                    "quality": {"type": "integer", "minimum": 1, "maximum": 100},
-                    "return_image": {"type": "boolean", "description": "includes the rendered image inline in the MCP answer (default: true)"}
-                },
-                "required": ["scene", "out"],
                 "additionalProperties": false
             }
         },
@@ -1332,13 +1344,6 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             if let Some(pr) = str_arg(a, "profile")? { v.extend(["--profile".into(), pr]); }
             if bool_arg(a, "strict", false)? { v.push("--strict".into()); }
         }
-        "snapshot" => {
-            v.extend(["snapshot".into(), need(a, "scene")?, "--out".into(), need(a, "out")?]);
-            for k in ["width", "height", "samples", "quality"] {
-                if let Some(n) = int_arg(a, k)? { v.extend([format!("--{k}"), n.to_string()]); }
-            }
-            let _ = bool_arg(a, "return_image", true)?;
-        }
         "export" => {
             v.extend(["export".into(), need(a, "scene")?]);
             if let Some(f) = str_arg(a, "frames")? { v.push(f); }
@@ -1347,6 +1352,19 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             if bool_arg(a, "quantize", false)? { v.push("--quantize".into()); }
             if bool_arg(a, "validate", false)? { v.push("--validate".into()); }
             if let Some(t) = str_arg(a, "target")? { v.extend(["--target".into(), t]); }
+        }
+        "sfx" => {
+            let preset = need(a, "preset")?;
+            v.extend(["sfx".into(), preset.clone()]);
+            if preset != "list" { v.extend(["--out".into(), need(a, "out")?]); }
+            if let Some(n) = int_arg(a, "seed")? { v.extend(["--seed".into(), n.to_string()]); }
+            for k in ["pitch", "volume"] {
+                if let Some(x) = a.get(k).and_then(|x| x.as_f64()) { v.extend([format!("--{k}"), x.to_string()]); }
+            }
+        }
+        "shot" => {
+            v.extend(["shot".into(), need(a, "shots")?, "--out".into(), need(a, "out")?]);
+            if let Some(p) = str_arg(a, "into")? { v.extend(["--into".into(), p]); }
         }
         "tween" => {
             v.extend(["tween".into(), need(a, "frames")?, "--out".into(), need(a, "out")?]);
@@ -1452,7 +1470,6 @@ fn tool_keys(name: &str) -> &'static [&'static str] {
         "look" => &["scene", "frames", "frame", "frames_list", "out", "views", "objects", "size", "max_side", "quality", "strict", "lens"],
         "stage" => &["scene", "out", "frames_out", "view", "preset", "objects"],
         "render" => &["scene", "frames", "out", "only", "every", "skip_existing", "threads", "video", "profile", "strict"],
-        "snapshot" => &["scene", "out", "width", "height", "samples", "quality", "return_image"],
         "export" => &["scene", "frames", "out", "frame", "quantize", "validate", "target"],
         "draw" => &["scene", "frames", "frame", "out", "objects", "sheet", "views", "cut_z", "by", "title", "hidden"],
         "qto" => &["scene", "frames", "frame", "by", "density", "out"],
@@ -1464,6 +1481,8 @@ fn tool_keys(name: &str) -> &'static [&'static str] {
         "condition" => &["scene", "out", "lods", "hulls", "quantize"],
         "check_level" => &["scene", "reach", "seed"],
         "bake" => &["scene", "object", "pass", "size", "out"],
+        "shot" => &["shots", "out", "into"],
+        "sfx" => &["preset", "out", "seed", "pitch", "volume"],
         "tween" => &["frames", "out", "ease", "favor", "step", "library", "fps", "max_angle", "model", "epochs"],
         "bake_sim" => &["scene", "frames", "out"],
         "edit" => &["spec", "out"],
@@ -1682,24 +1701,6 @@ fn call_tool(name: &str, args: &Map<String, Value>, read_only: bool) -> Value {
             }
             res
         }
-        "snapshot" => {
-            let cmd = match command_args("snapshot", args) {
-                Ok(a) => a,
-                Err(e) => return text(e, true),
-            };
-            let ret_img = bool_arg(args, "return_image", true).unwrap_or(true);
-            let out_path = str_arg(args, "out").ok().flatten().unwrap_or_default();
-            match run_self_raw(&cmd) {
-                Ok((t, true)) if ret_img && !out_path.is_empty() => match std::fs::read(&out_path) {
-                    Ok(bytes) if bytes.len() <= MAX_INLINE_IMAGE_BYTES => {
-                        text_with_image(t, &bytes, mime_for_path(&out_path))
-                    }
-                    _ => text(t, false),
-                },
-                Ok((t, ok)) => text(t, !ok),
-                Err(e) => text(e, true),
-            }
-        }
         "presets" => text(serde_json::to_string_pretty(&crate::presets::list_presets_json()).unwrap_or_default(), false),
         "tx" => handle_tx(args, read_only),
         "inspect" => {
@@ -1757,7 +1758,7 @@ fn call_tool(name: &str, args: &Map<String, Value>, read_only: bool) -> Value {
                 Err(e) => text(e, true),
             }
         }
-        "check" | "compare" | "plan" | "qto" | "diff" | "clash" | "import" | "measure" | "stage" | "bake" | "bake_sim" | "edit" | "tween"
+        "check" | "compare" | "plan" | "qto" | "diff" | "clash" | "import" | "measure" | "stage" | "bake" | "bake_sim" | "edit" | "tween" | "shot" | "sfx"
         | "draw" | "trace" | "condition" | "check_level"
         | "voxel_init" | "voxel_info" | "voxel_equip" | "voxel_add_cube" | "voxel_add_accessory"
         | "voxel_paint" | "voxel_export" | "voxel_import_bbmodel" => match command_args(name, args) {
@@ -2346,10 +2347,6 @@ mod tests {
         assert_eq!(
             command_args("render", &a(r#"{"scene":"s.json","frames":"f.jsonl","out":"o","only":"1-3","every":2,"skip_existing":true,"threads":8}"#)).unwrap(),
             ["render", "s.json", "f.jsonl", "--out", "o", "--only", "1-3", "--every", "2", "--skip-existing", "--threads", "8"]
-        );
-        assert_eq!(
-            command_args("snapshot", &a(r#"{"scene":"s.json","out":"x.png","width":640}"#)).unwrap(),
-            ["snapshot", "s.json", "--out", "x.png", "--width", "640"]
         );
         assert!(command_args("render", &a(r#"{"scene":"s.json"}"#)).unwrap_err().contains("frames"));
         assert!(command_args("render", &a(r#"{"scene":"s","frames":"f","quality":3}"#)).unwrap_err().contains("quality"));

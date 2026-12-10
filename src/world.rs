@@ -1326,8 +1326,9 @@ impl World {
         let t = f.t.unwrap_or(f.f as f32 / self.sc.fps);
         // px values written for the scene width; a frame with another width (cover, `look`) scales them
         let ref_w = self.sc.comp_ref_width.unwrap_or(self.sc.width).max(1);
+        let frame_no = f.f;
         let apply_comp = move |res: Option<(u32, u32, crate::gpu::Pix)>, nodes: &[crate::compositor::CompNode]| {
-            res.map(|(w, h, p)| (w, h, crate::compositor::apply(p, w, h, nodes, w as f32 / ref_w as f32)))
+            res.map(|(w, h, p)| (w, h, crate::compositor::apply_at(p, w, h, nodes, w as f32 / ref_w as f32, frame_no)))
         };
         if n == 1 {
             let (e, g) = (Vec3::from(self.cam.pos), Vec3::from(self.cam.target));

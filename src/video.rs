@@ -215,11 +215,18 @@ fn d_one() -> f32 { 1.0 }
 #[derive(Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct AudioTrack {
-    /// 16-bit PCM WAV file (or `tone_hz` for a procedural sine tone)
+    /// 16-bit PCM WAV file (or `tone_hz` for a procedural sine tone, or `sfx` for a synthesized effect)
     #[serde(default)]
     pub path: Option<String>,
     #[serde(default)]
     pub tone_hz: Option<f32>,
+    /// synthesized sound effect preset (`lampiao sfx list`), with `seed` and `pitch`
+    #[serde(default)]
+    pub sfx: Option<String>,
+    #[serde(default)]
+    pub seed: u32,
+    #[serde(default = "d_one")]
+    pub pitch: f32,
     #[serde(default)]
     pub start: f32,
     #[serde(default)]
@@ -314,9 +321,15 @@ pub fn mix_audio(tracks: &[AudioTrack], total_sec: f32, base_dir: &Path, out_wav
                 mix[dst][0] += s * gl;
                 mix[dst][1] += s * gr;
             }
-        } else if let Some(p) = &tr.path {
-            let full = if Path::new(p).is_absolute() { Path::new(p).to_path_buf() } else { base_dir.join(p) };
-            let (in_sr, ch, raw) = read_wav_pcm16(&full)?;
+        } else if tr.path.is_some() || tr.sfx.is_some() {
+            let (in_sr, ch, raw) = match (&tr.sfx, &tr.path) {
+                (Some(name), _) => (crate::sfx::SAMPLE_RATE, 1u16, crate::sfx::render(name, tr.seed, tr.pitch)?),
+                (None, Some(p)) => {
+                    let full = if Path::new(p).is_absolute() { Path::new(p).to_path_buf() } else { base_dir.join(p) };
+                    read_wav_pcm16(&full)?
+                }
+                (None, None) => unreachable!(),
+            };
             let in_frames = raw.len() / ch as usize;
             let dur = tr.duration.unwrap_or(in_frames as f32 / in_sr as f32);
             let len = (dur * sr as f32).round() as usize;
@@ -336,7 +349,7 @@ pub fn mix_audio(tracks: &[AudioTrack], total_sec: f32, base_dir: &Path, out_wav
                 mix[dst][1] += r * gr;
             }
         } else {
-            bail!("audio: a track needs \"path\" or \"tone_hz\"");
+            bail!("audio: a track needs \"path\", \"tone_hz\" or \"sfx\"");
         }
     }
     write_wav_stereo(out_wav, sr, &mix)
@@ -399,6 +412,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mixes_synthesized_sfx_tracks() {
+        let dir = std::env::temp_dir().join(format!("lampiao_sfx_mix_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("mix.wav");
+        let tr: AudioTrack = serde_json::from_str(r#"{"sfx": "impact", "start": 0.1, "volume": 0.5, "pan": -1}"#).unwrap();
+        mix_audio(&[tr], 0.8, &dir, &wav).unwrap();
+        let (sr, ch, raw) = read_wav_pcm16(&wav).unwrap();
+        assert_eq!((sr, ch), (48000, 2));
+        let left: Vec<f32> = raw.chunks_exact(2).map(|c| c[0]).collect();
+        let right_peak = raw.chunks_exact(2).map(|c| c[1].abs()).fold(0.0f32, f32::max);
+        assert!(left[..4800].iter().all(|v| *v == 0.0), "silence before start");
+        let peak = left.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!((peak - 0.45).abs() < 0.01, "impact peak 0.9 × volume 0.5: {peak}");
+        assert!(right_peak < 1e-3, "panned hard left: {right_peak}");
+        let bad: AudioTrack = serde_json::from_str(r#"{"sfx": "laser"}"#).unwrap();
+        assert!(mix_audio(&[bad], 0.5, &dir, &wav).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn writes_avi_mjpeg_and_mixes_wav_audio() {
         let dir = std::env::temp_dir().join(format!("lampiao_vid_{}", std::process::id()));
         let avi = dir.join("out.avi");
@@ -411,7 +444,7 @@ mod tests {
         assert!(&b[0..4] == b"RIFF" && &b[8..12] == b"AVI ");
 
         let wav = dir.join("mix.wav");
-        let tr = AudioTrack { path: None, tone_hz: Some(440.0), start: 0.0, duration: Some(0.2), volume: 0.5, pan: 0.0, fade_in: 0.02, fade_out: 0.02 };
+        let tr = AudioTrack { path: None, tone_hz: Some(440.0), sfx: None, seed: 0, pitch: 1.0, start: 0.0, duration: Some(0.2), volume: 0.5, pan: 0.0, fade_in: 0.02, fade_out: 0.02 };
         mix_audio(&[tr], 0.25, &dir, &wav).unwrap();
         let (sr, ch, s) = read_wav_pcm16(&wav).unwrap();
         assert_eq!((sr, ch), (48000, 2));

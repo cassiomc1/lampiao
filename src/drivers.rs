@@ -432,6 +432,7 @@ pub fn eval(e: &Expr, env: &HashMap<&str, f64>) -> f64 {
                 }
                 "rad" | "radians" => a0.to_radians(),
                 "deg" | "degrees" => a0.to_degrees(),
+                "noise" => noise(a0, a1),
                 "inertialize" => crate::anim::bollo_inertialize(a0 as f32, a1 as f32, a2 as f32, a3 as f32) as f64,
                 _ => 0.0,
             }
@@ -440,8 +441,54 @@ pub fn eval(e: &Expr, env: &HashMap<&str, f64>) -> f64 {
     if v.is_finite() { v } else { 0.0 }
 }
 
+/// Smooth 1D gradient noise in [-1, 1]: `noise(x, seed)`, 0 at every integer `x`, continuous with a continuous
+/// slope, and the same for the same inputs on every machine (handheld camera sway, flicker, wobble). Drivers call it
+/// as `noise(t * freq)` or `noise(t * freq, seed)`.
+pub fn noise(x: f64, seed: f64) -> f64 {
+    fn grad(i: f64, seed: f64) -> f64 {
+        // SplitMix64 over the lattice point and the seed, mapped to [-1, 1].
+        let mut z = (i as i64 as u64) ^ seed.to_bits().wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        (z >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+    }
+    if !x.is_finite() {
+        return 0.0;
+    }
+    let i = x.floor();
+    let t = x - i;
+    let fade = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+    let (g0, g1) = (grad(i, seed), grad(i + 1.0, seed));
+    // Each gradient's ramp is at most 0.5 in size between the lattice points; ×2 fills [-1, 1].
+    2.0 * (g0 * t + (g1 * (t - 1.0) - g0 * t) * fade)
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn noise_is_bounded_smooth_and_seeded() {
+        let mut prev = noise(0.0, 0.0);
+        assert_eq!(prev, 0.0);
+        let mut spread = 0.0f64;
+        for k in 1..4000 {
+            let x = k as f64 * 0.01;
+            let v = noise(x, 0.0);
+            assert!((-1.0..=1.0).contains(&v), "x={x} v={v}");
+            assert!((v - prev).abs() < 0.05, "jump at x={x}");
+            spread = spread.max(v.abs());
+            prev = v;
+        }
+        assert!(spread > 0.3, "noise is almost flat: {spread}");
+        assert_eq!(noise(3.7, 2.0), noise(3.7, 2.0));
+        assert_ne!(noise(3.7, 2.0), noise(3.7, 5.0));
+        let e = parse_expr("noise(t * 2, 7)").unwrap();
+        let mut env = HashMap::new();
+        env.insert("t", 1.3);
+        assert_eq!(eval(&e, &env), noise(2.6, 7.0));
+    }
     use super::*;
 
     #[test]

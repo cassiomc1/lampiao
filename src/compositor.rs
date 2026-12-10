@@ -13,6 +13,11 @@ fn d_glare_str() -> f32 { 0.4 }
 fn d_vig() -> f32 { 0.45 }
 fn d_vig_soft() -> f32 { 0.5 }
 fn d_mix_mode() -> String { "mix".into() }
+fn d_grain() -> f32 { 0.04 }
+fn d_halation_th() -> f32 { 0.7 }
+fn d_halation_str() -> f32 { 0.25 }
+fn d_halation_r() -> f32 { 12.0 }
+fn d_halation_tint() -> [f32; 3] { [1.0, 0.28, 0.08] }
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -79,6 +84,56 @@ pub enum CompNode {
         #[serde(default = "d_mix_mode")]
         mode: String,
     },
+    /// film grain: monochrome noise added in display space, strongest in the mid-tones, new every frame
+    /// (`amount` ≈ standard deviation in display values, `size` in px, `seed` picks another pattern)
+    FilmGrain {
+        #[serde(default = "d_grain")]
+        amount: f32,
+        #[serde(default = "d_one")]
+        size: f32,
+        #[serde(default)]
+        seed: u32,
+    },
+    /// halation: the red-orange glow film shows around highlights (light scattered back through the
+    /// emulsion); like `glare`, but tinted and wide
+    Halation {
+        #[serde(default = "d_halation_th")]
+        threshold: f32,
+        #[serde(default = "d_halation_str")]
+        strength: f32,
+        #[serde(default = "d_halation_r")]
+        radius: f32,
+        #[serde(default = "d_halation_tint")]
+        tint: [f32; 3],
+    },
+}
+
+/// Hash of a lattice point to [-1, 1] (SplitMix64).
+fn hash_unit(x: i64, y: i64, salt: u64) -> f32 {
+    let mut z = (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (y as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ salt;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    (z >> 40) as f32 / (1u64 << 23) as f32 - 1.0
+}
+
+/// Grain value at pixel (x, y): the sum of two hashes (a triangular distribution, closer to film than uniform),
+/// on a lattice of `size` px read bilinearly so larger grain stays soft. Unit standard deviation.
+fn grain_at(x: usize, y: usize, size: f32, salt: u64) -> f32 {
+    let g = |ix: i64, iy: i64| hash_unit(ix, iy, salt) + hash_unit(ix, iy, salt ^ 0x5851_F42D_4C95_7F2D);
+    let tri_sd = (2.0f32 / 3.0).sqrt();
+    if size <= 1.0 {
+        return g(x as i64, y as i64) / tri_sd;
+    }
+    let (fx, fy) = ((x as f32 + 0.5) / size, (y as f32 + 0.5) / size);
+    let (x0, y0) = (fx.floor(), fy.floor());
+    let (tx, ty) = (fx - x0, fy - y0);
+    let (x0, y0) = (x0 as i64, y0 as i64);
+    let a = g(x0, y0) + (g(x0 + 1, y0) - g(x0, y0)) * tx;
+    let b = g(x0, y0 + 1) + (g(x0 + 1, y0 + 1) - g(x0, y0 + 1)) * tx;
+    // Bilinear mixing lowers the spread; this keeps `amount` meaning about the same at every size.
+    let w2 = |t: f32| (1.0 - t).powi(2) + t * t;
+    (a + (b - a) * ty) / (tri_sd * (w2(tx) * w2(ty)).sqrt())
 }
 
 fn srgb_to_lin(c: f32) -> f32 {
@@ -260,10 +315,17 @@ fn sample_bilinear(buf: &[[f32; 4]], w: usize, h: usize, u: f32, v: f32) -> [f32
     out
 }
 
-/// Applies the compositor node list in linear float RGBA over `pix`. `px_scale` multiplies the
-/// pixel values (`blur` and `glare` radii): rendered width / width they were written for
-/// (1 in a normal render — and then nothing changes bit for bit).
+/// `apply_at` for frame 0.
+#[cfg(test)]
 pub fn apply(pix: Pix, w: u32, h: u32, nodes: &[CompNode], px_scale: f32) -> Pix {
+    apply_at(pix, w, h, nodes, px_scale, 0)
+}
+
+/// Applies the compositor node list in linear float RGBA over `pix` for frame `frame` (nodes that change over
+/// time, `film_grain`, take a new pattern each frame). `px_scale` multiplies the pixel values (`blur`, `glare`,
+/// `halation` radii, grain `size`): rendered width / width they were written for (1 in a normal render — and then
+/// nothing changes bit for bit).
+pub fn apply_at(pix: Pix, w: u32, h: u32, nodes: &[CompNode], px_scale: f32, frame: i64) -> Pix {
     if nodes.is_empty() || w == 0 || h == 0 {
         return pix;
     }
@@ -383,6 +445,39 @@ pub fn apply(pix: Pix, w: u32, h: u32, nodes: &[CompNode], px_scale: f32) -> Pix
                     }
                 }
             }
+            CompNode::FilmGrain { amount, size, seed } => {
+                if *amount > 0.0 {
+                    let size = (*size * px_scale).max(1.0);
+                    let salt = (*seed as u64) << 32 ^ (frame as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93);
+                    for y in 0..hu {
+                        for x in 0..wu {
+                            let n = grain_at(x, y, size, salt) * *amount;
+                            let p = &mut buf[y * wu + x];
+                            let d = [lin_to_srgb(p[0]), lin_to_srgb(p[1]), lin_to_srgb(p[2])];
+                            let l = 0.2126 * d[0] + 0.7152 * d[1] + 0.0722 * d[2];
+                            // half strength in the deepest shadows and brightest highlights, full in the mid-tones
+                            let k = n * (0.5 + 2.0 * l * (1.0 - l));
+                            for c in 0..3 {
+                                // above display white the value keeps its headroom (an F32 render is not clipped)
+                                p[c] = if p[c] > 1.0 { p[c] } else { srgb_to_lin((d[c] + k).clamp(0.0, 1.0)) };
+                            }
+                        }
+                    }
+                }
+            }
+            CompNode::Halation { threshold, strength, radius, tint } => {
+                let hi: Vec<[f32; 4]> = buf.iter().map(|p| {
+                    let lum = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+                    let e = (lum - *threshold).max(0.0);
+                    [e * tint[0], e * tint[1], e * tint[2], 0.0]
+                }).collect();
+                let bl = gaussian_blur(&hi, wu, hu, (*radius * px_scale).max(1.0));
+                for (p, g) in buf.iter_mut().zip(&bl) {
+                    for c in 0..3 {
+                        p[c] += g[c] * *strength;
+                    }
+                }
+            }
         }
     }
 
@@ -454,6 +549,55 @@ mod tests {
         let capped = gaussian_exact(&img, w, h, 32, 16.0);
         let at = |b: &[[f32; 4]]| b[64 * w + 188][0];
         assert!((at(&fast) - at(&exact)).abs() < at(&exact) * 0.1 && at(&capped) < at(&exact) * 0.1);
+    }
+
+    fn gray(w: usize, h: usize, v: u8) -> Vec<u8> {
+        let mut raw = vec![0u8; w * h * 4];
+        for p in raw.chunks_exact_mut(4) { p.copy_from_slice(&[v, v, v, 255]); }
+        raw
+    }
+
+    #[test]
+    fn film_grain_is_seeded_per_frame_and_keeps_the_mean() {
+        let nodes = vec![CompNode::FilmGrain { amount: 0.05, size: 1.0, seed: 3 }];
+        let run = |f| { let Pix::U8(o) = apply_at(Pix::U8(gray(64, 64, 118)), 64, 64, &nodes, 1.0, f) else { panic!() }; o };
+        let (a, b, c) = (run(5), run(5), run(6));
+        assert_eq!(a, b, "same frame, same grain");
+        assert_ne!(a, c, "the grain must change from frame to frame");
+        let vals: Vec<f32> = a.chunks_exact(4).map(|p| p[0] as f32).collect();
+        let mean = vals.iter().sum::<f32>() / vals.len() as f32;
+        let sd = (vals.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / vals.len() as f32).sqrt();
+        assert!((mean - 118.0).abs() < 1.5, "mean drifted: {mean}");
+        // amount 0.05 in display values at mid-gray ≈ 0.05 × 255 × ~0.97
+        assert!((8.0..16.0).contains(&sd), "grain spread {sd}");
+        assert!(a.chunks_exact(4).all(|p| p[0] == p[1] && p[1] == p[2] && p[3] == 255), "grain is monochrome, alpha intact");
+        // larger grain is softer: neighbouring pixels are closer
+        let big = vec![CompNode::FilmGrain { amount: 0.05, size: 4.0, seed: 3 }];
+        let Pix::U8(g4) = apply_at(Pix::U8(gray(64, 64, 118)), 64, 64, &big, 1.0, 5) else { panic!() };
+        let step = |o: &[u8]| o.chunks_exact(4).collect::<Vec<_>>().windows(2).map(|w| (w[0][0] as f32 - w[1][0] as f32).abs()).sum::<f32>();
+        assert!(step(&g4) < step(&a) * 0.6, "size 4 should be smoother: {} vs {}", step(&g4), step(&a));
+        let off = vec![CompNode::FilmGrain { amount: 0.0, size: 1.0, seed: 0 }];
+        let Pix::U8(same) = apply(Pix::U8(gray(8, 8, 118)), 8, 8, &off, 1.0) else { panic!() };
+        assert_eq!(same, gray(8, 8, 118));
+    }
+
+    #[test]
+    fn halation_glows_red_around_highlights_only() {
+        let (w, h) = (48usize, 48usize);
+        let mut img = vec![[0.02f32, 0.02, 0.02, 1.0]; w * h];
+        for y in 22..26 { for x in 22..26 { img[y * w + x] = [6.0, 6.0, 6.0, 1.0]; } }
+        let flat: Vec<f32> = img.iter().flatten().copied().collect();
+        let nodes = vec![CompNode::Halation { threshold: 0.7, strength: 0.3, radius: 8.0, tint: d_halation_tint() }];
+        let Pix::F32(out) = apply(Pix::F32(flat), w as u32, h as u32, &nodes, 1.0) else { panic!() };
+        let px = |x: usize, y: usize| &out[(y * w + x) * 4..(y * w + x) * 4 + 3];
+        let near: Vec<f32> = px(30, 24).iter().map(|v| v - 0.02).collect();
+        assert!(near[0] > 0.05 && near[0] > near[1] * 2.5 && near[1] > near[2], "red-orange glow expected: {near:?}");
+        let far = px(2, 2);
+        assert!((far[0] - 0.02).abs() < 1e-3, "far corner untouched: {far:?}");
+        // nothing above the threshold, nothing added
+        let dim: Vec<f32> = vec![0.3f32; w * h * 4];
+        let Pix::F32(d) = apply(Pix::F32(dim.clone()), w as u32, h as u32, &nodes, 1.0) else { panic!() };
+        assert_eq!(d, dim);
     }
 
     #[test]

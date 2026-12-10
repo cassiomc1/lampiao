@@ -57,11 +57,12 @@ mod export_target;
 mod mcp;
 mod gpu;
 mod scene;
-mod snapshot;
 mod tex;
 mod motion_match;
 mod neural_tween;
 mod tube;
+mod sfx;
+mod shot;
 mod tween;
 mod usd;
 mod uv_bake;
@@ -154,8 +155,6 @@ usage:
                       sets up camera, 3-point lighting, floor and world scaled to the subject
   lampiao voxel <init|info|equip|add-cube|add-accessory|paint|export|import-bbmodel> ...
                       modular voxel/pixel-art modeler in Blockbench style (swappable accessories, .bbmodel, .glb, --studio)
-  lampiao snapshot <snapshot.json|-> --out <img.jpg|img.png> [--width N] [--height N] [--samples N] [--quality N]
-                      renders a DuMalEngine RemoteSceneSnapshot (replaces the blender_cycles backend)
   lampiao export <scene.json> [frames.jsonl] --out <x.glb|x.obj|x.ply|x.stl|x.3mf|x.usda|x.usdz|x.xml|x.urdf|x.tscn|x.ifc|-> [--frame N] [--quantize] [--validate] [--target blender|godot|unity|unreal|roblox]
                       exports the scene evaluated at frame N (default: the first) with modifiers applied;
                       warns with a lossy list per material when the format drops material data; --target bakes the
@@ -179,6 +178,12 @@ usage:
                       exports one material as a standalone WGSL shader or a WebGPU HTML preview
   lampiao batch <a.json> [b.json ...] [--out-dir batch_out] [--out-fmt glb] [--jobs 4] [--quantize]
                       exports many scenes in parallel (multi-core)
+  lampiao sfx <whoosh|swish|impact|thud|boom|pop|click|ding|riser|rumble|footstep|blip|list> --out <x.wav> [--seed N] [--pitch P] [--volume V]
+                      synthesized sound effect as a 48 kHz WAV (no sample files; same inputs, same samples);
+                      audio tracks also take sfx (a preset name), seed and pitch
+  lampiao shot <shots.json> --out <frames.jsonl> [--into frames.jsonl]
+                      camera moves as a camera track: static, dolly, orbit, handheld (seeded shake) and dolly_zoom
+                      (lens follows the distance, the subject keeps its size); --into merges the cam into existing frames
   lampiao tween <frames.jsonl> --out <dense.jsonl> [--ease monotone|catmull|linear|smooth] [--favor F] [--step N]
                       in-betweens from key poses: fills every frame between the keys of each numeric value
   lampiao commands [--name X] [--text]
@@ -211,7 +216,6 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let r = match a.get(1).map(|s| s.as_str()) {
         Some("render") => render(&a),
-        Some("snapshot") => render_snapshot(&a),
         Some("export") => export(&a),
         Some("bake") => bake_cli(&a),
         Some("bake-sim") => bake_sim_cli(&a),
@@ -220,6 +224,8 @@ fn main() {
         Some("montar") => montar_cli(&a),
         Some("commands") => commands::run_cli(&a, USAGE, WORKER_COMMANDS),
         Some("tween") => tween::run_cli(&a),
+        Some("shot") => shot::run_cli(&a),
+        Some("sfx") => sfx::run_cli(&a),
         Some("version") | Some("--version") => {
             // BRIDGE: version of the bridge ↔ binary contract (segments, --hash receipt, bridge particles)
             println!("{}", serde_json::json!({"version": env!("CARGO_PKG_VERSION"), "git": env!("LAMPIAO_GIT"), "bridge": 3}));
@@ -1160,53 +1166,6 @@ fn render(a: &[String]) -> anyhow::Result<()> {
     let el = t0.elapsed().as_secs_f64();
     eprintln!("{{\"ev\":\"done\",\"frames\":{done},\"s\":{el:.2},\"ms_per_frame\":{:.1}}}", if done > 0 { el * 1000.0 / done as f64 } else { 0.0 });
     Ok(())
-}
-
-/// A DuMalEngine frame (`RemoteSceneSnapshot` as JSON, a file or `-` = stdin) → image (JPEG or PNG).
-/// The sky becomes a temporary HDRI; everything the Blender backend did in a process call of seconds
-/// comes out here in milliseconds, without Python.
-fn render_snapshot(a: &[String]) -> anyhow::Result<()> {
-    let src = a.get(2).ok_or_else(|| anyhow::anyhow!("missing snapshot.json (or - for stdin)"))?;
-    let out = arg(a, "--out").ok_or_else(|| anyhow::anyhow!("missing --out"))?;
-    let num = |k: &str, d: u32| arg(a, k).and_then(|s| s.parse::<u32>().ok()).unwrap_or(d);
-    let def = snapshot::Opts::default();
-    let opts = snapshot::Opts {
-        width: num("--width", def.width).clamp(64, 3840),
-        height: num("--height", def.height).clamp(64, 2160),
-        samples: num("--samples", def.samples).clamp(1, 256),
-        quality: num("--quality", def.quality as u32).clamp(20, 100) as u8,
-    };
-    let txt = if src == "-" {
-        let mut s = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)?;
-        s
-    } else {
-        std::fs::read_to_string(src).with_context(|| format!("read {src}"))?
-    };
-    let snap: snapshot::Snapshot = serde_json::from_str(&txt).context("invalid snapshot")?;
-
-    let hdr = std::env::temp_dir().join(format!("lampiao-sky-{}.hdr", std::process::id()));
-    let hdr_s = hdr.to_string_lossy().to_string();
-    snapshot::write_sky(&hdr_s, &snap).context("write the sky")?;
-    let result = (|| -> anyhow::Result<()> {
-        let (sc, frame) = snapshot::convert(&snap, &opts, &hdr_s)?;
-        let t0 = std::time::Instant::now();
-        let mut w = world::World::load(sc, std::slice::from_ref(&frame), std::path::Path::new("."))?;
-        let (fw, fh, pix) = w.frame(&frame, true).ok_or_else(|| anyhow::anyhow!("the frame was not rendered"))?;
-        let gpu::Pix::U8(rgba) = pix else { anyhow::bail!("snapshot only writes 8-bit JPEG/PNG") };
-        if out.to_ascii_lowercase().ends_with(".png") {
-            if let Some(d) = std::path::Path::new(&out).parent().filter(|d| !d.as_os_str().is_empty()) {
-                std::fs::create_dir_all(d).context("create output folder")?;
-            }
-            image::save_buffer(&out, &rgba, fw, fh, image::ExtendedColorType::Rgba8).with_context(|| format!("PNG {out}"))?;
-        } else {
-            write_jpeg(&out, fw, fh, &rgba, opts.quality)?;
-        }
-        eprintln!("{{\"ev\":\"done\",\"frames\":1,\"out\":{out:?},\"width\":{fw},\"height\":{fh},\"ms\":{}}}", t0.elapsed().as_millis());
-        Ok(())
-    })();
-    let _ = std::fs::remove_file(&hdr);
-    result
 }
 
 #[cfg(test)]

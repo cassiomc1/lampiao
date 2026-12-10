@@ -43,6 +43,8 @@ pub enum Fmt {
     Stl,
     Usda,
     Fbx,
+    /// glTF/GLB/USD through `geom::load_glb` (already Z up)
+    Glb,
 }
 
 pub fn load(path: &str, fmt: Fmt, up: Up) -> Result<Imported> {
@@ -59,6 +61,7 @@ pub fn load(path: &str, fmt: Fmt, up: Up) -> Result<Imported> {
             im
         }),
         Fmt::Fbx => fbx(&b),
+        Fmt::Glb => glb(path),
     }
     .with_context(|| format!("{path}"))?;
     ensure!(!im.mesh.faces.is_empty(), "{path}: no faces");
@@ -70,6 +73,25 @@ pub fn load(path: &str, fmt: Fmt, up: Up) -> Result<Imported> {
     }
     finish(&mut im.mesh);
     Ok(im)
+}
+
+/// Every mesh primitive of a glTF/GLB/USD file in one polygon mesh: face material = the file material + 1.
+fn glb(path: &str) -> Result<Imported> {
+    let g = crate::geom::load_glb(path)?;
+    let mut m = Mesh::default();
+    for (md, mat) in &g.prims {
+        let pm = Mesh::from_meshdata(md);
+        let base = m.pos.len() as u32;
+        m.pos.extend_from_slice(&pm.pos);
+        for f in 0..pm.faces.len() {
+            let r = pm.face_corners(f);
+            let verts: Vec<u32> = pm.corner_vert[r.clone()].iter().map(|v| v + base).collect();
+            m.add_face(&verts, &pm.corner_uv[r.clone()], &pm.corner_nrm[r.clone()], mat.map(|k| k as u32 + 1).unwrap_or(0), pm.faces[f].smooth);
+        }
+    }
+    m.derive_flags();
+    let mat_names = (0..g.mats.len()).map(|k| format!("material{k}")).collect();
+    Ok(Imported { mesh: m, mats: g.mats, mat_names, images: g.images, warns: Vec::new() })
 }
 
 /// "Generated" coordinate from the mesh box (like the primitives and the raw mesh).

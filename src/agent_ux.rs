@@ -54,7 +54,7 @@ Input: `scene.json` (static scene) + `frames.jsonl` (1 JSON line per frame, only
 {"f": 1, "cam": {"pos": [3.5, -4.0, 2.5], "target": [0, 0, 0.5], "lens": 50}}
 
 ## Object Kinds
-mesh (prim: box|plane|cyl|sphere|rock|loft|sweep|raw, or file: .glb/.obj/.ply/.stl/.usda/.fbx),
+mesh (prim: box|plane|cyl|sphere|rock|loft|sweep|raw|glb|geofunc, or file: .glb/.obj/.ply/.stl/.usda/.fbx),
 light (POINT|SPOT|SUN|AREA), instance (grid/transforms), curve, hair, splat (.ply 3DGS), fog, empty.
 
 ## Fast Agent Loop
@@ -125,6 +125,8 @@ const SPEC_RENDER: &str = r#"# Lampião Topic: render
 - Shadow layers with an unchanged light matrix and draw list are reused across frames (identical pixels; `LAMPIAO_SHADOW_CACHE=0` forces a full re-render).
 - Panoramic cameras (`camera.projection`: `"equirect"` 360°×180° or `"fisheye"` equidistant with `fov`, degrees; Blender 5.3): `path` only — the raster warns and renders perspective; no DoF/motion blur in panoramic (as in EEVEE). Great for a single 360° `look`.
 - `aniso` (material) now also roughens glass/transmission in `path`; `prim: "quadsphere"` (all-quad sphere); `curve_to_mesh` gains `miter_scale`; `kind: "splat"` accepts `.spz` (v1–4).
+- Named parameters: `"params": {"R": 0.05, "H": "=R*4"}` and any `"=expr"` string in the scene (`"r": "=R"`, `"loc": ["=H/2", 0, 0]`); change one number, every size follows.
+- `prim: "glb"` (a glTF/USD file as an editable mesh, modifiers apply) and `prim: "geofunc"` (a GeoFunc `.py` program built by the `geofunc` runtime into a cached GLB; `params` override its constants).
 "#;
 
 const SPEC_EXPORT: &str = r#"# Lampião Topic: export
@@ -153,7 +155,7 @@ Run: `lampiao mcp [--read-only] [--compact]` (JSON-RPC 2.0 stdio).
 - Command index: `lampiao commands` (MCP `commands`) lists every CLI subcommand and MCP tool with arguments and read-only flag, generated from the binary's own dispatch.
 - Journal: every `tools/call` writes `start` (before it runs) and `end` JSON-lines to `LAMPIAO_JOURNAL` (default `~/Library/Logs/lampiao/journal.jsonl` on macOS, `$XDG_STATE_HOME/lampiao/journal.jsonl` elsewhere; `0` = off). Args are summarized, secrets `<redacted>`; a `start` without `end` names the call a crash died in.
 - Write roots: MCP writes (`out`, `diff`, `video`, …) must stay inside the server's current directory; `LAMPIAO_ALLOW_WRITES` takes a `PATH`-style list of extra roots or `any`.
-- CLI helper `lampiao compare a.png b.png [--diff out.png]` (MCP tool `compare`): PSNR dB, max channel diff, differing pixels; `--diff` marks them red.
+- CLI helper `lampiao compare a.png b.png [--diff out.png]` (MCP tool `compare`): PSNR dB, max channel diff, differing pixels; `--diff` marks them red. Two meshes (`.glb`, `.obj`, `.stl`, a GeoFunc `.py`, a scene) give `chamfer`, `fscore` at `tau`, `hausdorff` and voxel `iou` after normalizing both to a unit longest side (`absolute` keeps units), plus `success` (Chamfer < 0.02, CAS-Bench's threshold).
 - GUI collaboration: MCP `look`/`render` writes `.lampiao_presence.json` so `lampiao ui` draws Agent Presence Frusta.
 "#;
 
@@ -628,8 +630,7 @@ pub fn run_export_shader_cli(args: &[String]) -> Result<()> {
         .and_then(|i| args.get(i + 1))
         .ok_or_else(|| anyhow::anyhow!("export-shader: missing --out <mat.wgsl|mat.html>"))?;
 
-    let mut sc: scene::Scene = serde_json::from_str(&std::fs::read_to_string(sp)?)
-        .map_err(|e| anyhow::anyhow!("{sp}: {}", format_scene_error(&e.to_string())))?;
+    let mut sc: scene::Scene = scene::read(sp)?;
     crate::presets::expand_scene(&mut sc)?;
     let mat = sc
         .materials

@@ -197,7 +197,7 @@ impl SceneDoc {
             .with_context(|| format!("reading {}", path.display()))?;
         let root: Value = serde_json::from_str(&txt)
             .with_context(|| format!("invalid JSON in {}", path.display()))?;
-        let _: crate::scene::Scene = serde_json::from_value(root.clone())
+        let _: crate::scene::Scene = crate::scene::from_value(root.clone(), None)
             .with_context(|| format!("invalid schema in {}", path.display()))?;
         let base_dir = path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
         let frames_path = base_dir.join("frames.jsonl");
@@ -249,7 +249,7 @@ impl SceneDoc {
         if self.last_mtime.map(|prev| mt > prev).unwrap_or(false) {
             if let Ok(txt) = std::fs::read_to_string(&p) {
                 if let Ok(val) = serde_json::from_str::<Value>(&txt) {
-                    if serde_json::from_value::<crate::scene::Scene>(val.clone()).is_ok() {
+                    if crate::scene::from_value(val.clone(), None).is_ok() {
                         self.push_undo();
                         self.root = val;
                         self.last_mtime = Some(mt);
@@ -265,7 +265,7 @@ impl SceneDoc {
     }
 
     pub fn validate_scene(&self) -> anyhow::Result<crate::scene::Scene> {
-        serde_json::from_value(self.root.clone()).context("Scene validation")
+        crate::scene::from_value(self.root.clone(), Some(&self.base_dir)).context("Scene validation")
     }
 
     pub fn log(&mut self, msg: impl Into<String>) {
@@ -331,7 +331,7 @@ impl SceneDoc {
     pub fn apply_patch(&mut self, patch: &Value) -> anyhow::Result<()> {
         let mut candidate = self.root.clone();
         merge_patch(&mut candidate, patch);
-        let _: crate::scene::Scene = serde_json::from_value(candidate.clone())
+        let _: crate::scene::Scene = crate::scene::from_value(candidate.clone(), None)
             .context("patch produced an invalid scene.json")?;
         self.push_undo();
         self.root = candidate;

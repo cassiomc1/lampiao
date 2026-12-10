@@ -604,6 +604,16 @@ pub enum Prim {
         #[serde(default = "d_up_y")]
         up: crate::import::Up,
     },
+    /// glTF/GLB (or USD) as an editable mesh: every mesh of the file merged, Z up, its materials kept (the object's
+    /// `mat` overrides them); modifiers apply. `kind: "glb"` keeps skins and animations instead.
+    Glb { path: String },
+    /// GeoFunc program (`.py`, `geofunc.rs`): built by the geofunc runtime into a cached GLB when the scene is read,
+    /// with `params` overriding its module-level constants. Reaches the world only as `Glb`.
+    Geofunc {
+        path: String,
+        #[serde(default)]
+        params: serde_json::Map<String, serde_json::Value>,
+    },
 }
 
 fn d_patch_n() -> u32 { 16 }
@@ -622,6 +632,7 @@ impl Prim {
             Prim::Stl { path, up } => Some((path, Fmt::Stl, *up)),
             Prim::Usda { path, up } => Some((path, Fmt::Usda, *up)),
             Prim::Fbx { path, up } => Some((path, Fmt::Fbx, *up)),
+            Prim::Glb { path } => Some((path, Fmt::Glb, crate::import::Up::Z)),
             _ => None,
         }
     }
@@ -988,6 +999,30 @@ pub fn load_frames(path: &str) -> anyhow::Result<Vec<Frame>> {
     Ok(v)
 }
 
+
+/// Reads `scene.json`: its `params` expressions evaluated and its GeoFunc primitives built (`params.rs`), then
+/// deserialized. Every command that evaluates a scene reads it through here.
+pub fn read(path: &str) -> anyhow::Result<Scene> {
+    let txt = std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("reading {path}: {e}"))?;
+    let base = std::path::Path::new(path).parent().unwrap_or(std::path::Path::new("."));
+    from_text(&txt, Some(base)).map_err(|e| anyhow::anyhow!("{path}: {e:#}"))
+}
+
+/// A scene from its text; `base` is its folder (GeoFunc programs are built only with one).
+pub fn from_text(txt: &str, base: Option<&std::path::Path>) -> anyhow::Result<Scene> {
+    if !crate::params::needed(txt) {
+        // the direct path keeps serde's line and column in errors
+        return serde_json::from_str(txt).map_err(|e| anyhow::anyhow!("{}", crate::agent_ux::format_scene_error(&e.to_string())));
+    }
+    let v: serde_json::Value = serde_json::from_str(txt).map_err(|e| anyhow::anyhow!("{}", crate::agent_ux::format_scene_error(&e.to_string())))?;
+    from_value(v, base)
+}
+
+/// A scene from a JSON document (see `read`).
+pub fn from_value(mut v: serde_json::Value, base: Option<&std::path::Path>) -> anyhow::Result<Scene> {
+    crate::params::prepare(&mut v, base)?;
+    serde_json::from_value(v).map_err(|e| anyhow::anyhow!("{}", crate::agent_ux::format_scene_error(&e.to_string())))
+}
 
 #[cfg(test)]
 mod tests {

@@ -288,18 +288,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lampiao_geofunc_stub_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // a 1-triangle GLB from the exporter
-        let sc: crate::scene::Scene = serde_json::from_value(json!({"width": 8, "height": 8,
-            "objects": [{"name": "t", "kind": "mesh", "mesh": {"prim": "box", "size": [1, 1, 1]}, "mat": "m"}]})).unwrap();
-        let frames = [crate::scene::Frame { f: 1, ..Default::default() }];
-        let mut w = crate::world::World::load_opts(sc, &frames, &dir, true).unwrap();
-        w.frame(&frames[0], false);
-        let (exp, _) = w.export(0.0).unwrap();
-        let glb = dir.join("ref.glb");
-        let (files, _) = crate::export::write(glb.to_str().unwrap(), &exp).unwrap();
-        for (p, b) in files {
-            std::fs::write(p, b).unwrap();
-        }
+        // a one-triangle glTF (JSON with an embedded buffer: no GPU, no exporter)
+        let glb = dir.join("ref.gltf");
+        std::fs::write(&glb, r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],"bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}]}"#).unwrap();
         // the stub: run <py> -o <glb> --json --permissive; fails when the program says so; logs every run
         let stub = dir.join("geofunc.sh");
         std::fs::write(&stub, format!(
@@ -324,7 +315,7 @@ mod tests {
         // the GLB reads back as a prim: "glb" mesh
         let im = crate::import::load(&built, crate::import::Fmt::Glb, crate::import::Up::Z).unwrap();
         let tris: usize = (0..im.mesh.faces.len()).map(|f| im.mesh.triangulate_face(f).len()).sum();
-        assert_eq!(tris, 12);
+        assert_eq!(tris, 1);
         // a failing program reports the runtime's error
         std::fs::write(dir.join("bad.py"), format!("R = .1  # FAIL {tag}\ndef geometry():\n    return gf.box((R, R, R))\n")).unwrap();
         let e = build_with(stub.to_str().unwrap(), &dir.join("bad.py"), &Map::new()).unwrap_err().to_string();

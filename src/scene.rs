@@ -655,6 +655,10 @@ pub struct Object {
     /// relational placement (e.g. {"on": "floor", "align": {"x": "center"}})
     #[serde(default)]
     pub place: Option<crate::place::PlaceSpec>,
+    /// free metadata carried through untouched (BIM: `ifc_class`, `guid`, `storey`, `psets`, ...): shown by
+    /// `inspect`, written to `aov_ids.json`, matched by `check --rules`, grouped by `qto` and kept by the IFC export
+    #[serde(default)]
+    pub props: Option<serde_json::Value>,
     #[serde(flatten)]
     pub kind: Kind,
 }

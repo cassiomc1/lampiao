@@ -20,6 +20,10 @@ pub struct EvalCtx {
 }
 
 pub fn eval_scene(scene_path: &str, frames_path: Option<&str>, want_frame: Option<i64>) -> Result<EvalCtx> {
+    // .ifc / .step / .blend open directly through their cached conversion
+    let (resolved, auto_frames) = crate::cad::resolve(scene_path)?;
+    let scene_path = resolved.as_str();
+    let frames_path = frames_path.or(auto_frames.as_deref());
     let sc: scene::Scene =
         serde_json::from_str(&std::fs::read_to_string(scene_path).with_context(|| format!("reading {scene_path}"))?)
             .map_err(|e| anyhow::anyhow!("{scene_path}: {e}"))?;
@@ -323,7 +327,7 @@ pub fn analyze_triangles(pos: &[Vec3], uv: Option<&[[f32; 2]]>, tris: &[[u32; 3]
     a
 }
 
-fn collect_world_tris(obj: &crate::export::ExpObj) -> (Vec<Vec3>, Vec<[f32; 2]>, Vec<[u32; 3]>, bool, bool) {
+pub(crate) fn collect_world_tris(obj: &crate::export::ExpObj) -> (Vec<Vec3>, Vec<[f32; 2]>, Vec<[u32; 3]>, bool, bool) {
     let mut pos = Vec::new();
     let mut uvs = Vec::new();
     let mut tris = Vec::new();
@@ -586,7 +590,7 @@ fn target_texture_sides(exp: &ExpScene, obj: &crate::export::ExpObj) -> Vec<(Str
     out
 }
 
-fn point_tri_dist_sq(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (f32, Vec3) {
+pub(crate) fn point_tri_dist_sq(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (f32, Vec3) {
     // Ericson, Real-Time Collision Detection (ClosestPtPointTriangle)
     let ab = b - a;
     let ac = c - a;
@@ -633,7 +637,7 @@ fn point_tri_dist_sq(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (f32, Vec3) {
     (p.distance_squared(q), q)
 }
 
-fn nearest_surface(pts_a: &[Vec3], pts_b: &[Vec3], tris_b: &[[u32; 3]]) -> Option<(f32, Vec3, Vec3)> {
+pub(crate) fn nearest_surface(pts_a: &[Vec3], pts_b: &[Vec3], tris_b: &[[u32; 3]]) -> Option<(f32, Vec3, Vec3)> {
     if pts_a.is_empty() || tris_b.is_empty() {
         return None;
     }
@@ -821,6 +825,12 @@ fn kind_info(k: &scene::Kind) -> (&'static str, Option<&str>, usize) {
     }
 }
 
+/// The raw JSON of one object of a scene file (for its fingerprint, as `edit-scene --identity` checks it).
+fn object_json(scene_path: &str, name: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(scene_path).ok()?).ok()?;
+    v.get("objects")?.as_array()?.iter().find(|o| o.get("name").and_then(|n| n.as_str()) == Some(name)).cloned()
+}
+
 pub fn run_inspect(
     scene_path: &str,
     frames_path: Option<&str>,
@@ -863,6 +873,8 @@ pub fn run_inspect(
                 "hide": so.hide,
                 "modifiers": mod_count,
                 "bounds": bounds,
+                "props": so.props,
+                "fp": crate::rehearse::fingerprint(&object_json(scene_path, name).unwrap_or(Value::Null)),
             }
         }));
     }
@@ -898,6 +910,14 @@ pub fn run_inspect(
             "size": b.map(|b| r3(b.size())),
             "center": b.map(|b| r3(b.center())),
         }));
+        if let Some(p) = &so.props {
+            let o = objs_json.last_mut().unwrap();
+            for k in ["ifc_class", "guid", "storey"] {
+                if let Some(v) = p.get(k) {
+                    o[k] = v.clone();
+                }
+            }
+        }
     }
 
     let mut mats: Vec<&String> = ctx.scene.materials.keys().collect();

@@ -14,7 +14,7 @@ const PROTOCOL: &str = "2024-11-05";
 const MAX_INLINE_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-const READ_ONLY_TOOLS: &[&str] = &["commands", "spec", "probe", "doctor", "presets", "inspect", "check", "measure", "look", "check_level", "voxel_info"];
+const READ_ONLY_TOOLS: &[&str] = &["commands", "spec", "probe", "doctor", "presets", "inspect", "check", "measure", "look", "check_level", "voxel_info", "qto", "diff", "clash"];
 
 /// Compact 64-bit FNV-1a hash for tracking `scene.json` staleness (`sync`) across MCP and GUI edits.
 fn sync_hash(s: &str) -> String {
@@ -249,6 +249,19 @@ fn handle_edit_scene_fused(args: &Map<String, Value>, read_only: bool) -> Value 
     if out_p != scene {
         cmd.extend(["--out".into(), out_p.clone()]);
     }
+    if let Some(t) = str_arg(args, "confirm").ok().flatten() {
+        cmd.extend(["--confirm".into(), t]);
+    }
+    if let Some(i) = json_or_str_arg(args, "identity") {
+        cmd.extend(["--identity".into(), i]);
+    }
+    if bool_arg(args, "dry_run", false).unwrap_or(false) {
+        cmd.push("--dry-run".into());
+        return match run_self_raw(&cmd) {
+            Ok((t, ok)) => text(t, !ok),
+            Err(e) => text(e, true),
+        };
+    }
     let (edit_txt, ok) = match run_self_raw(&cmd) {
         Ok(r) => r,
         Err(e) => return text(e, true),
@@ -424,7 +437,7 @@ fn compact_tools() -> Value {
             "description": "Applies a JSON Merge Patch (RFC 7396) to scene.json, validates it and returns the diff.",
             "inputSchema": {
                 "type": "object",
-                "properties": {"scene": {"type": "string"}, "patch": {"type": "string"}, "out": {"type": "string"}},
+                "properties": {"scene": {"type": "string"}, "patch": {"type": "string"}, "out": {"type": "string"}, "dry_run": {"type": "boolean"}, "confirm": {"type": "string"}},
                 "required": ["scene", "patch"]
             }
         },
@@ -612,7 +625,8 @@ fn tools() -> Value {
                     "profile": {"type": "string", "enum": ["general", "game", "print"], "description": "target profile (default: general)"},
                     "max_tris": {"type": "integer", "minimum": 1, "description": "maximum triangle budget per object"},
                     "target": {"type": "string", "enum": ["game", "unity", "mobile", "print"], "description": "per-target budgets (triangles, texture side) on top of the profile"},
-                    "objects": {"type": "array", "items": {"type": "string"}, "description": "optional list of object names/prefixes*"}
+                    "objects": {"type": "array", "items": {"type": "string"}, "description": "optional list of object names/prefixes*"},
+                    "rules": {"type": "string", "description": "rules file (.json or IDS .ids XML): checks class, material, props, size and headroom per object; returns failures and coverage instead of the geometry audit"}
                 },
                 "required": ["scene"],
                 "additionalProperties": false
@@ -629,6 +643,76 @@ fn tools() -> Value {
                     "diff": {"type": "string", "description": "optional path of the difference image to write (.png)"}
                 },
                 "required": ["a", "b"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "qto",
+            "description": "Quantity take-off in metric units: surface area, closed volume, mass (density from props.density, the density table or a guess by material name) and triangle count, grouped by object, material, ifc_class, storey or any prop; optional CSV/XLSX/JSON table. Takes .ifc/.step directly.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scene": {"type": "string", "description": "scene.json, .ifc/.ifczip or .step/.stp"},
+                    "frames": {"type": "string", "description": "path of frames.jsonl (optional)"},
+                    "frame": {"type": "integer", "description": "frame to evaluate (default: the first)"},
+                    "by": {"type": "string", "description": "group key: object (default), material, ifc_class, storey or any prop name"},
+                    "density": {"type": "string", "description": "densities as material=kg/m3,material=kg/m3"},
+                    "out": {"type": "string", "description": "optional table file (.csv, .xlsx or .json)"}
+                },
+                "required": ["scene"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "diff",
+            "description": "Compares two scene versions by a stable key per object (props.guid, else the name, with rename pairing): added, removed and changed objects with changed fields and area/volume/position deltas. Takes .ifc/.step directly.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "a": {"type": "string", "description": "old version (scene.json, .ifc or .step)"},
+                    "b": {"type": "string", "description": "new version (scene.json, .ifc or .step)"},
+                    "out": {"type": "string", "description": "optional diff.json to write"},
+                    "measure": {"type": "boolean", "description": "measure area/volume deltas (default true)"}
+                },
+                "required": ["a", "b"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "clash",
+            "description": "Clash detection between two groups of objects: hard clashes (surfaces crossing or one inside the other) and clearance clashes (closer than a distance), grouped by pair of classes; optionally writes review.json pins and a BCF 2.1 file. Parts of one product (same props.guid) never clash.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scene": {"type": "string", "description": "scene.json, .ifc or .step"},
+                    "frames": {"type": "string", "description": "path of frames.jsonl (optional)"},
+                    "frame": {"type": "integer"},
+                    "a": {"type": "string", "description": "group A: name pattern(s) with * or prop=value (default: everything)"},
+                    "b": {"type": "string", "description": "group B (default: everything)"},
+                    "clearance": {"type": "number", "description": "clearance distance in meters (0: hard clashes only)"},
+                    "tolerance": {"type": "number", "description": "penetration ignored as touching, in meters"},
+                    "group_by": {"type": "string", "description": "group results by ifc_class (default), material or a prop"},
+                    "pins": {"type": "boolean", "description": "merge clash pins into review.json next to the scene"},
+                    "review": {"type": "string", "description": "path of the review.json to write pins to"},
+                    "bcf": {"type": "string", "description": "path of a .bcfzip (BCF 2.1) to write"},
+                    "out": {"type": "string", "description": "optional clash.json to write"}
+                },
+                "required": ["scene"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "import",
+            "description": "Converts a BIM/CAD file (.ifc/.ifczip natively or through IfcConvert; .step/.stp/.iges/.igs/.brep through FreeCAD) into scene.json + frames.jsonl + meshes, one object per product with props (ifc_class, guid, storey, material, type, psets). Every other tool also takes these files directly (cached conversion).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": {"type": "string", "description": "the .ifc/.ifczip/.step/.stp/.iges/.igs/.brep file"},
+                    "out": {"type": "string", "description": "output folder"},
+                    "engine": {"type": "string", "enum": ["auto", "native", "ifcconvert"], "description": "IFC geometry engine (default auto: IfcConvert when installed)"},
+                    "spaces": {"type": "boolean", "description": "also import IfcSpace volumes"}
+                },
+                "required": ["file", "out"],
                 "additionalProperties": false
             }
         },
@@ -791,7 +875,10 @@ fn tools() -> Value {
                 "properties": {
                     "scene": {"type": "string"},
                     "patch": {"type": "string", "description": "inline JSON (starting with '{') or a .json file path"},
-                    "out": {"type": "string"}
+                    "out": {"type": "string"},
+                    "dry_run": {"type": "boolean", "description": "rehearse only: validate, diff, return a token and the identity of touched objects; writes nothing"},
+                    "confirm": {"type": "string", "description": "token from a dry run; the write is refused if the scene, patch or out changed since, and the result is read back"},
+                    "identity": {"type": ["string", "object"], "description": "identity guard: JSON {object name: fingerprint|guid}; refuses the whole edit when an object is missing or changed"}
                 },
                 "required": ["scene", "patch"],
                 "additionalProperties": false
@@ -924,7 +1011,7 @@ fn tools() -> Value {
         },
         {
             "name": "draw",
-            "description": "Builds a dimensioned SVG technical blueprint in 4 orthographic views (TOP, FRONT, RIGHT, ISO).",
+            "description": "Builds a dimensioned SVG technical blueprint in 4 orthographic views (TOP, FRONT, RIGHT, ISO); with sheet, an A3 drawing sheet at a standard scale: plan cut at cut_z, sections, elevations, hidden lines dashed, cut solids filled, a quantity table and a title block.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -932,7 +1019,13 @@ fn tools() -> Value {
                     "frames": {"type": "string"},
                     "frame": {"type": "integer"},
                     "out": {"type": "string", "description": "path of the output .svg"},
-                    "objects": {"type": "string"}
+                    "objects": {"type": "string"},
+                    "sheet": {"type": "boolean", "description": "draw an A3 sheet instead of the 4-view blueprint"},
+                    "views": {"type": "array", "items": {"type": "string"}, "description": "sheet views: plan, top, front, back, left, right, section:x=V, section:y=V (default plan, section:y, front, right)"},
+                    "cut_z": {"type": "number", "description": "plan cut height in meters (default 1.2 m above the lowest point)"},
+                    "by": {"type": "string", "description": "quantity table grouping (default ifc_class when present, else material)"},
+                    "title": {"type": "string", "description": "title block text"},
+                    "hidden": {"type": "boolean", "description": "draw hidden lines dashed (default true)"}
                 },
                 "required": ["scene", "out"],
                 "additionalProperties": false
@@ -1056,6 +1149,15 @@ fn text_with_image(t: impl Into<String>, img_bytes: &[u8], mime: &str) -> Value 
     })
 }
 
+/// A string argument, or an object/array argument re-serialized as JSON text.
+fn json_or_str_arg(a: &Map<String, Value>, k: &str) -> Option<String> {
+    match a.get(k) {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(v) => Some(v.to_string()),
+    }
+}
+
 fn str_arg(a: &Map<String, Value>, k: &str) -> Result<Option<String>, String> {
     match a.get(k) {
         None | Some(Value::Null) => Ok(None),
@@ -1127,10 +1229,44 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             if let Some(t) = str_arg(a, "target")? { v.extend(["--target".into(), t]); }
             if let Some(o) = csv_arg(a, "objects")? { v.extend(["--objects".into(), o]); }
             if bool_arg(a, "anim", false)? { v.push("--anim".into()); }
+            if let Some(r) = str_arg(a, "rules")? { v.extend(["--rules".into(), r]); }
         }
         "compare" => {
             v.extend(["compare".into(), need(a, "a")?, need(a, "b")?]);
             if let Some(d) = str_arg(a, "diff")? { v.extend(["--diff".into(), d]); }
+        }
+        "qto" => {
+            v.extend(["qto".into(), need(a, "scene")?]);
+            if let Some(f) = str_arg(a, "frames")? { v.push(f); }
+            if let Some(n) = i64_arg(a, "frame")? { v.extend(["--frame".into(), n.to_string()]); }
+            if let Some(b) = str_arg(a, "by")? { v.extend(["--by".into(), b]); }
+            if let Some(d) = str_arg(a, "density")? { v.extend(["--density".into(), d]); }
+            if let Some(o) = str_arg(a, "out")? { v.extend(["--out".into(), o]); }
+        }
+        "diff" => {
+            v.extend(["diff".into(), need(a, "a")?, need(a, "b")?]);
+            if let Some(o) = str_arg(a, "out")? { v.extend(["--out".into(), o]); }
+            if !bool_arg(a, "measure", true)? { v.push("--no-measure".into()); }
+        }
+        "clash" => {
+            v.extend(["clash".into(), need(a, "scene")?]);
+            if let Some(f) = str_arg(a, "frames")? { v.push(f); }
+            if let Some(n) = i64_arg(a, "frame")? { v.extend(["--frame".into(), n.to_string()]); }
+            for (k, flag) in [("a", "--a"), ("b", "--b"), ("group_by", "--group-by"), ("review", "--review"), ("bcf", "--bcf"), ("out", "--out")] {
+                if let Some(x) = str_arg(a, k)? { v.extend([flag.into(), x]); }
+            }
+            for (k, flag) in [("clearance", "--clearance"), ("tolerance", "--tolerance")] {
+                if let Some(x) = a.get(k) {
+                    let n = x.as_f64().ok_or_else(|| format!("\"{k}\" must be a number"))?;
+                    v.extend([flag.into(), n.to_string()]);
+                }
+            }
+            if bool_arg(a, "pins", false)? { v.push("--pins".into()); }
+        }
+        "import" => {
+            v.extend(["import".into(), need(a, "file")?, "--out".into(), need(a, "out")?]);
+            if let Some(e) = str_arg(a, "engine")? { v.extend(["--engine".into(), e]); }
+            if bool_arg(a, "spaces", false)? { v.push("--spaces".into()); }
         }
         "measure" => {
             v.extend(["measure".into(), need(a, "scene")?]);
@@ -1212,6 +1348,9 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
         "edit_scene" => {
             v.extend(["edit-scene".into(), need(a, "scene")?, "--patch".into(), need(a, "patch")?]);
             if let Some(o) = str_arg(a, "out")? { v.extend(["--out".into(), o]); }
+            if bool_arg(a, "dry_run", false)? { v.push("--dry-run".into()); }
+            if let Some(t) = str_arg(a, "confirm")? { v.extend(["--confirm".into(), t]); }
+            if let Some(i) = json_or_str_arg(a, "identity") { v.extend(["--identity".into(), i]); }
         }
         "voxel_init" => {
             v.extend(["voxel".into(), "init".into(), need(a, "model")?]);
@@ -1246,6 +1385,15 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             v.extend(["--out".into(), need(a, "out")?]);
             if let Some(n) = i64_arg(a, "frame")? { v.extend(["--frame".into(), n.to_string()]); }
             if let Some(o) = csv_arg(a, "objects")? { v.extend(["--objects".into(), o]); }
+            if bool_arg(a, "sheet", false)? { v.push("--sheet".into()); }
+            if let Some(vs) = csv_arg(a, "views")? { v.extend(["--views".into(), vs]); }
+            if let Some(x) = a.get("cut_z") {
+                let n = x.as_f64().ok_or_else(|| "\"cut_z\" must be a number".to_string())?;
+                v.extend(["--cut-z".into(), n.to_string()]);
+            }
+            if let Some(b) = str_arg(a, "by")? { v.extend(["--by".into(), b]); }
+            if let Some(t) = str_arg(a, "title")? { v.extend(["--title".into(), t]); }
+            if !bool_arg(a, "hidden", true)? { v.push("--no-hidden".into()); }
         }
         "trace" => {
             v.extend(["trace".into(), need(a, "image")?, "--out".into(), need(a, "out")?]);
@@ -1273,7 +1421,7 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
 fn tool_keys(name: &str) -> &'static [&'static str] {
     match name {
         "inspect" => &["scene", "frames", "frame", "object"],
-        "check" => &["scene", "frames", "frame", "profile", "max_tris", "objects", "anim", "target"],
+        "check" => &["scene", "frames", "frame", "profile", "max_tris", "objects", "anim", "target", "rules"],
         "compare" => &["a", "b", "diff"],
         "measure" => &["scene", "frames", "frame", "action", "objects"],
         "look" => &["scene", "frames", "frame", "frames_list", "out", "views", "objects", "size", "max_side", "quality", "strict", "lens"],
@@ -1281,7 +1429,11 @@ fn tool_keys(name: &str) -> &'static [&'static str] {
         "render" => &["scene", "frames", "out", "only", "every", "skip_existing", "threads", "video", "profile", "strict"],
         "snapshot" => &["scene", "out", "width", "height", "samples", "quality", "return_image"],
         "export" => &["scene", "frames", "out", "frame", "quantize", "validate", "target"],
-        "draw" => &["scene", "frames", "frame", "out", "objects"],
+        "draw" => &["scene", "frames", "frame", "out", "objects", "sheet", "views", "cut_z", "by", "title", "hidden"],
+        "qto" => &["scene", "frames", "frame", "by", "density", "out"],
+        "diff" => &["a", "b", "out", "measure"],
+        "clash" => &["scene", "frames", "frame", "a", "b", "clearance", "tolerance", "group_by", "pins", "review", "bcf", "out"],
+        "import" => &["file", "out", "engine", "spaces"],
         "trace" => &["image", "out"],
         "condition" => &["scene", "out", "lods", "hulls", "quantize"],
         "check_level" => &["scene", "reach", "seed"],
@@ -1289,7 +1441,7 @@ fn tool_keys(name: &str) -> &'static [&'static str] {
         "tween" => &["frames", "out", "ease", "favor", "step", "library", "fps", "max_angle", "model", "epochs"],
         "bake_sim" => &["scene", "frames", "out"],
         "edit" => &["spec", "out"],
-        "edit_scene" => &["scene", "patch", "out", "auto_tx", "expected_sync", "check", "look_out", "export_out", "views", "lens", "strict", "quantize"],
+        "edit_scene" => &["scene", "patch", "out", "dry_run", "confirm", "identity", "auto_tx", "expected_sync", "check", "look_out", "export_out", "views", "lens", "strict", "quantize"],
         "voxel_init" => &["model", "name"],
         "voxel_info" => &["model"],
         "voxel_equip" => &["model", "slot", "item"],
@@ -1336,7 +1488,7 @@ fn mime_for_path(p: &str) -> &'static str {
 // ------------------------------------------------------------------ write roots and journal
 
 /// Argument keys that write a file; each value present in them is checked against the write roots.
-const WRITE_ARG_KEYS: &[&str] = &["out", "diff", "video", "frames_out", "look_out", "export_out"];
+const WRITE_ARG_KEYS: &[&str] = &["out", "diff", "video", "frames_out", "look_out", "export_out", "review", "bcf"];
 
 /// `LAMPIAO_ALLOW_WRITES=any` turns the restriction off; a list of paths (`PATH` syntax) replaces the roots.
 fn write_roots() -> Vec<std::path::PathBuf> {
@@ -1386,6 +1538,15 @@ fn enforce_write_roots(name: &str, args: &Map<String, Value>, roots: &[std::path
             }
         }
     }
+    // `clash` with `pins` and no `review` writes review.json next to the scene
+    if name == "clash" && args.get("pins").and_then(|v| v.as_bool()) == Some(true) && args.get("review").is_none() {
+        if let Some(Value::String(scene)) = args.get("scene") {
+            let derived = std::path::Path::new(scene).parent().unwrap_or(std::path::Path::new(".")).join("review.json");
+            if let Err(e) = write_path_allowed(&derived.to_string_lossy(), roots) {
+                return Some(format!("tool \"{name}\": pins write {}: {e}", derived.display()));
+            }
+        }
+    }
     None
 }
 
@@ -1408,7 +1569,9 @@ fn journaled_call(name: &str, args: &Map<String, Value>, read_only: bool, id: &V
 
 fn call_tool(name: &str, args: &Map<String, Value>, read_only: bool) -> Value {
     if read_only {
-        let blocked = !READ_ONLY_TOOLS.contains(&name) || (name == "look" && args.get("out").and_then(|v| v.as_str()).is_some());
+        let writes = ["out", "review", "bcf"].iter().any(|k| args.get(*k).and_then(|v| v.as_str()).is_some())
+            || args.get("pins").and_then(|v| v.as_bool()) == Some(true);
+        let blocked = !READ_ONLY_TOOLS.contains(&name) || (matches!(name, "look" | "qto" | "diff" | "clash") && writes);
         if blocked {
             return text(format!("server in --read-only mode: tool \"{name}\" refused"), true);
         }
@@ -1550,7 +1713,7 @@ fn call_tool(name: &str, args: &Map<String, Value>, read_only: bool) -> Value {
                 Err(e) => text(e, true),
             }
         }
-        "check" | "compare" | "measure" | "stage" | "bake" | "bake_sim" | "edit" | "tween"
+        "check" | "compare" | "qto" | "diff" | "clash" | "import" | "measure" | "stage" | "bake" | "bake_sim" | "edit" | "tween"
         | "draw" | "trace" | "condition" | "check_level"
         | "voxel_init" | "voxel_info" | "voxel_equip" | "voxel_add_cube" | "voxel_add_accessory"
         | "voxel_paint" | "voxel_export" | "voxel_import_bbmodel" => match command_args(name, args) {

@@ -68,7 +68,7 @@ fn shape(sc: &Scene, i: usize) -> Option<(SharedShape, Isometry<f32>)> {
             let sh = SharedShape::convex_hull(&pts).unwrap_or_else(|| SharedShape::ball(radius * s.max_element()));
             (sh, iso(None))
         }
-        Prim::Raw { .. } | Prim::Patch { .. } | Prim::Obj { .. } | Prim::Ply { .. } | Prim::Stl { .. } | Prim::Usda { .. } | Prim::Fbx { .. } => return None,
+        Prim::Raw { .. } | Prim::Patch { .. } | Prim::Obj { .. } | Prim::Ply { .. } | Prim::Stl { .. } | Prim::Usda { .. } | Prim::Fbx { .. } | Prim::Glb { .. } | Prim::Geofunc { .. } => return None,
         Prim::Cyl { r, r2, h, .. } => {
             // rapier's cylinder is along Y; ours is along Z
             let rr = r.max(r2.unwrap_or(*r)) * s.x.max(s.y);

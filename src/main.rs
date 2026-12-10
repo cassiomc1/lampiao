@@ -24,6 +24,9 @@ mod budgets;
 mod cad;
 mod bvh;
 mod compare;
+mod geofunc;
+mod mesh_compare;
+mod params;
 mod commands;
 mod clash;
 mod journal;
@@ -128,7 +131,9 @@ usage:
                       --rules checks IDS-style rules (class, material, props, size, headroom) with failures and coverage
   lampiao compare <a.png|jpg> <b.png|jpg> [--diff out.png]
                       compares two images pixel by pixel: PSNR, maximum difference and differing pixels (--diff writes
-                      an image marking the differing ones in red)
+                      an image marking the differing ones in red); two meshes (.glb/.obj/.ply/.stl/.usd, a GeoFunc .py
+                      or a scene) give Chamfer, F-score@tau, Hausdorff and voxel IoU after normalizing both to a unit
+                      longest side ([--samples 8192] [--tau 0.02] [--res 64, 0 = no IoU] [--absolute] [--seed 0])
   lampiao measure <scene.json> [frames.jsonl] --action bounds|distance|overlaps [--objects a,b] [--frame N]
                       measures bounding boxes, distances between surfaces and overlaps in world space
   lampiao import <file.ifc|.ifczip|.step|.stp|.iges|.igs|.brep> --out <folder> [--engine auto|native|ifcconvert] [--spaces]
@@ -401,8 +406,7 @@ fn edit_scene_cli(args: &[String]) -> anyhow::Result<()> {
     let patch: serde_json::Value = serde_json::from_str(&patch_str).context("edit-scene: invalid patch JSON")?;
     json_merge_patch(&mut base, &patch);
     // validate the resulting JSON against Scene before writing
-    let _: scene::Scene = serde_json::from_value(base.clone())
-        .map_err(|e| anyhow::anyhow!("edit-scene: invalid resulting scene: {}", agent_ux::format_scene_error(&e.to_string())))?;
+    let _: scene::Scene = scene::from_value(base.clone(), None).map_err(|e| anyhow::anyhow!("edit-scene: invalid resulting scene: {e:#}"))?;
     let diff = inspect::diff_scene_json(&before, &base);
     let tok = rehearse::token(&before_txt, &patch, &out_p);
     if dry_run {
@@ -450,8 +454,7 @@ fn check_cli(a: &[String]) -> anyhow::Result<()> {
     let objects = parse_csv_arg(a, "--objects");
     let target = arg(a, "--target");
     if a.iter().any(|x| x == "--anim") {
-        let sc: scene::Scene = serde_json::from_str(&std::fs::read_to_string(sp)?)
-            .map_err(|e| anyhow::anyhow!("{sp}: {}", agent_ux::format_scene_error(&e.to_string())))?;
+        let sc: scene::Scene = scene::read(sp)?;
         let mut frames = match fp {
             Some(f) => scene::load_frames(f)?,
             None => vec![serde_json::from_str::<scene::Frame>(r#"{"f": 1}"#)?],
@@ -890,8 +893,8 @@ fn export(a: &[String]) -> anyhow::Result<()> {
     } else {
         std::fs::read_to_string(sp)?
     };
-    let sc: scene::Scene = serde_json::from_str(&scene_txt)
-        .map_err(|e| anyhow::anyhow!("{sp}: {}", agent_ux::format_scene_error(&e.to_string())))?;
+    let base = if sp == "-" { std::path::Path::new(".") } else { std::path::Path::new(sp).parent().unwrap_or(std::path::Path::new(".")) };
+    let sc: scene::Scene = scene::from_text(&scene_txt, Some(base)).map_err(|e| anyhow::anyhow!("{sp}: {e:#}"))?;
     let unit_s = sc.unit_scale();
     let props_by_name: std::collections::HashMap<String, serde_json::Value> =
         sc.objects.iter().filter_map(|o| o.props.clone().map(|p| (o.name.clone(), p))).collect();
@@ -1018,8 +1021,7 @@ fn render(a: &[String]) -> anyhow::Result<()> {
     // overwrite the production frames pointed to by absolute paths in frames.jsonl)
     let out_force = a.iter().any(|x| x == "--out-force");
 
-    let mut sc: scene::Scene = serde_json::from_str(&std::fs::read_to_string(sp)?)
-        .map_err(|e| anyhow::anyhow!("{sp}: {}", agent_ux::format_scene_error(&e.to_string())))?;
+    let mut sc: scene::Scene = scene::read(sp)?;
     if let Some(ref prof) = profile {
         agent_ux::apply_profile(&mut sc, prof)?;
     }

@@ -22,6 +22,8 @@ class Scene:
     anim: List[Dict[str, Any]] = field(default_factory=list)
     drivers: List[Dict[str, Any]] = field(default_factory=list)
     frames: List[Dict[str, Any]] = field(default_factory=list)
+    # named parameters: {"R": 0.05, "H": "=R*4"}; any "=expr" string in the scene reads them
+    params: Dict[str, Any] = field(default_factory=dict)
 
     def add_material(self, name: str, **props: Any) -> "Scene":
         self.materials[name] = props
@@ -62,6 +64,18 @@ class Scene:
             obj["place"] = place
         if modifiers:
             obj["modifiers"] = modifiers
+        obj.update(extra)
+        self.objects.append(obj)
+        return self
+
+    def add_geofunc(self, name: str, path: str, params: Optional[Dict[str, Any]] = None, mat: Optional[str] = None, **extra: Any) -> "Scene":
+        """A GeoFunc program (.py) as a mesh; params override its module-level constants (needs `pip install geofunc`)."""
+        mesh: Dict[str, Any] = {"prim": "geofunc", "path": path}
+        if params:
+            mesh["params"] = params
+        obj: Dict[str, Any] = {"name": name, "kind": "mesh", "mesh": mesh}
+        if mat:
+            obj["mat"] = mat
         obj.update(extra)
         self.objects.append(obj)
         return self
@@ -144,6 +158,7 @@ class Scene:
             "objects": self.objects,
             "anim": self.anim,
             "drivers": self.drivers,
+            **({"params": self.params} if self.params else {}),
         }
 
     def save(self, directory: str | pathlib.Path) -> Tuple[pathlib.Path, pathlib.Path]:

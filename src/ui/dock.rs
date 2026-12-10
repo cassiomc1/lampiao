@@ -256,7 +256,7 @@ impl DockState {
                 }
                 if ui.button("Apply JSON").clicked() {
                     match serde_json::from_str::<serde_json::Value>(&self.json_buf) {
-                        Ok(val) => match serde_json::from_value::<crate::scene::Scene>(val.clone()) {
+                        Ok(val) => match crate::scene::from_value(val.clone(), None) {
                             Ok(_) => {
                                 doc.push_undo();
                                 doc.root = val;

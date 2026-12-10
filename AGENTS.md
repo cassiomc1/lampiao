@@ -3,7 +3,7 @@
 Lampião is headless-first by default: everything is input file → command → output files + JSON on stderr (an optional
 minimalist dark-theme 3D GUI is available via `--features gui` with `lampiao ui [scene.json]` and hot-reloads changes on disk).
 
-1. `lampiao spec [--topic core|materials|modifiers|anim|physics|render|export|mcp|all]` prints the format (use `--topic core` for ~900 tokens). Use `lampiao doctor` to check GPU/tools, `lampiao init <dir>` to scaffold, `lampiao skills install` to install the bundled `SKILL.md`, and `lampiao watch` for headless hot-reload.
+1. `lampiao spec [--topic core|materials|modifiers|anim|physics|render|export|mcp|plan|all]` prints the format (use `--topic core` for ~900 tokens). Use `lampiao doctor` to check GPU/tools, `lampiao init <dir>` to scaffold, `lampiao skills install` to install the bundled `SKILL.md`, and `lampiao watch` for headless hot-reload.
 2. Build `scene.json` (full scene; supports `units`: `m|cm|mm|in|ft`, `post.look`: `agx_punchy|agx|khronos_neutral`, material `dispersion`, audio-reactive drivers `audio.low/mid/high/energy`, `inertialize(...)`) and `frames.jsonl` (one line per frame, only what changes; changes persist). Typed SDKs in `sdk/python/lampiao.py` and `sdk/ts/lampiao.ts`.
    Write only key poses and let `lampiao tween keys.jsonl --out frames.jsonl` fill the in-betweens (`--library walk.bvh` layers captured motion detail on bone in-betweens: the best-matching clip window, or with `--model mlp` a small neural network trained on the clips). `lampiao commands` lists every subcommand and MCP tool (JSON).
    USD (`.usda`/`.usdc`/`.usdz`) loads as a mesh prim or, with UsdSkel rigs and animations, as `kind: "glb"`; GLB characters take a bone `ragdoll`.
@@ -23,12 +23,16 @@ minimalist dark-theme 3D GUI is available via `--features gui` with `lampiao ui 
    `lampiao draw` for 4-view dimensioned SVG blueprints, `lampiao trace` for PNG→Bezier 2D curves, `lampiao check --anim` for animation lint, and `lampiao check-level`
    for voxel leak/navmesh/A*/LOS checks.
 5. Check results by images (`lampiao look --views iso,front,right,top [--lens pbr|clay|zebra|curvature]` or temporal `--frames 1,8,16 --strict`), not just by exit code. `look` also writes `.lampiao_presence.json` so `lampiao ui` displays Agent Presence Frusta (alongside `review.json` 3D pins and `.lampiao_selection.json`).
-6. BIM/CAD: `.ifc`/`.ifczip`/`.step`/`.stp`/`.iges`/`.brep` go wherever a scene goes (converted and cached; native IFC reader, or
+6. Floor plans: `lampiao plan plan.json --out build` (MCP `plan`; `--example` prints one; `lampiao spec --topic plan`) builds walls
+   with doors/windows, rooms, slabs, pools and stairs from an id-keyed plan, with seamless textured finishes (concrete, wood,
+   paint:<color>, tile, glass, water, brick, stone…), typical floors (`levels.X.repeat`) and ruins (`damage`, `broken`, rubble);
+   writes scene.json + plan.svg with BIM props (qto/draw/.ifc) and, with `"target": "game"`, colliders and door hinges. `--patch` edits one element.
+7. BIM/CAD: `.ifc`/`.ifczip`/`.step`/`.stp`/`.iges`/`.brep` go wherever a scene goes (converted and cached; native IFC reader, or
    IfcConvert / FreeCAD when installed; `lampiao import` keeps the scene), each object carrying `props` (`ifc_class`, `guid`, `storey`,
    `material`, `psets`). Then `lampiao qto` (quantities CSV/XLSX), `diff` (two versions by stable key), `clash` (hard/clearance,
    `review.json` pins, BCF), `check --rules rules.json|.ids` (failures + coverage), `draw --sheet` (A3 plan/section/elevations, hidden
    lines, quantity table), `export --out x.ifc` (IFC4), and `edit-scene --dry-run` → `--confirm <token>` for rehearsed writes.
-7. Compare two images numerically (`lampiao compare a.png b.png [--diff out.png]`: PSNR dB, max channel diff, differing pixels; `--diff` marks the differing pixels in red over a dimmed copy of `a`) instead of eyeballing, e.g. render vs reference. `check` also takes `--target game|unity|mobile|print` (budgets: triangles per object, texture max side, suggested LOD levels — planning defaults, each row states its source).
+8. Compare two images numerically (`lampiao compare a.png b.png [--diff out.png]`: PSNR dB, max channel diff, differing pixels; `--diff` marks the differing pixels in red over a dimmed copy of `a`) instead of eyeballing, e.g. render vs reference. `check` also takes `--target game|unity|mobile|print` (budgets: triangles per object, texture max side, suggested LOD levels — planning defaults, each row states its source).
 
 As an MCP server: `lampiao mcp [--read-only] [--compact]` (stdio) exposes `spec` (with `topic`), `probe`, `doctor`, `presets`, `inspect`, `check`
 (with `--anim`, pairwise contact graph, Euler genus, exact Blow & Binstock inertia, and stability), `measure`, `look` (returns a

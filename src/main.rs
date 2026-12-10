@@ -47,6 +47,8 @@ mod import;
 mod ifc;
 mod ifc_export;
 mod sheet;
+mod plan;
+mod plan_tex;
 mod step21;
 mod inspect;
 mod look;
@@ -133,6 +135,11 @@ usage:
                       props (ifc_class, guid, storey, material, type, psets); IFC geometry is native Rust or
                       IfcConvert (IfcOpenShell) when installed, STEP/IGES go through FreeCAD. Every command also
                       opens these files directly (cached conversion)
+  lampiao plan <plan.json> [--out <folder>] [--patch <JSON|file>] [--level L] [--no-svg] [--strict] | lampiao plan --example
+                      floor plan → 3D: walls (mitred, with doors/windows), rooms (floor/ceiling finishes), slabs, pools,
+                      stairs, typical floors (levels.X.repeat) and ruins (damage + rubble), finishes with seamless
+                      textures (concrete, wood, paint, tile, glass, water, brick, stone…); writes scene.json, frames.jsonl,
+                      meshes, textures and plan.svg, with BIM props and game hints; --patch merge-patches plan.json first
   lampiao qto <scene.json> [frames.jsonl] [--by object|material|ifc_class|storey|<prop>] [--density mat=kg/m3,..] [--out x.csv|x.xlsx|x.json] [--frame N]
                       quantity take-off in metric units: area, closed volume, mass and triangles per group (CSV/XLSX/JSON)
   lampiao clash <scene.json> [frames.jsonl] [--a <selector>] [--b <selector>] [--clearance M] [--tolerance M] [--group-by ifc_class|material|<prop>] [--pins] [--review review.json] [--bcf x.bcfzip] [--out clash.json] [--frame N]
@@ -193,7 +200,7 @@ events on stderr (one JSON per line): load, frame (every 25), warn, done, error"
 
 /// Subcommands the `worker` runs in-process (kept equal to its dispatch by a test in `commands`).
 const WORKER_COMMANDS: &[&str] = &[
-    "render", "look", "export", "check", "measure", "qto", "diff", "clash", "inspect", "stage", "draw", "trace", "condition", "check-level", "edit-scene", "doctor", "commands",
+    "render", "look", "export", "check", "measure", "plan", "qto", "diff", "clash", "inspect", "stage", "draw", "trace", "condition", "check-level", "edit-scene", "doctor", "commands",
 ];
 
 fn arg(a: &[String], k: &str) -> Option<String> {
@@ -224,6 +231,7 @@ fn main() {
         Some("measure") => measure_cli(&a),
         Some("import") => cad::run_import_cli(&a),
         Some("qto") => qto::run_qto_cli(&a),
+        Some("plan") => plan::run_cli(&a),
         Some("clash") => clash::run_cli(&a),
         Some("diff") => qto::run_diff_cli(&a),
         Some("inspect") => inspect_cli(&a),
@@ -342,7 +350,7 @@ fn edit_cli(args: &[String]) -> anyhow::Result<()> {
     sequencer::run_edit(spec, &out)
 }
 
-fn json_merge_patch(target: &mut serde_json::Value, patch: &serde_json::Value) {
+pub(crate) fn json_merge_patch(target: &mut serde_json::Value, patch: &serde_json::Value) {
     if let serde_json::Value::Object(pm) = patch {
         if !target.is_object() {
             *target = serde_json::Value::Object(serde_json::Map::new());
@@ -605,6 +613,7 @@ fn worker_cli() -> anyhow::Result<()> {
             Some("check") => check_cli(&argv),
             Some("measure") => measure_cli(&argv),
             Some("qto") => qto::run_qto_cli(&argv),
+            Some("plan") => plan::run_cli(&argv),
             Some("clash") => clash::run_cli(&argv),
             Some("diff") => qto::run_diff_cli(&argv),
             Some("inspect") => inspect_cli(&argv),

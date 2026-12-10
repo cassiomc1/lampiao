@@ -28,6 +28,7 @@ pub const SPEC_TOPICS: &[&str] = &[
     "render",
     "export",
     "mcp",
+    "plan",
     "all",
 ];
 
@@ -154,6 +155,8 @@ Run: `lampiao mcp [--read-only] [--compact]` (JSON-RPC 2.0 stdio).
 - GUI collaboration: MCP `look`/`render` writes `.lampiao_presence.json` so `lampiao ui` draws Agent Presence Frusta.
 "#;
 
+const SPEC_PLAN: &str = concat!("# Lampião plan spec\n\n", include_str!("../docs/plan_spec.md"));
+
 pub fn get_spec(topic: Option<&str>) -> Result<&'static str> {
     match topic.unwrap_or("all").to_ascii_lowercase().as_str() {
         "core" => Ok(SPEC_CORE),
@@ -164,6 +167,7 @@ pub fn get_spec(topic: Option<&str>) -> Result<&'static str> {
         "render" | "post" => Ok(SPEC_RENDER),
         "export" | "condition" => Ok(SPEC_EXPORT),
         "mcp" | "agent" => Ok(SPEC_MCP),
+        "plan" | "floorplan" | "building" => Ok(SPEC_PLAN),
         "all" | "full" => Ok(include_str!("../docs/FORMATO.md")),
         other => bail!(
             "spec: unknown topic \"{other}\". Fix: use --topic with one of: {}",
@@ -349,7 +353,7 @@ description: Pure-Rust headless 3D modeling, simulation, rendering, mesh conditi
 # Lampião Agent Workflow
 
 1. **Read only the spec topic you need** (saves ~10k tokens):
-   `lampiao spec --topic core` (other topics: `materials`, `modifiers`, `anim`, `physics`, `render`, `export`, `mcp`).
+   `lampiao spec --topic core` (other topics: `materials`, `modifiers`, `anim`, `physics`, `render`, `export`, `mcp`, `plan`).
 2. **Start a project quickly**:
    `lampiao init ./shot --preset product`
 3. **Iterate fast with `--profile previs` and `--strict`**:
@@ -361,7 +365,8 @@ description: Pure-Rust headless 3D modeling, simulation, rendering, mesh conditi
    - Diagnostic visual lenses: `lampiao look scene.json --lens zebra|clay|curvature --out diag.jpg`
    - Final render & MP4: `lampiao render scene.json frames.jsonl --out out --profile final --video out.mp4 --strict`
    - Validated compact GLB / Robotics: `lampiao export scene.json --out asset.glb --quantize --validate` (or `.3mf`, `.usdz`, `.xml` MJCF, `.urdf`, `.tscn`).
-5. **BIM/CAD** (`.ifc`, `.step` work in place of scene.json; `lampiao spec --topic export`):
+5. **Floor plans, buildings, ruins** (`lampiao spec --topic plan`): `lampiao plan --example > plan.json`, edit walls/openings/rooms/pools/finishes, `lampiao plan plan.json --out build` → scene + textures + plan.svg; change one element with `--patch '{"walls":{"w1":{"finish":"brick"}}}'`; `levels.X.repeat` for tall buildings, `damage`/`broken` for ruins; `"target": "game"` adds colliders and door hinges.
+6. **BIM/CAD** (`.ifc`, `.step` work in place of scene.json; `lampiao spec --topic export`):
    - Quantities, versions, clashes: `lampiao qto model.ifc --by ifc_class --out q.xlsx`, `lampiao diff v1.ifc v2.ifc`, `lampiao clash model.ifc --a ifc_class=IfcDuct* --b ifc_class=IfcBeam --clearance 0.05 --pins`
    - Rules and sheets: `lampiao check model.ifc --rules rules.json|spec.ids`, `lampiao draw model.ifc --sheet --cut-z 1.2 --out sheet.svg`
    - Rehearse writes: `lampiao edit-scene scene.json patch.json --dry-run` then `--confirm <token>`; IFC4 out: `lampiao export scene.json --out model.ifc`

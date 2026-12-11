@@ -66,6 +66,10 @@ mod neural_tween;
 mod tube;
 mod sfx;
 mod lipsync;
+mod beats;
+mod textfx;
+mod otio;
+mod review;
 mod shot;
 mod tween;
 mod usd;
@@ -105,13 +109,13 @@ const USAGE: &str = "lampiao — headless 3D renderer (wgpu: Metal/Vulkan) for a
 usage:
   lampiao render <scene.json> <frames.jsonl> --out <folder> [--only A-B] [--every N] [--skip-existing] [--threads N] [--video out.mp4|out.avi|out.y4m] [--strict] [--hash] [--out-force] [--timings report.json]
                       writes fNNNN.jpg, or .png/.exr according to \"format\" in scene.json (jpg, png, png16, exr, exr32)
-  lampiao edit <edit.json> --out <folder>
+  lampiao edit <edit.json> --out <folder> [--otio cut.otio]
                       assembles clips, transitions, SRT subtitles, WAV audio and video without ffmpeg
   lampiao edit-scene <scene.json> --patch <patch.json|JSON> [--out <out.json>] [--dry-run] [--confirm <token>] [--identity <JSON|file>]
                       applies an RFC 7396 JSON Merge Patch (file or inline JSON), validates it and shows the diff;
                       --dry-run rehearses (no write) and returns a token, --confirm <token> writes only if nothing changed
                       since and reads the result back, --identity refuses the edit if a named object is not the expected one
-  lampiao look <scene.json> [frames.jsonl] --out <sheet.jpg> [--views iso,front,right,top] [--frames 1,8,16] [--objects a,b] [--size 384] [--max-side 1280] [--frame N] [--strict]
+  lampiao look <scene.json> [frames.jsonl] --out <sheet.jpg> [--views iso,front,right,top] [--frames 1,8,16 | --sheet 36] [--objects a,b] [--size 384] [--max-side 1280] [--frame N] [--strict]
                       renders several views or temporal frames with labels into a JPEG contact sheet (no ffmpeg)
   lampiao draw <scene.json> [frames.jsonl] --out <blueprint.svg> [--objects a,b] [--frame N]
               [--sheet [--views plan,section:y=V,section:x=V,front,back,left,right,top] [--cut-z H] [--by ifc_class|material|object]
@@ -187,11 +191,17 @@ usage:
   lampiao sfx <whoosh|swish|impact|thud|boom|pop|click|ding|riser|rumble|footstep|blip|list> --out <x.wav> [--seed N] [--pitch P] [--volume V]
                       synthesized sound effect as a 48 kHz WAV (no sample files; same inputs, same samples);
                       audio tracks also take sfx (a preset name), seed and pitch
-  lampiao lipsync [voice.wav] --object <index|name> --out <frames.jsonl> [--text <transcript>|--text-file t.txt] [--lang auto|pt|en] [--scene scene.json] [--start S] [--fps F] [--names autorig|vrm|jaw] [--map aa=Mouth_A,jaw=-] [--blink] [--seed N] [--perform [--head-bone B]] [--expr mouth_smile=0.4] [--into frames.jsonl] [--timeline t.json]
+  lampiao lipsync [voice.wav] --object <index|name> --out <frames.jsonl> [--text <transcript>|--text-file t.txt] [--lang auto|pt|en] [--scene scene.json] [--start S] [--fps F] [--names autorig|vrm|jaw] [--map aa=Mouth_A,jaw=-] [--blink] [--seed N] [--perform [--head-bone B]] [--expr mouth_smile=0.4] [--into frames.jsonl] [--timeline t.json] [--markers words.json]
                       mouth shape keys from a voice WAV and its text (English or Portuguese) as set.<obj>.morph tracks:
                       speech islands from the audio, syllables from the text, blinks and a held expression; --perform adds
                       head nods/sway (object rot or --head-bone), brow_raise and blinks in pauses; warns about shape keys
                       the scene's GLB lacks; --spec lines.json (or --spec-json '<json>') takes several lines or characters
+  lampiao beats <audio.wav> --out <beats.json> [--fps F] [--start S] [--min-gap 0.1] [--sensitivity 1]
+                      onsets (spectral flux), tempo and beat grid of a soundtrack as markers b1.., o1.. in video
+                      seconds; a scene reads them with \"markers_from\" and keys on them (\"@b4\", \"@o12-2\")
+  lampiao note <scene.json> --text \"..\" [--frame N] [--object name] [--at x,y,z]
+                      pins a note to a moment and an object in review.json (lampiao ui shows it; in the UI, select
+                      an object and press C)
   lampiao shot <shots.json> --out <frames.jsonl> [--into frames.jsonl]
                       camera moves as a camera track: static, dolly, orbit, handheld (seeded shake) and dolly_zoom
                       (lens follows the distance, the subject keeps its size); --into merges the cam into existing frames
@@ -238,6 +248,8 @@ fn main() {
         Some("shot") => shot::run_cli(&a),
         Some("sfx") => sfx::run_cli(&a),
         Some("lipsync") => lipsync::run_cli(&a),
+        Some("beats") => beats::run_cli(&a),
+        Some("note") => review::run_note_cli(&a),
         Some("version") | Some("--version") => {
             // BRIDGE: version of the bridge ↔ binary contract (segments, --hash receipt, bridge particles, LAMPIAO_POST/COMPOSITOR)
             println!("{}", serde_json::json!({"version": env!("CARGO_PKG_VERSION"), "git": env!("LAMPIAO_GIT"), "bridge": 4}));
@@ -362,8 +374,17 @@ fn bake_sim_cli(args: &[String]) -> anyhow::Result<()> {
 }
 
 fn edit_cli(args: &[String]) -> anyhow::Result<()> {
-    anyhow::ensure!(args.len() >= 3, "usage: lampiao edit <edit.json> --out <folder>");
+    anyhow::ensure!(args.len() >= 3, "usage: lampiao edit <edit.json> --out <folder> [--otio cut.otio]");
     let spec = &args[2];
+    let otio_out = arg(args, "--otio");
+    if let Some(o) = &otio_out {
+        let v = otio::write(spec, o)?;
+        let tracks = v["tracks"]["children"].as_array().map_or(0, Vec::len);
+        eprintln!("{}", serde_json::json!({"ev": "otio", "out": o, "tracks": tracks}));
+        if arg(args, "--out").is_none() {
+            return Ok(()); // timeline only
+        }
+    }
     let out = arg(args, "--out").unwrap_or_else(|| "edit_out".into());
     sequencer::run_edit(spec, &out)
 }
@@ -464,7 +485,11 @@ fn check_cli(a: &[String]) -> anyhow::Result<()> {
         let sc: scene::Scene = scene::read(sp)?;
         let mut frames = match fp {
             Some(f) => scene::load_frames(f)?,
-            None => vec![serde_json::from_str::<scene::Frame>(r#"{"f": 1}"#)?],
+            None => {
+                // no frames.jsonl: every frame up to the scene's last curve key
+                let last = curves::build(&sc)?.iter().map(|c| c.span().1).fold(1.0f32, f32::max).ceil() as i64;
+                (1..=last).map(|f| serde_json::from_str::<scene::Frame>(&format!(r#"{{"f": {f}}}"#))).collect::<Result<_, _>>()?
+            }
         };
         curves::apply(&sc, &mut frames)?;
         let res = anim::lint_animation(&sc, &frames);
@@ -514,15 +539,46 @@ fn stage_cli(a: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `n` frames spread evenly over the whole take (frames.jsonl numbers, else 1 to the last curve key), for
+/// `look --sheet N`: one still per moment, the film at a glance.
+fn sheet_frames(sp: &str, fp: Option<&str>, n: usize) -> anyhow::Result<Vec<i64>> {
+    // the frames that exist: frames.jsonl's own numbers (gaps and all), else 1..the last curve key
+    let all: Vec<i64> = match fp {
+        Some(f) => {
+            let mut v: Vec<i64> = scene::load_frames(f)?.iter().map(|x| x.f).collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        }
+        None => {
+            let sc = scene::read(sp)?;
+            (1..=curves::build(&sc)?.iter().map(|c| c.span().1).fold(1.0f32, f32::max).ceil() as i64).collect()
+        }
+    };
+    anyhow::ensure!(!all.is_empty(), "look --sheet: no frames");
+    let last = all.len() - 1;
+    let mut out: Vec<i64> = (0..n)
+        .map(|k| all[if n == 1 { 0 } else { (last as f64 * k as f64 / (n - 1) as f64).round() as usize }])
+        .collect();
+    out.dedup();
+    Ok(out)
+}
+
 fn look_cli(a: &[String]) -> anyhow::Result<()> {
     let sp = a.get(2).filter(|x| !x.starts_with("--")).ok_or_else(|| anyhow::anyhow!("look: missing scene.json"))?;
     let fp = a.get(3).filter(|x| !x.starts_with("--")).map(|s| s.as_str());
     let out = arg(a, "--out").ok_or_else(|| anyhow::anyhow!("look: missing --out <sheet.jpg>"))?;
     let frame = arg(a, "--frame").map(|s| s.parse::<i64>().context("--frame")).transpose()?;
-    let frames: Vec<i64> = parse_csv_arg(a, "--frames")
+    let mut frames: Vec<i64> = parse_csv_arg(a, "--frames")
         .into_iter()
         .filter_map(|s| s.parse::<i64>().ok())
         .collect();
+    if let Some(n) = arg(a, "--sheet") {
+        let n: usize = n.parse().context("--sheet")?;
+        anyhow::ensure!(n >= 1, "--sheet: at least 1 frame");
+        anyhow::ensure!(frames.is_empty(), "look: use --frames or --sheet, not both");
+        frames = sheet_frames(sp, fp, n)?;
+    }
     let views = parse_csv_arg(a, "--views");
     let objects = parse_csv_arg(a, "--objects");
     let tile_size = arg(a, "--size").and_then(|s| s.parse().ok()).unwrap_or(384u32);

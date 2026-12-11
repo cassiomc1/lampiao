@@ -298,8 +298,17 @@ pub fn run_look(opts: LookOpts<'_>) -> Result<Value> {
 
     let mut base_frames = match opts.frames_path {
         Some(fp) => scene::load_frames(fp)?,
-        None => vec![serde_json::from_str::<scene::Frame>(r#"{"f": 1}"#)?],
+        // no frames.jsonl: frame 1, or 1..the last frame a temporal sheet asks for (the curves fill them in)
+        None => {
+            let last = opts.frames.iter().copied().max().unwrap_or(1).max(1);
+            (1..=last).map(|f| scene::Frame { f, ..Default::default() }).collect()
+        }
     };
+    if opts.frames_path.is_some() {
+        let have: std::collections::HashSet<i64> = base_frames.iter().map(|f| f.f).collect();
+        let missing: Vec<i64> = opts.frames.iter().copied().filter(|f| !have.contains(f)).collect();
+        anyhow::ensure!(missing.is_empty(), "--frames {missing:?}: not in frames.jsonl");
+    }
     curves::apply(&sc, &mut base_frames)?;
     let n = match opts.frame {
         Some(w) => base_frames

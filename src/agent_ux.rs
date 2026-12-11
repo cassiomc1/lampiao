@@ -103,7 +103,13 @@ const SPEC_ANIM: &str = r#"# Lampião Topic: anim
 - Camera moves: `lampiao shot shots.json --out frames.jsonl [--into frames.jsonl]` writes a cam track from `static`, `dolly`, `orbit`, `handheld` (seeded shake) and `dolly_zoom` shots; drivers also have `noise(x, seed)` for sway.
 - In-betweens: write only key poses, then `lampiao tween keys.jsonl --out frames.jsonl [--ease monotone|catmull|linear|smooth] [--favor F] [--library clips.bvh,... [--model nearest|mlp]]` (library: bone in-betweens take the motion detail of the clips — nearest window, or a small neural network trained on them; keys exact).
 - `drivers`: safe math expressions reading `t`, `f`, object/bone/morph/material props, AND audio FFT bands (`audio.low`, `audio.mid`, `audio.high`, `audio.energy`) + `spring(val, target, stiffness, damping)` + `inertialize(from, to, t, dur)`.
-- Animation Lint: `lampiao check scene.json frames.jsonl --anim` (0-token when clean; checks `QUAT_FLIP`, `LOOP_CLOSURE`, `LOOP_SEAM_VEL`, `FOOT_SLIDE`, `SKIN_COLLAPSE`, swept inter-part collisions).
+- Animation Lint: `lampiao check scene.json frames.jsonl --anim` (0-token when clean; checks `QUAT_FLIP`, `LOOP_CLOSURE`, `LOOP_SEAM_VEL`, `FOOT_SLIDE`, `SKIN_COLLAPSE`, swept inter-part collisions). Motion-craft notes come in `style` and never fail it: `DEAD_HOLD` (15+ still frames between moves), `ABRUPT_START`/`ABRUPT_STOP` (no ease), `LINEAR_MOTION` (8+ frames at one speed), `POP` (one-frame jump), `SYNCED_START` (3+ objects start together); stepped curves (`constant`, `steps`, `hold`) skip the hold/jump rules. Without frames.jsonl it lints every frame up to the last curve key.
+- Motion direction in `anim`: `"interp": "spring"` (key `bounce` 0..0.95, lands exactly on the next key), `"steps"` (key `steps` n), curve `"hold": 2` (on twos), `"targets": ["a","b","c"]` + `"stagger": 3` frames + `"stagger_from": "first|last|center|edges|random"` on a path with `*` (`objects.*.loc`).
+- Markers: `"markers": {"hit": 1.25}` (video seconds, frame 1 = 0 s) and `"markers_from": ["beats.json", "words.json"]`; any key frame takes `"@hit"`, `"@hit+3"`, `"@w4_hello-2"`. `lampiao beats music.wav --out beats.json` (onsets `o1..`, beats `b1..`, BPM) and `lampiao lipsync ... --markers words.json` (one marker per spoken word, `w<n>_<word>`) write them.
+- Kinetic type: a `text` object with `"split": {"preset": "pop|rise|drop|flip|type|none", "start": 1 | "@marker", "stagger": 2, "duration": 10, "from": "first"}` becomes one child object per letter (`<name>_g<k>`), entering one after another.
+- Cartoon motion: object `"squash": {"axis": "z", "amount": 0.04, "impact": 0.06, "max": 1.6}` stretches with speed and squashes on a sudden stop (volume kept); compositor `{"type": "impact", "frames": [25], "hold": 2, "mode": "invert|ink|flash"}` and `{"type": "speed_lines", "from": 27, "to": 34, "count": 72, "every": 2}`.
+- Write-on: `curve_to_mesh` tubes have UV v = 0..1 along their length; a material with `alpha_test` and `alpha` = `uv.y < b` (math `less_than`), with `materials.<m>.nodes.<node>.b` animated 0 → 1, draws the tube on.
+- Review: `look --sheet 36` (36 frames spread over the take); `lampiao note scene.json --text ".." --frame N --object name` (or C in `lampiao ui`) pins a note to a moment in review.json; `lampiao edit edit.json --otio cut.otio` exports the cut as OpenTimelineIO.
 "#;
 
 const SPEC_PHYSICS: &str = r#"# Lampião Topic: physics
@@ -233,8 +239,56 @@ pub fn apply_profile(sc: &mut scene::Scene, profile: &str) -> Result<()> {
 // 3. ACTIONABLE ERRORS ("refusals name the fix")
 // ============================================================================
 
+/// Edit distance between two names in characters (Damerau's optimal string alignment: a swap of two neighbours
+/// counts as one edit).
+pub fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for j in 0..=b.len() {
+        d[0][j] = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let mut v = (d[i - 1][j - 1] + usize::from(a[i - 1] != b[j - 1])).min(d[i - 1][j] + 1).min(d[i][j - 1] + 1);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                v = v.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = v;
+        }
+    }
+    d[a.len()][b.len()]
+}
+
+/// The candidate closest to `name` when it is close enough to be a typo (at most a third of its letters off).
+pub fn closest<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let lower = name.to_lowercase();
+    let (d, best) = candidates.into_iter().map(|c| (edit_distance(&lower, &c.to_lowercase()), c)).min_by_key(|x| x.0)?;
+    (d > 0 && d <= (name.chars().count() / 3).max(1)).then_some(best)
+}
+
+/// "Did you mean" for serde's `unknown field `x`, expected one of `a`, `b`` and `unknown variant` messages.
+fn did_you_mean(raw: &str) -> Option<String> {
+    let what = if raw.contains("unknown field `") { "unknown field `" } else if raw.contains("unknown variant `") { "unknown variant `" } else { return None };
+    let rest = &raw[raw.find(what)? + what.len()..];
+    let bad = &rest[..rest.find('`')?];
+    let exp = &rest[rest.find("expected")?..];
+    let line_end = exp.find(" at line").unwrap_or(exp.len());
+    let cands: Vec<&str> = exp[..line_end].split('`').skip(1).step_by(2).collect();
+    let near = closest(bad, cands.iter().copied())?;
+    let kind = if what.contains("field") { "field" } else { "value" };
+    Some(format!("Fix: did you mean `{near}`? Rename the {kind} `{bad}` to `{near}`."))
+}
+
 pub fn format_scene_error(raw: &str) -> String {
-    let mut hints: Vec<&str> = Vec::new();
+    let mut hints: Vec<String> = Vec::new();
+    if let Some(h) = did_you_mean(raw) {
+        hints.push(h);
+    }
+    let mut hints: Vec<&str> = hints.iter().map(|s| s.as_str()).collect();
     if raw.contains("missing field `width`") || raw.contains("missing field `height`") {
         hints.push("Fix: add \"width\": 960, \"height\": 540 at the root of scene.json.");
     }
@@ -371,8 +425,9 @@ description: Pure-Rust headless 3D modeling, simulation, rendering, mesh conditi
    - Final render & MP4: `lampiao render scene.json frames.jsonl --out out --profile final --video out.mp4 --strict`
    - Validated compact GLB / Robotics: `lampiao export scene.json --out asset.glb --quantize --validate` (or `.3mf`, `.usdz`, `.xml` MJCF, `.urdf`, `.tscn`).
 5. **Floor plans, buildings, ruins** (`lampiao spec --topic plan`): `lampiao plan --example > plan.json`, edit walls/openings/rooms/pools/finishes, `lampiao plan plan.json --out build` → scene + textures + plan.svg; change one element with `--patch '{"walls":{"w1":{"finish":"brick"}}}'`; `levels.X.repeat` for tall buildings, `damage`/`broken` for ruins; `"target": "game"` adds colliders and door hinges.
-6. **Talking characters**: give the voice WAV and its transcript (English or Portuguese) to `lampiao lipsync voice.wav --object face --scene scene.json --text "..." --blink --out frames.jsonl` (MCP `lipsync`; `lines` for dialogue); the character's GLB needs the shape keys `jaw_open` and `viseme_aa|ih|ou|ee|oh` (auto-rig's facial keys, filled from the face by `arp-clone face-shapes` or its Blender "Prepare Face" button, which also opens a closed AI-generated mouth; `--names vrm` for VRM, `--map` to rename). Read the `warn` events: a missing key means a mouth that does not move. Add `--perform` for head and brow motion; `render --video out.mp4` carries the scene's audio.
-7. **BIM/CAD** (`.ifc`, `.step` work in place of scene.json; `lampiao spec --topic export`):
+6. **Direct the motion, then lint it**: key on moments, not numbers — `lampiao beats music.wav --out beats.json` and `lipsync ... --markers words.json`, then `"markers_from"` and keys at `"@b4"` / `"@w3_now"`; ease every spatial move (bezier, `*_out`, `spring`), offset groups with `targets` + `stagger`, keep holds alive (a noise mod), and read the `style` notes of `check --anim` (`LINEAR_MOTION`, `ABRUPT_STOP`, `DEAD_HOLD`, `SYNCED_START`). Look at the whole take with `look --sheet 24`.
+7. **Talking characters**: give the voice WAV and its transcript (English or Portuguese) to `lampiao lipsync voice.wav --object face --scene scene.json --text "..." --blink --out frames.jsonl` (MCP `lipsync`; `lines` for dialogue); the character's GLB needs the shape keys `jaw_open` and `viseme_aa|ih|ou|ee|oh` (auto-rig's facial keys, filled from the face by `arp-clone face-shapes` or its Blender "Prepare Face" button, which also opens a closed AI-generated mouth; `--names vrm` for VRM, `--map` to rename). Read the `warn` events: a missing key means a mouth that does not move. Add `--perform` for head and brow motion; `render --video out.mp4` carries the scene's audio.
+8. **BIM/CAD** (`.ifc`, `.step` work in place of scene.json; `lampiao spec --topic export`):
    - Quantities, versions, clashes: `lampiao qto model.ifc --by ifc_class --out q.xlsx`, `lampiao diff v1.ifc v2.ifc`, `lampiao clash model.ifc --a ifc_class=IfcDuct* --b ifc_class=IfcBeam --clearance 0.05 --pins`
    - Rules and sheets: `lampiao check model.ifc --rules rules.json|spec.ids`, `lampiao draw model.ifc --sheet --cut-z 1.2 --out sheet.svg`
    - Rehearse writes: `lampiao edit-scene scene.json patch.json --dry-run` then `--confirm <token>`; IFC4 out: `lampiao export scene.json --out model.ifc`
@@ -737,6 +792,17 @@ pub fn resolve_blend_if_needed(scene_path: &str) -> Result<(String, Option<Strin
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn unknown_field_suggests_the_closest_name() {
+        let raw = "unknown field `postion`, expected one of `loc`, `position`, `rot` at line 3 column 20";
+        let out = format_scene_error(raw);
+        assert!(out.contains("did you mean `position`"), "{out}");
+        assert!(!format_scene_error("unknown field `zzzzzz`, expected one of `loc`, `rot`").contains("did you mean"));
+        assert_eq!(closest("hti", ["hit", "w1_hello"]), Some("hit"));
+        assert_eq!(edit_distance("kitten", "sitting"), 3);
+    }
+
     use super::*;
 
     #[test]

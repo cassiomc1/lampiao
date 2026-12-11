@@ -365,6 +365,59 @@ motion blur and physics treat it the same. For the same field, **the curve wins*
 - The camera keeps its last value between frames: a curve on `camera.lens` changes only the lens of the camera set
   in frames.jsonl (or the default camera).
 
+#### Motion direction: spring, steps, on twos, stagger, markers
+
+```json
+"markers": {"hit": 1.25, "drop": 3.0},
+"markers_from": ["beats.json", "words.json"],
+"anim": [
+  {"path": "objects.ball.loc", "keys": [[1, [0, 0, 2.5], "quad_in"], ["@hit", [0, 0, 0.35], "spring"], ["@hit+12", [0, 0, 1]]]},
+  {"path": "objects.*.scale", "targets": ["card1", "card2", "card3"], "stagger": 3, "stagger_from": "center",
+   "keys": [[1, [0, 0, 0]], [10, [1, 1, 1], "back_out"]]},
+  {"path": "objects.hero.rot", "hold": 2, "keys": [[1, [0, 0, 0]], [24, [0, 0, 3.14]]]},
+  {"path": "objects.clock.rot", "keys": [{"f": 1, "v": [0, 0, 0], "interp": "steps", "steps": 12}, [48, [0, 0, 6.28]]]}
+]
+```
+
+- `"spring"`: a damped spring from this key to the next; `bounce` per key (0 = critically damped, no overshoot; up to
+  0.95, default 0.3) sets how much it overshoots and rings. It always lands exactly on the next key (the last 15 % of
+  the segment eases onto it), so it can be keyed like any other easing.
+- `"steps"`: `steps` equal jumps between this key and the next (default 4) — a ticking clock, a typed counter.
+- `hold` on a curve: the value is sampled every `hold` frames and held in between (`2` = animating "on twos", the
+  stepped look of drawn animation); it counts from the first key.
+- `targets` + a path with one `*`: the same curve on each target, each one `stagger` frames (fractional allowed) after
+  the one before. `stagger_from`: `first` (default, list order), `last`, `center`, `edges`, `random` (`seed`).
+  `stagger` without `targets`, or a `*` without them, is a load error.
+- Markers name moments in **video seconds** (frame 1 = 0 s, as audio `start` and `lipsync --start`). A key's frame may
+  be `"@name"`, `"@name+6"` or `"@name-2.5"` (offset in frames). `markers_from` reads JSON files relative to the scene
+  (`{"markers": {...}}` or a flat map; the scene's own names win): `lampiao beats` writes beats and onsets,
+  `lampiao lipsync --markers` one marker per spoken word. An unknown marker is an error that lists the known ones.
+  Marker names use letters, digits and `_` (a `+` or `-` after the name is the offset, so a name with one is refused).
+- `"squash"` on an object: `{"axis": "z", "amount": 0.04, "impact": 0.06, "max": 1.6}` stretches it along its speed
+  (`amount` per m/s) and squashes it on a sudden stop (`impact` per m/s of speed lost in one frame, decaying over a few
+  frames), keeping its volume (the other two axes scale by 1/√s), never past `max`. It reads the object's own `loc`
+  each frame (frames.jsonl or curves) and writes its `scale`.
+- Write-on: a `curve_to_mesh` tube's UV v runs 0 → 1 along its length (the end cap last). A graph material with
+  `"alpha_test": true` and `alpha` = `uv.y < b` draws it on as `b` goes 0 → 1:
+  `"nodes": {"c": {"type": "coord"}, "u": {"type": "separate", "vector": "c.uv"}, "cut": {"type": "math", "op": "less_than", "a": "u.y", "b": 0}}, "out": {"alpha": "cut", ...}`
+  with `{"path": "materials.<m>.nodes.cut.b", "keys": [[1, 0], [40, 1.02]], "interp": "linear"}`. In the raster engine
+  graph alpha does not cut shadows: the hidden part still casts one (use `path`, or a light without shadows).
+- Kinetic text: a `text` object with `"split": {"preset": "pop", "start": "@hit", "stagger": 2, "duration": 10,
+  "from": "first", "seed": 0}` becomes an empty that parents one centered single-letter text object per visible
+  character (`<name>_g0`, `<name>_g1`, …; spaces skipped), placed where that letter sits in the whole line. Each letter
+  is hidden until its start and then enters: `pop` (scale 0 → 1, `back_out`), `rise` (from below, `cubic_out`), `drop`
+  (from above, `bounce_out`), `flip` (rotates up from flat), `type` (appears, no motion) or `none` (just the split,
+  for your own curves on `objects.<name>_g*`). Same look as the unsplit text when still (PSNR ≈ 49 dB at 480 px).
+- Motion lint: `lampiao check scene.json [frames.jsonl] --anim` adds `"style"` notes, which never make `ok` false:
+  `DEAD_HOLD` (15+ still frames with motion on both sides), `ABRUPT_START` / `ABRUPT_STOP` (rest ↔ full speed in one
+  frame), `LINEAR_MOTION` (8+ frames at one constant velocity), `POP` (a one-frame jump over 5 cm and 4× its
+  neighbours), `SYNCED_START` (3+ objects start on the same frame); each note carries a `hint`. Objects animated with
+  `constant`, `steps` or `hold` skip the hold, pop and abrupt rules. Without frames.jsonl it checks frames 1 to the last
+  curve key.
+- `lampiao beats <music.wav> --out beats.json [--fps 24] [--start 0] [--min-gap 0.1] [--sensitivity 1]` (MCP `beats`):
+  spectral-flux onsets (`o1`, `o2`, … with `strength`), a tempo between 60 and 200 BPM and a beat grid fitted to them
+  (`b1`, `b2`, …), all as markers in video seconds (`--start` = the audio track's `start`), plus `beat_frames` with `--fps`.
+
 ### drivers
 
 `"drivers"` in `scene.json` evaluates safe mathematical expressions per frame (no I/O) after frame deltas and physics,
@@ -650,7 +703,12 @@ motion in the clips given — there is no pretrained model. The `done` event rep
 
 ### compositor, video & audio
 
-- `"compositor"`: list of post-processing nodes applied in float RGBA after each frame in both engines (`exposure`, `color_balance` lift/gamma/gain, `hue_sat`, `blur` (`radius` px, σ = radius/2: exact separable Gaussian up to 32 px, progressive downsampled above — no radius cap, ~17 ms for radius 200 at 1080p; `glare` uses the same; pixel radii are written for the scene `width` and scale with the rendered width, so `lampiao look` tiles and per-frame `width` covers match the full render), `glare`, `vignette`, `lens_distortion` with chromatic `dispersion`, `sharpen`, `mix_color`, `film_grain` (`amount` ≈ standard deviation in display values, default 0.04, `size` px, `seed`; monochrome, strongest in the mid-tones, a new pattern every frame and the same pattern for the same frame), `halation` (`threshold` 0.7, `strength` 0.25, `radius` 12 px, `tint` [1, 0.28, 0.08]: the red-orange glow film shows around highlights)).
+- `"compositor"`: list of post-processing nodes applied in float RGBA after each frame in both engines (`exposure`, `color_balance` lift/gamma/gain, `hue_sat`, `blur` (`radius` px, σ = radius/2: exact separable Gaussian up to 32 px, progressive downsampled above — no radius cap, ~17 ms for radius 200 at 1080p; `glare` uses the same; pixel radii are written for the scene `width` and scale with the rendered width, so `lampiao look` tiles and per-frame `width` covers match the full render), `glare`, `vignette`, `lens_distortion` with chromatic `dispersion`, `sharpen`, `mix_color`, `film_grain` (`amount` ≈ standard deviation in display values, default 0.04, `size` px, `seed`; monochrome, strongest in the mid-tones, a new pattern every frame and the same pattern for the same frame), `halation` (`threshold` 0.7, `strength` 0.25, `radius` 12 px, `tint` [1, 0.28, 0.08]: the red-orange glow film shows around highlights), `impact` (`frames` [n, …], `hold` 2, `mode` `invert` | `ink` (black frame, bright shapes white) | `flash` (`color`): the one- or two-frame graphic flash of a hit), `speed_lines` (`from`/`to` frames, `center` [0.5, 0.5] in image fractions, `count` 72, `inner` 0.45 (clear radius, fraction of the half-diagonal), `width` 5 px, `color`, `opacity` 0.85, `every` 2 (a new seeded pattern every n frames), `seed`: tapered radial lines towards the center)).
+- Review: `lampiao look scene.json [frames.jsonl] --sheet 36 --out take.jpg` spreads 36 frames evenly over the whole take
+  (frames.jsonl numbers, else 1 to the last curve key, which the curves fill in) — the film on one page; with `--views camera` they are the shot's
+  frames. `lampiao note scene.json --text "slower here" [--frame 42] [--object ball] [--at x,y,z]` pins a note to that
+  moment and object in `review.json` next to the scene (`{"pos", "text", "frame", "object", "source": "note", "status": "open"}`;
+  at the object's scene `loc` by default); in `lampiao ui`, select an object and press C at the frame you mean.
 - `--video <out.mp4|out.avi|out.y4m>` on `lampiao render`: writes pure-Rust MJPEG `.avi` or YUV4MPEG2 `.y4m` video without ffmpeg, or H.264 `.mp4` through ffmpeg. With `"audio"` tracks, the mix is also put into the `.mp4` (AAC, same length as the frames); `.avi`/`.y4m` stay video-only, with `audio.wav` next to the frames. `lampiao edit` does the same for its `video`.
 - `"audio"`: list of audio tracks (`path` WAV PCM 16-bit, `tone_hz`, or `sfx`; `start`, `duration`, `volume`, `pan`, `fade_in`, `fade_out`) mixed to 48 kHz stereo `audio.wav`.
 - `sfx`: a synthesized sound effect, no sample file — `whoosh`, `swish`, `impact`, `thud`, `boom`, `pop`, `click`, `ding`, `riser`,
@@ -687,9 +745,17 @@ motion in the clips given — there is no pretrained model. The `done` event rep
   move; `blink_*` exist as names on auto-rig faces but stay empty until they are sculpted (Prepare Face fills the mouth
   and brows only). `lampiao render` warns the same way for any `morph` name in frames.jsonl the object lacks or has
   empty, and `--strict` makes it an error.
+  `--markers words.json` writes one marker per spoken word (`w1_hello`, `w2_world`, … numbered across all lines in time
+  order, at the word's first syllable) for `markers_from`, so keys can land on words: `"@w2_world"`.
   `--spec lines.json` (or `--spec-json '<json>'`) takes several lines: `{"fps": 24, "scene": "scene.json", "blink":
   true, "perform": true, "head_bone": null, "lines": [{"object": "lia", "audio": "l1.wav", "text": "...", "lang": "pt", "start": 0.5, "expr": {"mouth_smile": 0.3}}]}`.
 - `lampiao edit <edit.json> --out <dir>`: non-linear sequencer with `color`, `image`, `sequence` and `text` clips, `fade_in`/`fade_out`/`wipe` transitions, burned-in `.srt` subtitles, audio mixdown and optional `.avi`/`.y4m`/`.mp4` output (the `.mp4` with the sound).
+  `--otio cut.otio` (with or without `--out`) writes the same cut as an OpenTimelineIO timeline, the interchange format
+  editors import directly or through OTIO adapters: overlapping video clips stacked on V1, V2, … in list order (a later clip goes above the
+  earlier ones it overlaps) with gaps,
+  `sequence` clips as image sequences, `image` as files, `color` as SolidColor generators, `text` as missing media with
+  the text in `metadata.lampiao` (as are fades, wipes and opacity), audio tracks A1, …, and subtitles as markers on V1.
+  Checked with the OpenTimelineIO bundled in Blender 5.3 (read, write round trip, image-sequence URLs).
 - `lampiao edit-scene <scene.json> --patch <patch.json> --out <out.json>`: applies an RFC 7396 JSON Merge Patch to `scene.json` and validates the result against the scene schema.
 - `width`/`height`/`out`: only for this frame (covers). With `format` `jpg`, `out` ending in `.png` writes PNG with alpha;
   with the other formats `out` must end in the format's extension (`.png` for png16, `.exr` for exr).

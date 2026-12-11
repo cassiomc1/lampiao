@@ -37,6 +37,22 @@ pub struct CurveSpec {
     /// modifiers, in order: cycles and noise
     #[serde(default)]
     pub mods: Vec<ModSpec>,
+    /// animate "on N's": the value is read only every N frames from the first key and held in between
+    /// (2 = on twos, the stepped look of hand-drawn animation); 0 or 1 = every frame
+    #[serde(default)]
+    pub hold: u32,
+    /// one curve per target: `path` has a `*` that each name replaces ("objects.*.loc")
+    #[serde(default)]
+    pub targets: Vec<String>,
+    /// frames between one target's keys and the next one's (stagger)
+    #[serde(default)]
+    pub stagger: f32,
+    /// stagger order: "first" (default), "last", "center", "edges" or "random"
+    #[serde(default)]
+    pub stagger_from: Option<String>,
+    /// seed of the "random" order
+    #[serde(default)]
+    pub seed: u32,
 }
 
 fn d_repeat() -> String {
@@ -81,6 +97,26 @@ pub enum ModSpec {
     },
 }
 
+/// Squash and stretch along one of the object's own axes, from its speed: it stretches while moving fast and
+/// squashes for a few frames when it stops short (an impact), keeping its volume (the other two axes scale by
+/// 1/√s). `amount` is the stretch per m/s, `impact` the squash per m/s of speed lost in one frame.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct SquashSpec {
+    /// local axis that stretches: "x", "y" or "z" (default "z")
+    #[serde(default)]
+    pub axis: Option<String>,
+    /// stretch per m/s of speed (default 0.04)
+    #[serde(default)]
+    pub amount: Option<f32>,
+    /// squash per m/s lost in one frame (default 0.06)
+    #[serde(default)]
+    pub impact: Option<f32>,
+    /// largest stretch factor; the smallest squash is its inverse (default 1.6)
+    #[serde(default)]
+    pub max: Option<f32>,
+}
+
 /// Key in object form (explicit handles, easing parameters).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -103,6 +139,12 @@ struct KeySpec {
     amplitude: Option<f32>,
     #[serde(default)]
     period: Option<f32>,
+    /// spring: 0 = critically damped (no overshoot) .. 0.9 = very springy; default 0.3
+    #[serde(default)]
+    bounce: Option<f32>,
+    /// steps: number of equal jumps to the next key; default 4
+    #[serde(default)]
+    steps: Option<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -130,6 +172,10 @@ enum Interp {
     Linear,
     Bezier,
     Ease(Ease, Dir),
+    /// damped spring from this key to the next one, landing exactly on it
+    Spring,
+    /// equal jumps to the next key (CSS `steps(n, end)`)
+    Steps,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Extrap {
@@ -180,6 +226,8 @@ fn parse_interp(s: &str, legacy: bool) -> anyhow::Result<Interp> {
         "constant" => return Ok(Interp::Constant),
         "linear" => return Ok(Interp::Linear),
         "bezier" => return Ok(Interp::Bezier),
+        "spring" => return Ok(Interp::Spring),
+        "steps" => return Ok(Interp::Steps),
         _ => {}
     }
     let (name, dir) = if let Some(n) = s.strip_suffix("_in_out") {
@@ -192,7 +240,7 @@ fn parse_interp(s: &str, legacy: bool) -> anyhow::Result<Interp> {
         (s, None)
     };
     let e = EASES.iter().find(|e| e.0 == name).map(|e| e.1).ok_or_else(|| {
-        anyhow!("interpolation \"{s}\" (use constant, linear, bezier or <easing>[_in|_out|_in_out] with easing in {:?})", EASES.iter().map(|e| e.0).collect::<Vec<_>>())
+        anyhow!("interpolation \"{s}\" (use constant, linear, bezier, spring, steps or <easing>[_in|_out|_in_out] with easing in {:?})", EASES.iter().map(|e| e.0).collect::<Vec<_>>())
     })?;
     // no suffix: Blender's "Automatic Easing" (out for back/bounce/elastic, in for the others);
     // old Lampião used in-out for the others
@@ -380,6 +428,8 @@ struct Bez {
     back: f32,
     amp: f32,
     per: f32,
+    bounce: f32,
+    steps: u32,
 }
 
 /// Validated curve: one channel of keys per value component.
@@ -390,6 +440,8 @@ pub struct Curve {
     extrap: Extrap,
     mods: Vec<Mod>,
     legacy: bool,
+    /// read every N frames from the first key (0/1 = every frame)
+    hold: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -536,6 +588,110 @@ fn parse_target(sc: &Scene, path: &str) -> anyhow::Result<Target> {
     }
 }
 
+/// A key's frame: a number, or a marker `"@name"` / `"@name+6"` / `"@name-2.5"` (frames after/before it).
+/// A marker holds video seconds (frame 1 is second 0, as for audio and `lipsync`), so its frame is `1 + s × fps`.
+fn frame_num(sc: &Scene, v: &Value) -> anyhow::Result<f32> {
+    let Some(txt) = v.as_str() else { return num(v) };
+    let Some(m) = txt.strip_prefix('@') else { bail!("frame \"{txt}\": use a number or a marker \"@name\" (\"@name+6\" = 6 frames later)") };
+    let (name, off) = match m.find(['+', '-']) {
+        Some(p) => {
+            let o: f32 = m[p..].trim().parse().map_err(|_| anyhow!("frame \"{txt}\": the offset after the marker name must be a number of frames"))?;
+            (m[..p].trim(), o)
+        }
+        None => (m.trim(), 0.0),
+    };
+    let s = sc.markers.get(name).copied().ok_or_else(|| {
+        let mut known: Vec<&str> = sc.markers.keys().map(|k| k.as_str()).collect();
+        known.sort();
+        let near = crate::agent_ux::closest(name, known.iter().copied());
+        let hint = near.map(|n| format!(" Did you mean \"@{n}\"?")).unwrap_or_default();
+        let list = if known.is_empty() { "the scene has no `markers`".to_string() } else { format!("known: {}", known.iter().take(12).cloned().collect::<Vec<_>>().join(", ")) };
+        anyhow!("unknown marker \"@{name}\" ({list}).{hint}")
+    })?;
+    let x = 1.0 + s * sc.fps + off;
+    ensure!(x.is_finite(), "frame \"{txt}\" is not finite");
+    Ok(x)
+}
+
+/// Damped spring response from 0 to 1 over a segment (`u` 0..1): `bounce` 0 is critically damped, higher values
+/// overshoot and ring (at most 4 swings), and the last 15 % blends onto 1 so the curve lands exactly on the next key.
+fn spring_ease(u: f32, bounce: f32) -> f32 {
+    let u = u.clamp(0.0, 1.0) as f64;
+    let z = (1.0 - bounce as f64).clamp(0.05, 1.0);
+    // decay to 0.1 % by the end of the segment, but never more than 4 swings
+    let mut w = 6.9 / z;
+    if z < 1.0 {
+        let wd_max = 4.0 * std::f64::consts::TAU;
+        w = w.min(wd_max / (1.0 - z * z).sqrt());
+    }
+    let x = if z >= 0.999 {
+        1.0 - (-w * u).exp() * (1.0 + w * u)
+    } else {
+        let wd = w * (1.0 - z * z).sqrt();
+        1.0 - (-z * w * u).exp() * ((wd * u).cos() + z * w / wd * (wd * u).sin())
+    };
+    let b = ((u - 0.85) / 0.15).clamp(0.0, 1.0);
+    let b = b * b * (3.0 - 2.0 * b);
+    (x * (1.0 - b) + b) as f32
+}
+
+/// Order of each of `n` targets in a stagger (0 = first to move): `from` is "first" (default), "last", "center",
+/// "edges" or "random" (seeded).
+pub fn stagger_ranks(n: usize, from: Option<&str>, seed: u32) -> anyhow::Result<Vec<f32>> {
+    Ok(match from.unwrap_or("first") {
+        "first" => (0..n).map(|i| i as f32).collect(),
+        "last" => (0..n).map(|i| (n - 1 - i) as f32).collect(),
+        "center" => (0..n).map(|i| (i as f32 - (n - 1) as f32 / 2.0).abs()).collect(),
+        "edges" => (0..n).map(|i| (n - 1) as f32 / 2.0 - (i as f32 - (n - 1) as f32 / 2.0).abs()).collect(),
+        "random" => {
+            // seeded shuffle (xorshift), the same on every machine
+            let mut order: Vec<usize> = (0..n).collect();
+            let mut st = (seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            for j in (1..n).rev() {
+                st ^= st << 13;
+                st ^= st >> 7;
+                st ^= st << 17;
+                order.swap(j, (st % (j as u64 + 1)) as usize);
+            }
+            let mut r = vec![0.0; n];
+            for (k, &t) in order.iter().enumerate() {
+                r[t] = k as f32;
+            }
+            r
+        }
+        o => bail!("stagger_from \"{o}\" (use first, last, center, edges or random)"),
+    })
+}
+
+/// The scene's curves, ready to evaluate: each `anim` entry, one per target when it has `targets` (stagger).
+pub fn build(sc: &Scene) -> anyhow::Result<Vec<Curve>> {
+    let mut out = Vec::new();
+    for (i, s) in sc.anim.iter().enumerate() {
+        let ctx = || format!("anim[{i}] (\"{}\")", s.path);
+        if s.targets.is_empty() {
+            ensure!(s.stagger == 0.0 && s.stagger_from.is_none(), "{}: stagger needs `targets`", ctx());
+            ensure!(!s.path.contains('*'), "{}: a path with `*` needs `targets` (the names that replace it)", ctx());
+            out.push(Curve::parse(sc, s).with_context(ctx)?);
+            continue;
+        }
+        ensure!(s.path.matches('*').count() == 1, "{}: with `targets`, the path needs one `*` (\"objects.*.loc\")", ctx());
+        ensure!(s.stagger.is_finite(), "{}: stagger must be a number of frames", ctx());
+        let n = s.targets.len();
+        let rank = stagger_ranks(n, s.stagger_from.as_deref(), s.seed).with_context(ctx)?;
+        for (t, name) in s.targets.iter().enumerate() {
+            let mut one = s.clone();
+            one.path = s.path.replace('*', name);
+            one.targets.clear();
+            one.stagger = 0.0;
+            one.stagger_from = None;
+            let mut c = Curve::parse(sc, &one).with_context(|| format!("{} target \"{name}\"", ctx()))?;
+            c.shift(rank[t] * s.stagger);
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
 fn num(v: &Value) -> anyhow::Result<f32> {
     let x = v.as_f64().ok_or_else(|| anyhow!("expected a number, got {v}"))? as f32;
     ensure!(x.is_finite(), "invalid number {v}");
@@ -573,6 +729,8 @@ struct RawKey {
     back: f32,
     amp: f32,
     per: f32,
+    bounce: f32,
+    steps: u32,
 }
 
 impl Curve {
@@ -637,10 +795,10 @@ impl Curve {
         };
         let mut ks: Vec<RawKey> = Vec::new();
         for (i, k) in s.keys.iter().enumerate() {
-            let mut rk = RawKey { x: 0.0, y: vec![], ip: def, lt: defh, rt: defh, l: None, r: None, back: 1.70158, amp: 0.8, per: 4.1 };
+            let mut rk = RawKey { x: 0.0, y: vec![], ip: def, lt: defh, rt: defh, l: None, r: None, back: 1.70158, amp: 0.8, per: 4.1, bounce: 0.3, steps: 4 };
             if k.is_object() {
                 let ksp: KeySpec = serde_json::from_value(k.clone()).with_context(|| format!("key {i}"))?;
-                rk.x = num(&ksp.f).with_context(|| format!("key {i}: f"))?;
+                rk.x = frame_num(sc, &ksp.f).with_context(|| format!("key {i}: f"))?;
                 rk.y = val(&ksp.v, i)?;
                 if let Some(t) = &ksp.interp {
                     rk.ip = parse_interp(t, legacy).with_context(|| format!("key {i}"))?;
@@ -671,12 +829,20 @@ impl Curve {
                 rk.back = ksp.back.unwrap_or(rk.back);
                 rk.amp = ksp.amplitude.unwrap_or(rk.amp);
                 rk.per = ksp.period.unwrap_or(rk.per);
+                if let Some(b) = ksp.bounce {
+                    ensure!(b.is_finite() && (0.0..=0.95).contains(&b), "key {i}: bounce goes from 0 to 0.95 ({b})");
+                    rk.bounce = b;
+                }
+                if let Some(n) = ksp.steps {
+                    ensure!(n >= 1, "key {i}: steps must be at least 1");
+                    rk.steps = n;
+                }
             } else {
                 let a = k
                     .as_array()
                     .filter(|a| a.len() == 2 || a.len() == 3)
                     .ok_or_else(|| anyhow!("key {i}: use [frame, value], [frame, value, \"interp\"] or {{\"f\": frame, \"v\": value, …}}"))?;
-                rk.x = num(&a[0]).with_context(|| format!("key {i}: frame"))?;
+                rk.x = frame_num(sc, &a[0]).with_context(|| format!("key {i}: frame"))?;
                 rk.y = val(&a[1], i)?;
                 match a.get(2) {
                     None => {}
@@ -713,18 +879,48 @@ impl Curve {
                         back: r.back,
                         amp: r.amp,
                         per: r.per,
+                        bounce: r.bounce,
+                        steps: r.steps,
                     })
                     .collect();
                 handles(&mut k, smooth, extrap == Extrap::Constant, cyc);
                 k
             })
             .collect();
-        Ok(Curve { target, ch, extrap, mods, legacy })
+        Ok(Curve { target, ch, extrap, mods, legacy, hold: s.hold })
     }
 
     /// Value at (fractional) frame `f`.
     pub fn eval(&self, f: f32) -> Vec<f32> {
+        let f = if self.hold > 1 {
+            let f0 = self.ch[0][0].x;
+            let n = self.hold as f32;
+            f0 + ((f - f0 + 1e-3) / n).floor() * n
+        } else {
+            f
+        };
         self.ch.iter().map(|k| self.eval_ch(k, f)).collect()
+    }
+
+    /// First and last key frame.
+    pub fn span(&self) -> (f32, f32) {
+        let a = self.ch.iter().map(|k| k[0].x).fold(f32::MAX, f32::min);
+        let z = self.ch.iter().map(|k| k[k.len() - 1].x).fold(f32::MIN, f32::max);
+        (a, z)
+    }
+
+    /// Moves every key, handle and noise phase `df` frames later (stagger).
+    fn shift(&mut self, df: f32) {
+        for k in self.ch.iter_mut().flatten() {
+            k.x += df;
+            k.l[0] += df;
+            k.r[0] += df;
+        }
+        for m in &mut self.mods {
+            if let Mod::Noise { offset, .. } = m {
+                *offset += df;
+            }
+        }
     }
 
     fn eval_ch(&self, k: &[Bez], f: f32) -> f32 {
@@ -793,6 +989,8 @@ impl Curve {
                 }
             }
             Interp::Bezier => bezier(a, b, f),
+            Interp::Spring => a.y + (b.y - a.y) * spring_ease((f - a.x) / h, a.bounce),
+            Interp::Steps => a.y + (b.y - a.y) * ((f - a.x) / h * a.steps as f32).floor().min(a.steps as f32) / a.steps as f32,
         }
     }
 }
@@ -1439,15 +1637,67 @@ fn v3(v: &[f32]) -> [f32; 3] {
 
 /// Evaluates the scene curves at each frame and writes the values into the frames (the curve wins over frames.jsonl).
 pub fn apply(sc: &Scene, frames: &mut [Frame]) -> anyhow::Result<()> {
+    apply_curves(sc, frames)?;
+    apply_squash(sc, frames)
+}
+
+/// Writes each `squash` object's scale per frame from its motion (after the curves, so they drive it).
+fn apply_squash(sc: &Scene, frames: &mut [Frame]) -> anyhow::Result<()> {
+    for (i, o) in sc.objects.iter().enumerate() {
+        let Some(q) = &o.squash else { continue };
+        let ax = match q.axis.as_deref().unwrap_or("z") {
+            "x" => 0,
+            "y" => 1,
+            "z" => 2,
+            a => bail!("object \"{}\": squash axis \"{a}\" (use x, y or z)", o.name),
+        };
+        let amount = q.amount.unwrap_or(0.04);
+        let impact = q.impact.unwrap_or(0.06);
+        let max = q.max.unwrap_or(1.6);
+        ensure!(amount >= 0.0 && impact >= 0.0 && max >= 1.0 && max.is_finite(), "object \"{}\": squash amount/impact >= 0 and max >= 1", o.name);
+        let key = i.to_string();
+        let (mut loc, mut base) = (o.loc, o.scale);
+        let mut prev: Option<([f32; 3], f32)> = None; // previous location and time
+        let (mut v_prev, mut s_prev, mut imp) = (0.0f32, 1.0f32, 0.0f32);
+        for fr in frames.iter_mut() {
+            let t = fr.t.unwrap_or(fr.f as f32 / sc.fps);
+            let d = fr.set.get(&key).or_else(|| fr.set.get(&o.name));
+            if let Some(l) = d.and_then(|d| d.loc) {
+                loc = l;
+            }
+            if let Some(sv) = d.and_then(|d| d.scale) {
+                base = sv;
+            }
+            let v = match prev {
+                Some((p, tp)) if t > tp => {
+                    let dl = [loc[0] - p[0], loc[1] - p[1], loc[2] - p[2]];
+                    (dl[0] * dl[0] + dl[1] * dl[1] + dl[2] * dl[2]).sqrt() / (t - tp)
+                }
+                _ => 0.0,
+            };
+            // an impact squashes at once and recovers over a few frames
+            imp = (imp * 0.45).max(impact * (v_prev - v).max(0.0));
+            let target = (1.0 + amount * v - imp).clamp(1.0 / max, max);
+            // stretch eases in; a squash lands on the frame of the impact
+            let s = if target < s_prev && imp > 0.0 { target } else { s_prev + (target - s_prev) * 0.6 };
+            let side = 1.0 / s.sqrt();
+            let mut sc3 = [base[0] * side, base[1] * side, base[2] * side];
+            sc3[ax] = base[ax] * s;
+            let dd = if fr.set.contains_key(&o.name) && !fr.set.contains_key(&key) { o.name.clone() } else { key.clone() };
+            fr.set.entry(dd).or_default().scale = Some(sc3);
+            prev = Some((loc, t));
+            v_prev = v;
+            s_prev = s;
+        }
+    }
+    Ok(())
+}
+
+fn apply_curves(sc: &Scene, frames: &mut [Frame]) -> anyhow::Result<()> {
     if sc.anim.is_empty() {
         return Ok(());
     }
-    let curves: Vec<Curve> = sc
-        .anim
-        .iter()
-        .enumerate()
-        .map(|(i, s)| Curve::parse(sc, s).with_context(|| format!("anim[{i}] (\"{}\")", s.path)))
-        .collect::<anyhow::Result<_>>()?;
+    let curves = build(sc)?;
     let has_cam = curves.iter().any(|c| matches!(c.target, Target::Cam(_)));
     let mut cam: Option<Cam> = None; // camera that persists between frames (as in World)
     for fr in frames.iter_mut() {
@@ -1735,7 +1985,7 @@ mod tests {
             for d in [Dir::In, Dir::Out, Dir::InOut] {
                 assert!(ease_legacy(*e, d, 0.0).abs() < 1e-4, "{e:?} {d:?} at 0");
                 assert!((ease_legacy(*e, d, 1.0) - 1.0).abs() < 1e-4, "{e:?} {d:?} at 1");
-                let k = Bez { x: 0.0, y: 0.0, l: [0.0; 2], r: [0.0; 2], lt: HType::Free, rt: HType::Free, ip: Interp::Linear, back: 1.70158, amp: 0.8, per: 4.1 };
+                let k = Bez { x: 0.0, y: 0.0, l: [0.0; 2], r: [0.0; 2], lt: HType::Free, rt: HType::Free, ip: Interp::Linear, back: 1.70158, amp: 0.8, per: 4.1, bounce: 0.3, steps: 4 };
                 assert!(ease_bl(*e, d, 0.0, 2.0, 3.0, 10.0, &k) - 2.0 < 1e-6 && (ease_bl(*e, d, 10.0, 2.0, 3.0, 10.0, &k) - 5.0).abs() < 1e-6, "{e:?} {d:?}");
             }
         }
@@ -1779,5 +2029,96 @@ mod tests {
         let c = fr[1].cam.as_ref().unwrap();
         assert_eq!((c.pos, c.lens), ([1.0, 2.0, 3.0], 44.0));
         assert_eq!(fr[1].mat["m"].rough, Some(1.0));
+    }
+
+    #[test]
+    fn spring_lands_on_keys_and_bounce_overshoots() {
+        let c = curve(r#"{"path": "objects.c.energy", "keys": [{"f": 0, "v": 0, "interp": "spring", "bounce": 0.5}, [24, 10]]}"#);
+        assert_eq!(c.eval(0.0)[0], 0.0);
+        assert!((c.eval(24.0)[0] - 10.0).abs() < 1e-5);
+        let peak = (0..=240).map(|i| c.eval(i as f32 * 0.1)[0]).fold(f32::MIN, f32::max);
+        assert!(peak > 10.5, "springy: overshoots ({peak})");
+        let c = curve(r#"{"path": "objects.c.energy", "keys": [{"f": 0, "v": 0, "interp": "spring", "bounce": 0}, [24, 10]]}"#);
+        let vals: Vec<f32> = (0..=240).map(|i| c.eval(i as f32 * 0.1)[0]).collect();
+        assert!(vals.iter().all(|v| *v <= 10.0 + 1e-4), "critically damped: no overshoot");
+        assert!(vals.windows(2).all(|w| w[1] >= w[0] - 1e-5), "critically damped: monotone");
+        assert!(err(r#"{"path": "objects.c.energy", "keys": [{"f": 0, "v": 0, "interp": "spring", "bounce": 2}, [24, 10]]}"#).contains("bounce"));
+    }
+
+    #[test]
+    fn steps_and_hold_make_stepped_motion() {
+        let c = curve(r#"{"path": "objects.c.energy", "keys": [{"f": 0, "v": 0, "interp": "steps", "steps": 4}, [8, 8]]}"#);
+        let v: Vec<f32> = (0..=8).map(|f| c.eval(f as f32)[0]).collect();
+        assert_eq!(v, vec![0.0, 0.0, 2.0, 2.0, 4.0, 4.0, 6.0, 6.0, 8.0]);
+        // on twos: every other frame repeats the one before
+        let c = curve(r#"{"path": "objects.c.energy", "keys": [[1, 0], [9, 8]], "interp": "linear", "hold": 2}"#);
+        let v: Vec<f32> = (1..=9).map(|f| c.eval(f as f32)[0]).collect();
+        assert_eq!(v, vec![0.0, 0.0, 2.0, 2.0, 4.0, 4.0, 6.0, 6.0, 8.0]);
+    }
+
+    #[test]
+    fn stagger_offsets_each_target() {
+        let sc: Scene = serde_json::from_str(
+            r#"{"width": 8, "height": 8, "fps": 24,
+               "objects": [{"name": "a", "kind": "empty"}, {"name": "b", "kind": "empty"}, {"name": "c", "kind": "empty"}],
+               "anim": [{"path": "objects.*.energy", "targets": ["a", "b", "c"], "stagger": 3,
+                         "keys": [[1, 0], [11, 10]], "interp": "linear"}]}"#,
+        )
+        .unwrap();
+        let cs = build(&sc).unwrap();
+        assert_eq!(cs.len(), 3);
+        assert_eq!([cs[0].eval(6.0)[0], cs[1].eval(6.0)[0], cs[2].eval(6.0)[0]], [5.0, 2.0, 0.0]);
+        let mut sc2 = sc.clone();
+        sc2.anim[0].stagger_from = Some("last".into());
+        let cs = build(&sc2).unwrap();
+        assert_eq!([cs[0].eval(7.0)[0], cs[2].eval(7.0)[0]], [0.0, 6.0]);
+        sc2.anim[0].stagger_from = Some("center".into());
+        let cs = build(&sc2).unwrap();
+        assert_eq!([cs[0].eval(7.0)[0], cs[1].eval(7.0)[0], cs[2].eval(7.0)[0]], [3.0, 6.0, 3.0]);
+        sc2.anim[0].stagger_from = Some("random".into());
+        let a: Vec<f32> = build(&sc2).unwrap().iter().map(|c| c.eval(7.0)[0]).collect();
+        let b: Vec<f32> = build(&sc2).unwrap().iter().map(|c| c.eval(7.0)[0]).collect();
+        assert_eq!(a, b, "random order is seeded");
+        let mut sorted = a.clone();
+        sorted.sort_by(f32::total_cmp);
+        assert_eq!(sorted, vec![0.0, 3.0, 6.0]);
+        sc2.anim[0].targets.clear();
+        assert!(format!("{:#}", build(&sc2).unwrap_err()).contains("targets"));
+    }
+
+    #[test]
+    fn markers_name_key_frames() {
+        let sc: Scene = serde_json::from_str(
+            r#"{"width": 8, "height": 8, "fps": 24, "markers": {"hit": 1.0, "w2_hello": 0.5},
+               "objects": [{"name": "c", "kind": "empty"}],
+               "anim": [{"path": "objects.c.energy", "keys": [["@w2_hello", 0], ["@hit-2", 5], ["@hit+4.5", 9]], "interp": "linear"}]}"#,
+        )
+        .unwrap();
+        let cs = build(&sc).unwrap();
+        // video second s is frame 1 + s * fps
+        assert_eq!(cs[0].eval(13.0)[0], 0.0);
+        assert_eq!(cs[0].eval(23.0)[0], 5.0);
+        assert_eq!(cs[0].eval(29.5)[0], 9.0);
+        let mut bad = sc.clone();
+        bad.anim[0].keys[0] = serde_json::json!(["@hti", 0]);
+        let e = format!("{:#}", build(&bad).unwrap_err());
+        assert!(e.contains("unknown marker") && e.contains("@hit"), "{e}");
+    }
+
+    #[test]
+    fn squash_stretches_with_speed_and_squashes_on_impact() {
+        let sc: Scene = serde_json::from_str(
+            r#"{"width": 8, "height": 8, "fps": 24, "objects": [{"name": "ball", "kind": "empty", "squash": {"axis": "z", "amount": 0.1, "impact": 0.2}}],
+               "anim": [{"path": "objects.ball.loc", "keys": [[1, [0, 0, 2]], [9, [0, 0, 0]], [20, [0, 0, 0]]], "interp": "quad_in"}]}"#,
+        )
+        .unwrap();
+        let mut fr: Vec<Frame> = (1..=20).map(|f| serde_json::from_str(&format!(r#"{{"f": {f}}}"#)).unwrap()).collect();
+        apply(&sc, &mut fr).unwrap();
+        let s = |f: usize| fr[f - 1].set["0"].scale.unwrap();
+        assert!(s(8)[2] > 1.1, "falling fast: stretched {:?}", s(8));
+        assert!(s(10)[2] < 1.0, "just landed: squashed {:?}", s(10));
+        let v = s(10);
+        assert!((v[0] * v[1] * v[2] - 1.0).abs() < 1e-4, "volume kept");
+        assert!((s(20)[2] - 1.0).abs() < 0.01, "settles back {:?}", s(20));
     }
 }

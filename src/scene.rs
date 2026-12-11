@@ -59,6 +59,12 @@ pub struct Scene {
     /// animation curves (F-Curves): target + keys over time, evaluated before rendering (src/curves.rs)
     #[serde(default)]
     pub anim: Vec<crate::curves::CurveSpec>,
+    /// named moments in video seconds (frame 1 = 0 s); `anim` keys take `"@name"` / `"@name+6"` as their frame
+    #[serde(default)]
+    pub markers: HashMap<String, f32>,
+    /// marker files merged into `markers` (from `lampiao beats` or `lampiao lipsync --markers`), relative to the scene
+    #[serde(default)]
+    pub markers_from: Vec<String>,
     /// drivers: math expressions evaluated per frame (src/drivers.rs)
     #[serde(default)]
     pub drivers: Vec<crate::drivers::DriverSpec>,
@@ -670,6 +676,12 @@ pub struct Object {
     /// `inspect`, written to `aov_ids.json`, matched by `check --rules`, grouped by `qto` and kept by the IFC export
     #[serde(default)]
     pub props: Option<serde_json::Value>,
+    /// squash and stretch from the object's own motion (`anim` curves and frames.jsonl, not physics)
+    #[serde(default)]
+    pub squash: Option<crate::curves::SquashSpec>,
+    /// text only: one object per letter (children of this one), with an optional staggered entrance
+    #[serde(default)]
+    pub split: Option<crate::textfx::SplitSpec>,
     #[serde(flatten)]
     pub kind: Kind,
 }
@@ -1012,7 +1024,9 @@ pub fn read(path: &str) -> anyhow::Result<Scene> {
 pub fn from_text(txt: &str, base: Option<&std::path::Path>) -> anyhow::Result<Scene> {
     if !crate::params::needed(txt) {
         // the direct path keeps serde's line and column in errors
-        return serde_json::from_str(txt).map_err(|e| anyhow::anyhow!("{}", crate::agent_ux::format_scene_error(&e.to_string())));
+        let mut sc: Scene = serde_json::from_str(txt).map_err(|e| anyhow::anyhow!("{}", crate::agent_ux::format_scene_error(&e.to_string())))?;
+        finish(&mut sc, base)?;
+        return Ok(sc);
     }
     let v: serde_json::Value = serde_json::from_str(txt).map_err(|e| anyhow::anyhow!("{}", crate::agent_ux::format_scene_error(&e.to_string())))?;
     from_value(v, base)
@@ -1021,7 +1035,36 @@ pub fn from_text(txt: &str, base: Option<&std::path::Path>) -> anyhow::Result<Sc
 /// A scene from a JSON document (see `read`).
 pub fn from_value(mut v: serde_json::Value, base: Option<&std::path::Path>) -> anyhow::Result<Scene> {
     crate::params::prepare(&mut v, base)?;
-    serde_json::from_value(v).map_err(|e| anyhow::anyhow!("{}", crate::agent_ux::format_scene_error(&e.to_string())))
+    let mut sc: Scene = serde_json::from_value(v).map_err(|e| anyhow::anyhow!("{}", crate::agent_ux::format_scene_error(&e.to_string())))?;
+    finish(&mut sc, base)?;
+    Ok(sc)
+}
+
+/// What every read scene gets after parsing: marker files merged and split text expanded into letters.
+pub fn finish(sc: &mut Scene, base: Option<&std::path::Path>) -> anyhow::Result<()> {
+    load_markers(sc, base)?;
+    crate::textfx::expand_split(sc, base)
+}
+
+/// Merges `markers_from` files into `markers` (names already in the scene win). A file is `{"markers": {..}}` (what
+/// `lampiao beats` and `lampiao lipsync --markers` write) or a flat `{"name": seconds}` object.
+pub fn load_markers(sc: &mut Scene, base: Option<&std::path::Path>) -> anyhow::Result<()> {
+    for f in std::mem::take(&mut sc.markers_from) {
+        let p = std::path::Path::new(&f);
+        let p = match base {
+            Some(b) if p.is_relative() => b.join(p),
+            _ => p.to_path_buf(),
+        };
+        let txt = std::fs::read_to_string(&p).map_err(|e| anyhow::anyhow!("markers_from \"{f}\": {e}"))?;
+        let v: serde_json::Value = serde_json::from_str(&txt).map_err(|e| anyhow::anyhow!("markers_from \"{f}\": {e}"))?;
+        let m = v.get("markers").unwrap_or(&v);
+        let m = m.as_object().ok_or_else(|| anyhow::anyhow!("markers_from \"{f}\": expected {{\"markers\": {{\"name\": seconds}}}}"))?;
+        for (k, s) in m {
+            let s = s.as_f64().filter(|s| s.is_finite()).ok_or_else(|| anyhow::anyhow!("markers_from \"{f}\": marker \"{k}\" must be seconds"))?;
+            sc.markers.entry(k.clone()).or_insert(s as f32);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

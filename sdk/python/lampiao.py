@@ -24,6 +24,12 @@ class Scene:
     frames: List[Dict[str, Any]] = field(default_factory=list)
     # named parameters: {"R": 0.05, "H": "=R*4"}; with at least one, any "=expr" string in the scene reads them
     params: Dict[str, Any] = field(default_factory=dict)
+    # named moments in video seconds ({"hit": 1.25}); keys take "@hit", "@hit+3"
+    markers: Dict[str, float] = field(default_factory=dict)
+    # JSON files of markers (lampiao beats / lipsync --markers), relative to the scene
+    markers_from: List[str] = field(default_factory=list)
+    # compositor nodes (impact, speed_lines, film_grain, ...)
+    compositor: List[Dict[str, Any]] = field(default_factory=list)
 
     def add_material(self, name: str, **props: Any) -> "Scene":
         self.materials[name] = props
@@ -159,6 +165,9 @@ class Scene:
             "anim": self.anim,
             "drivers": self.drivers,
             **({"params": self.params} if self.params else {}),
+            **({"markers": self.markers} if self.markers else {}),
+            **({"markers_from": self.markers_from} if self.markers_from else {}),
+            **({"compositor": self.compositor} if self.compositor else {}),
         }
 
     def save(self, directory: str | pathlib.Path) -> Tuple[pathlib.Path, pathlib.Path]:
@@ -179,8 +188,12 @@ class Lampiao:
     def _run(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run([self.binary, *args], check=True, text=True, capture_output=True)
 
-    def look(self, scene: str, out: str, views: str = "iso,front,right,top", lens: Optional[str] = None, strict: bool = True) -> str:
-        cmd = ["look", scene, "--out", out, "--views", views]
+    def look(self, scene: str, out: str, views: str = "iso,front,right,top", lens: Optional[str] = None, strict: bool = True,
+             frames: Optional[str] = None, sheet: Optional[int] = None) -> str:
+        """`sheet`: N frames spread evenly over the whole take (frames.jsonl, else the anim curves)."""
+        cmd = ["look", scene] + ([frames] if frames else []) + ["--out", out, "--views", views]
+        if sheet:
+            cmd += ["--sheet", str(sheet)]
         if lens:
             cmd += ["--lens", lens]
         if strict:
@@ -219,6 +232,32 @@ class Lampiao:
             args += ["--library", ",".join(library), "--fps", str(fps), "--max-angle", str(max_angle),
                      "--model", model, "--epochs", str(epochs)]
         return self._run(*args).stderr
+
+    def beats(self, audio: str, out: str, fps: Optional[float] = None, start: float = 0.0,
+              min_gap: float = 0.1, sensitivity: float = 1.0) -> Dict[str, Any]:
+        """Onsets, tempo and beat grid of a WAV as markers (video seconds) for `markers_from`; returns the report."""
+        cmd = ["beats", audio, "--out", out, "--start", str(start), "--min-gap", str(min_gap), "--sensitivity", str(sensitivity)]
+        if fps:
+            cmd += ["--fps", str(fps)]
+        self._run(*cmd)
+        return json.loads(pathlib.Path(out).read_text(encoding="utf-8"))
+
+    def note(self, scene: str, text: str, frame: Optional[int] = None, obj: Optional[str] = None,
+             at: Optional[Sequence[float]] = None) -> str:
+        """Pins a review note to a moment and an object in review.json next to the scene."""
+        cmd = ["note", scene, "--text", text]
+        if frame is not None:
+            cmd += ["--frame", str(frame)]
+        if obj:
+            cmd += ["--object", obj]
+        if at:
+            cmd += ["--at", ",".join(str(v) for v in at)]
+        return self._run(*cmd).stderr
+
+    def edit(self, spec: str, out: Optional[str] = None, otio: Optional[str] = None) -> str:
+        """Sequencer: renders the cut into `out` and/or writes it as an OpenTimelineIO timeline (`otio`)."""
+        cmd = ["edit", spec] + (["--out", out] if out else []) + (["--otio", otio] if otio else [])
+        return self._run(*cmd).stderr
 
     def commands(self) -> Dict[str, Any]:
         """Generated index of every CLI subcommand and MCP tool."""

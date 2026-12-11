@@ -658,6 +658,25 @@ motion in the clips given — there is no pretrained model. The `done` event rep
   length inversely): `{"sfx": "whoosh", "start": 2.0, "volume": 0.7}`. Each preset is normalized to its own peak; the
   same inputs give the same samples. `lampiao sfx <preset> --out x.wav` (MCP `sfx`) writes one alone; `lampiao sfx list`
   names them with their use.
+- `lampiao lipsync <voice.wav> --object <index|name> --out <frames.jsonl>` (MCP `lipsync`): a spoken line as shape-key
+  tracks (`set.<obj>.morph`), English or Portuguese. The audio is measured every 10 ms (loudness, zero-crossing rate,
+  low vs mid band): an adaptive noise floor with hysteresis finds the speech islands (gaps under 120 ms are bridged),
+  so the mouth shuts only in real pauses; hissing consonants narrow it. `--text` (or `--text-file`) turns the
+  transcript into clauses of syllables with one or two of the five vowel shapes and an onset (lips close on m/b/p,
+  half close on f/v, round on w); Portuguese follows Brazilian vowels (final unstressed e → i, o → u, nasal a-o → a+u, final l → u),
+  English uses spelling rules (silent e, digraphs, r-colored vowels) and a short word list. `--lang auto|pt|en`
+  (auto from accents and common short words; pin it for lines of a few words, or with `"lang"` for a whole spec). When the text has as many clauses as the audio has islands, clause k fills
+  island k, else syllables are spread over the voiced time. Neighbouring syllables cross-fade; each frame averages
+  three samples. Without text, the shapes come from the spectrum; without audio, the text is timed at ~5.5 (pt) or
+  ~4.5 (en) syllables/s. Keys (`--names`): `autorig` (default: `jaw_open`, `viseme_aa|ih|ou|ee|oh`, `blink_l|r`, the
+  keys auto-rig's facial rig creates), `vrm` (`aa ih ou ee oh`, `blinkLeft|Right`, no jaw) or `jaw`; `--map aa=Mouth_A,jaw=-`
+  renames or drops keys. `--blink [--seed N]` adds natural blinks (every 2–5.5 s, some doubled), `--expr
+  mouth_smile=0.4,brow_raise=0.2` holds an expression eased in and out over the line. `--object` takes an index, or a
+  name with `--scene` (which also gives `fps`; else `--fps`, 24). Frame `--first` (1) is video time 0, so `--start S`
+  matches an `audio` track with `start` S. Every frame of the line gets a line (render draws only listed frames), carrying only the keys that change; `--into frames.jsonl` merges the morph
+  keys into an existing file (other keys kept). `--timeline t.json` writes the islands and timed syllables.
+  `--spec lines.json` (or `--spec-json '<json>'`) takes several lines: `{"fps": 24, "scene": "scene.json", "blink":
+  true, "lines": [{"object": "lia", "audio": "l1.wav", "text": "...", "lang": "pt", "start": 0.5, "expr": {"mouth_smile": 0.3}}]}`.
 - `lampiao edit <edit.json> --out <dir>`: non-linear sequencer with `color`, `image`, `sequence` and `text` clips, `fade_in`/`fade_out`/`wipe` transitions, burned-in `.srt` subtitles, audio mixdown and optional `.avi`/`.y4m` output.
 - `lampiao edit-scene <scene.json> --patch <patch.json> --out <out.json>`: applies an RFC 7396 JSON Merge Patch to `scene.json` and validates the result against the scene schema.
 - `width`/`height`/`out`: only for this frame (covers). With `format` `jpg`, `out` ending in `.png` writes PNG with alpha;

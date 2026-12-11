@@ -753,7 +753,9 @@ impl App {
         if pin && !text.trim().is_empty() {
             if let Some(dir) = self.doc.path.as_deref().and_then(|p| p.parent()) {
                 let pos = obj.map(|i| self.doc.object_loc(i)).unwrap_or(self.cam.target);
-                let _ = crate::review::add_note(&dir.join("review.json"), pos.into(), Some(frame), name.as_deref(), text.trim());
+                if let Err(e) = crate::review::add_note(&dir.join("review.json"), pos.into(), Some(frame), name.as_deref(), text.trim()) {
+                    eprintln!("{}", serde_json::json!({"ev": "warn", "msg": format!("note not saved: {e:#}")}));
+                }
             }
             keep = false;
         }

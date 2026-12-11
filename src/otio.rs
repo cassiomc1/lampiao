@@ -1,5 +1,6 @@
 //! `lampiao edit edit.json --otio cut.otio`: the edit as an OpenTimelineIO timeline (JSON, `Timeline.1`), to finish
-//! it in DaVinci Resolve, Premiere, Avid or anything that reads OTIO.
+//! it in an editor that imports OTIO (directly or through an OTIO adapter). Checked by reading it back with the
+//! OpenTimelineIO library.
 //!
 //! - Video clips are stacked on tracks V1, V2, … the way they layer in `edit` (a later clip is never on a lower track
 //!   than an earlier clip it overlaps), with gaps between them. Image sequences become `ImageSequenceReference`,
@@ -23,11 +24,24 @@ fn range(start: f64, dur: f64, rate: f64) -> Value {
     json!({"OTIO_SCHEMA": "TimeRange.1", "start_time": rt(start, rate), "duration": rt(dur, rate)})
 }
 
+/// RFC 3986 path text: unreserved characters and '/' stay, every other byte is percent-encoded (spaces, accents, #, ?).
+fn enc(p: &str) -> String {
+    let mut s = String::new();
+    for b in p.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            s.push(b as char);
+        } else {
+            s.push_str(&format!("%{b:02X}"));
+        }
+    }
+    s
+}
+
 fn url(base: &Path, p: &str) -> String {
     let pp = Path::new(p);
     let abs = if pp.is_absolute() { pp.to_path_buf() } else { base.join(pp) };
     let abs = std::fs::canonicalize(&abs).unwrap_or(abs);
-    format!("file://{}", abs.to_string_lossy())
+    format!("file://{}", enc(&abs.to_string_lossy()))
 }
 
 fn item(schema: &str, name: &str, src: Value, extra: Value) -> Value {
@@ -129,7 +143,8 @@ pub fn timeline(spec: &EditSpec, base: &Path, name: &str) -> Result<Value> {
                     rate,
                     media(
                         "ImageSequenceReference.1",
-                        json!({"target_url_base": dir_url, "name_prefix": file_pre, "name_suffix": suf, "start_frame": first_frame,
+                        // the prefix and suffix are joined onto the URL base, so they are URL text too
+                        json!({"target_url_base": dir_url, "name_prefix": enc(&file_pre), "name_suffix": enc(&suf), "start_frame": first_frame,
                                "available_range": range(0.0, dur, rate),
                                "frame_step": 1, "rate": rate, "frame_zero_padding": pad, "missing_frame_policy": "error"}),
                     ),
@@ -234,5 +249,6 @@ mod tests {
         assert_eq!(tr[2]["kind"], "Audio");
         assert_eq!(tr[2]["children"][0]["source_range"]["duration"]["value"], 12.0);
         assert_eq!(seq_parts("a/f%04d.png"), ("a/f".into(), ".png".into(), 4));
+        assert_eq!(url(Path::new("/no such/dir"), "p\u{e3}o #1.png"), "file:///no%20such/dir/p%C3%A3o%20%231.png");
     }
 }

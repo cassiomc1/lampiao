@@ -190,7 +190,8 @@ class Lampiao:
 
     def look(self, scene: str, out: str, views: str = "iso,front,right,top", lens: Optional[str] = None, strict: bool = True,
              frames: Optional[str] = None, sheet: Optional[int] = None) -> str:
-        """`sheet`: N frames spread evenly over the whole take (frames.jsonl, else the anim curves)."""
+        """`frames`: path of frames.jsonl (optional). `sheet`: N frames spread evenly over the whole take
+        (frames.jsonl, else the anim curves)."""
         cmd = ["look", scene] + ([frames] if frames else []) + ["--out", out, "--views", views]
         if sheet:
             cmd += ["--sheet", str(sheet)]

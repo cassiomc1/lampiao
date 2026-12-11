@@ -542,19 +542,23 @@ fn stage_cli(a: &[String]) -> anyhow::Result<()> {
 /// `n` frames spread evenly over the whole take (frames.jsonl numbers, else 1 to the last curve key), for
 /// `look --sheet N`: one still per moment, the film at a glance.
 fn sheet_frames(sp: &str, fp: Option<&str>, n: usize) -> anyhow::Result<Vec<i64>> {
-    let (a, z) = match fp {
+    // the frames that exist: frames.jsonl's own numbers (gaps and all), else 1..the last curve key
+    let all: Vec<i64> = match fp {
         Some(f) => {
-            let fr = scene::load_frames(f)?;
-            let a = fr.iter().map(|x| x.f).min().unwrap_or(1);
-            (a, fr.iter().map(|x| x.f).max().unwrap_or(a))
+            let mut v: Vec<i64> = scene::load_frames(f)?.iter().map(|x| x.f).collect();
+            v.sort_unstable();
+            v.dedup();
+            v
         }
         None => {
             let sc = scene::read(sp)?;
-            (1, curves::build(&sc)?.iter().map(|c| c.span().1).fold(1.0f32, f32::max).ceil() as i64)
+            (1..=curves::build(&sc)?.iter().map(|c| c.span().1).fold(1.0f32, f32::max).ceil() as i64).collect()
         }
     };
+    anyhow::ensure!(!all.is_empty(), "look --sheet: no frames");
+    let last = all.len() - 1;
     let mut out: Vec<i64> = (0..n)
-        .map(|k| if n == 1 { a } else { a + ((z - a) as f64 * k as f64 / (n - 1) as f64).round() as i64 })
+        .map(|k| all[if n == 1 { 0 } else { (last as f64 * k as f64 / (n - 1) as f64).round() as usize }])
         .collect();
     out.dedup();
     Ok(out)

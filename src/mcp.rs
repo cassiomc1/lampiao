@@ -559,7 +559,7 @@ fn tools() -> Value {
         },
         {
             "name": "lipsync",
-            "description": "Speech performance as frames.jsonl morph tracks, English or Portuguese: mouth shape keys (jaw_open + visemes aa/ih/ou/ee/oh) from a voice WAV and its transcript, plus optional seeded blinks and a held expression. The audio gives the speech islands (the mouth shuts in pauses and breaths), loudness and hissing consonants; the text gives the syllables (lips close on m/b/p), aligned clause by clause when the counts match. Text alone is timed at an average speaking rate (previs); audio alone takes its vowel colour from the spectrum. lines = several clips (lines of dialogue, several characters) in one call. names: autorig (auto-rig facial keys, default), vrm or jaw; map renames or drops keys (aa=Mouth_A,jaw=-). Frame first (1) is video time 0, so start matches the audio track's start.",
+            "description": "Speech performance as frames.jsonl morph tracks, English or Portuguese: mouth shape keys (jaw_open + visemes aa/ih/ou/ee/oh) from a voice WAV and its transcript, plus optional seeded blinks and a held expression. The audio gives the speech islands (the mouth shuts in pauses and breaths), loudness and hissing consonants; the text gives the syllables (lips close on m/b/p), aligned clause by clause (neighbouring stretches of speech grouped when the counts differ). Text alone is timed at an average speaking rate (previs); audio alone takes its vowel colour from the spectrum. lines = several clips (lines of dialogue, several characters) in one call. names: autorig (auto-rig facial keys, default), vrm or jaw; map renames or drops keys (aa=Mouth_A,jaw=-). perform adds a small seeded head motion (nods on stressed words, slow sway; on the object's rot, or on head_bone), brow_raise on stressed words and, with blink, blinks in the pauses. With scene, the result warns about shape keys the target GLB lacks. Frame first (1) is video time 0, so start matches the audio track's start.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -573,12 +573,14 @@ fn tools() -> Value {
                     "fps": {"type": "number", "description": "frames per second (scene fps, else 24)"},
                     "first": {"type": "integer", "description": "frame number at video time 0 (1)"},
                     "names": {"type": "string", "enum": ["autorig", "vrm", "jaw"], "description": "morph key set (autorig)"},
-                    "map": {"type": "string", "description": "key renames: jaw, aa, ih, ou, ee, oh, blink_l, blink_r = name or - to drop"},
+                    "map": {"type": "string", "description": "key renames: jaw, aa, ih, ou, ee, oh, blink_l, blink_r, brow = name or - to drop"},
                     "blink": {"type": "boolean", "description": "seeded natural blinks over each object's lines"},
-                    "seed": {"type": "integer", "minimum": 0, "description": "blink pattern (0)"},
+                    "seed": {"type": "integer", "minimum": 0, "description": "blink and head-motion pattern (0)"},
+                    "perform": {"type": "boolean", "description": "head nods and sway, brow raises on stressed words, blinks in pauses (with blink)"},
+                    "head_bone": {"type": "string", "description": "with perform: rotate this bone instead of the whole object (whose rot must be numeric in scene)"},
                     "expr": {"type": "object", "additionalProperties": {"type": "number"}, "description": "held expression, morph key -> weight, eased in and out"},
                     "lines": {"type": "array", "description": "several clips instead of audio/text/object/start/lang/expr: each {object, audio?, text?, lang?, start?, expr?}", "items": {"type": "object"}},
-                    "into": {"type": "string", "description": "existing frames.jsonl to merge the morph keys into (other keys kept)"},
+                    "into": {"type": "string", "description": "existing frames.jsonl to merge the morph keys (and perform's rot/bones) into; other keys kept, an already animated rot or bone is refused"},
                     "timeline": {"type": "string", "description": "also write the islands and timed syllables as JSON"}
                 },
                 "required": ["out"],
@@ -1411,7 +1413,7 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
                 }
                 let mut spec = serde_json::Map::new();
                 spec.insert("lines".into(), lines.clone());
-                for k in ["fps", "first", "scene", "names", "map", "blink", "seed", "lang"] {
+                for k in ["fps", "first", "scene", "names", "map", "blink", "seed", "lang", "perform", "head_bone"] {
                     if let Some(x) = a.get(k) { spec.insert(k.into(), x.clone()); }
                 }
                 v.extend(["--spec-json".into(), Value::Object(spec).to_string()]);
@@ -1437,6 +1439,8 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
                 if let Some(m) = str_arg(a, "map")? { v.extend(["--map".into(), m]); }
                 if bool_arg(a, "blink", false)? { v.push("--blink".into()); }
                 if let Some(n) = int_arg(a, "seed")? { v.extend(["--seed".into(), n.to_string()]); }
+                if bool_arg(a, "perform", false)? { v.push("--perform".into()); }
+                if let Some(b) = str_arg(a, "head_bone")? { v.extend(["--head-bone".into(), b]); }
             }
             v.extend(["--out".into(), need(a, "out")?]);
             if let Some(p) = str_arg(a, "into")? { v.extend(["--into".into(), p]); }
@@ -1563,7 +1567,7 @@ fn tool_keys(name: &str) -> &'static [&'static str] {
         "bake" => &["scene", "object", "pass", "size", "out"],
         "shot" => &["shots", "out", "into"],
         "sfx" => &["preset", "out", "seed", "pitch", "volume"],
-        "lipsync" => &["out", "audio", "text", "lang", "object", "scene", "start", "fps", "first", "names", "map", "blink", "seed", "expr", "lines", "into", "timeline"],
+        "lipsync" => &["out", "audio", "text", "lang", "object", "scene", "start", "fps", "first", "names", "map", "blink", "seed", "perform", "head_bone", "expr", "lines", "into", "timeline"],
         "tween" => &["frames", "out", "ease", "favor", "step", "library", "fps", "max_angle", "model", "epochs"],
         "bake_sim" => &["scene", "frames", "out"],
         "edit" => &["spec", "out"],

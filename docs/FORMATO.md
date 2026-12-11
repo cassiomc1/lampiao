@@ -651,7 +651,7 @@ motion in the clips given — there is no pretrained model. The `done` event rep
 ### compositor, video & audio
 
 - `"compositor"`: list of post-processing nodes applied in float RGBA after each frame in both engines (`exposure`, `color_balance` lift/gamma/gain, `hue_sat`, `blur` (`radius` px, σ = radius/2: exact separable Gaussian up to 32 px, progressive downsampled above — no radius cap, ~17 ms for radius 200 at 1080p; `glare` uses the same; pixel radii are written for the scene `width` and scale with the rendered width, so `lampiao look` tiles and per-frame `width` covers match the full render), `glare`, `vignette`, `lens_distortion` with chromatic `dispersion`, `sharpen`, `mix_color`, `film_grain` (`amount` ≈ standard deviation in display values, default 0.04, `size` px, `seed`; monochrome, strongest in the mid-tones, a new pattern every frame and the same pattern for the same frame), `halation` (`threshold` 0.7, `strength` 0.25, `radius` 12 px, `tint` [1, 0.28, 0.08]: the red-orange glow film shows around highlights)).
-- `--video <out.avi|out.y4m>` on `lampiao render`: writes pure-Rust MJPEG `.avi` or YUV4MPEG2 `.y4m` video without ffmpeg.
+- `--video <out.mp4|out.avi|out.y4m>` on `lampiao render`: writes pure-Rust MJPEG `.avi` or YUV4MPEG2 `.y4m` video without ffmpeg, or H.264 `.mp4` through ffmpeg. With `"audio"` tracks, the mix is also put into the `.mp4` (AAC, same length as the frames); `.avi`/`.y4m` stay video-only, with `audio.wav` next to the frames. `lampiao edit` does the same for its `video`.
 - `"audio"`: list of audio tracks (`path` WAV PCM 16-bit, `tone_hz`, or `sfx`; `start`, `duration`, `volume`, `pan`, `fade_in`, `fade_out`) mixed to 48 kHz stereo `audio.wav`.
 - `sfx`: a synthesized sound effect, no sample file — `whoosh`, `swish`, `impact`, `thud`, `boom`, `pop`, `click`, `ding`, `riser`,
   `rumble`, `footstep`, `blip` — with `seed` (another noise pattern) and `pitch` (0.25..4, scales the frequencies and the
@@ -666,18 +666,30 @@ motion in the clips given — there is no pretrained model. The `done` event rep
   half close on f/v, round on w); Portuguese follows Brazilian vowels (final unstressed e → i, o → u, nasal a-o → a+u, final l → u),
   English uses spelling rules (silent e, digraphs, r-colored vowels) and a short word list. `--lang auto|pt|en`
   (auto from accents and common short words; pin it for lines of a few words, or with `"lang"` for a whole spec). When the text has as many clauses as the audio has islands, clause k fills
-  island k, else syllables are spread over the voiced time. Neighbouring syllables cross-fade; each frame averages
+  island k; when the counts differ, neighbouring islands (a pause inside a sentence) or clauses (two said in one breath)
+  are grouped so each clause still gets its own stretch of speech, cutting at the longest pauses (`"alignment": "grouped"`);
+  only if no grouping fits within 3x of the expected speaking time are the syllables spread over the voiced time (`"voiced"`). Neighbouring syllables cross-fade; each frame averages
   three samples. Without text, the shapes come from the spectrum; without audio, the text is timed at ~5.5 (pt) or
   ~4.5 (en) syllables/s. Keys (`--names`): `autorig` (default: `jaw_open`, `viseme_aa|ih|ou|ee|oh`, `blink_l|r`, the
   keys auto-rig's facial rig creates), `vrm` (`aa ih ou ee oh`, `blinkLeft|Right`, no jaw) or `jaw`; `--map aa=Mouth_A,jaw=-`
-  renames or drops keys. `--blink [--seed N]` adds natural blinks (every 2–5.5 s, some doubled), `--expr
+  renames or drops keys (`jaw aa ih ou ee oh blink_l blink_r brow`). `--blink [--seed N]` adds natural blinks (every 2–5.5 s, some doubled), `--expr
   mouth_smile=0.4,brow_raise=0.2` holds an expression eased in and out over the line. `--object` takes an index, or a
   name with `--scene` (which also gives `fps`; else `--fps`, 24). Frame `--first` (1) is video time 0, so `--start S`
   matches an `audio` track with `start` S. Every frame of the line gets a line (render draws only listed frames), carrying only the keys that change; `--into frames.jsonl` merges the morph
   keys into an existing file (other keys kept). `--timeline t.json` writes the islands and timed syllables.
+  `--perform` (seeded by `--seed`) adds the rest of a speaking face: a slow head sway with a small nod on the loudest
+  point of each stretch of speech, written as the object's `rot` (its numeric scene `rot` plus at most a few degrees; the
+  object turns about its origin, so use it for a head-only model) or, with `--head-bone B`, as `bones.B.rot`; a
+  `brow_raise` on the same stressed moments; and, with `--blink`, blinks moved into the pauses. `--into` refuses to
+  overwrite a `rot` or bone the existing frames already animate.
+  With `--scene`, the result warns (`{"ev": "warn"}` and `"warnings"` in the done event) when the object's GLB lacks a
+  key it writes, has no shape keys at all, or has the key but empty (all offsets zero), since the face would silently not
+  move; `blink_*` exist as names on auto-rig faces but stay empty until they are sculpted (Prepare Face fills the mouth
+  and brows only). `lampiao render` warns the same way for any `morph` name in frames.jsonl the object lacks or has
+  empty, and `--strict` makes it an error.
   `--spec lines.json` (or `--spec-json '<json>'`) takes several lines: `{"fps": 24, "scene": "scene.json", "blink":
-  true, "lines": [{"object": "lia", "audio": "l1.wav", "text": "...", "lang": "pt", "start": 0.5, "expr": {"mouth_smile": 0.3}}]}`.
-- `lampiao edit <edit.json> --out <dir>`: non-linear sequencer with `color`, `image`, `sequence` and `text` clips, `fade_in`/`fade_out`/`wipe` transitions, burned-in `.srt` subtitles, audio mixdown and optional `.avi`/`.y4m` output.
+  true, "perform": true, "head_bone": null, "lines": [{"object": "lia", "audio": "l1.wav", "text": "...", "lang": "pt", "start": 0.5, "expr": {"mouth_smile": 0.3}}]}`.
+- `lampiao edit <edit.json> --out <dir>`: non-linear sequencer with `color`, `image`, `sequence` and `text` clips, `fade_in`/`fade_out`/`wipe` transitions, burned-in `.srt` subtitles, audio mixdown and optional `.avi`/`.y4m`/`.mp4` output (the `.mp4` with the sound).
 - `lampiao edit-scene <scene.json> --patch <patch.json> --out <out.json>`: applies an RFC 7396 JSON Merge Patch to `scene.json` and validates the result against the scene schema.
 - `width`/`height`/`out`: only for this frame (covers). With `format` `jpg`, `out` ending in `.png` writes PNG with alpha;
   with the other formats `out` must end in the format's extension (`.png` for png16, `.exr` for exr).

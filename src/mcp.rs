@@ -558,6 +558,34 @@ fn tools() -> Value {
             }
         },
         {
+            "name": "lipsync",
+            "description": "Speech performance as frames.jsonl morph tracks, English or Portuguese: mouth shape keys (jaw_open + visemes aa/ih/ou/ee/oh) from a voice WAV and its transcript, plus optional seeded blinks and a held expression. The audio gives the speech islands (the mouth shuts in pauses and breaths), loudness and hissing consonants; the text gives the syllables (lips close on m/b/p), aligned clause by clause when the counts match. Text alone is timed at an average speaking rate (previs); audio alone takes its vowel colour from the spectrum. lines = several clips (lines of dialogue, several characters) in one call. names: autorig (auto-rig facial keys, default), vrm or jaw; map renames or drops keys (aa=Mouth_A,jaw=-). Frame first (1) is video time 0, so start matches the audio track's start.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "out": {"type": "string", "description": "output frames.jsonl"},
+                    "audio": {"type": "string", "description": "voice WAV (PCM 8/16/24/32-bit or float); omit for text-only timing"},
+                    "text": {"type": "string", "description": "transcript (improves shapes and closures)"},
+                    "lang": {"type": "string", "enum": ["auto", "pt", "en"], "description": "transcript language (auto; pin it for lines of a few words); with lines, the default of each entry"},
+                    "object": {"type": ["string", "integer"], "description": "object index, or its name with scene"},
+                    "scene": {"type": "string", "description": "scene.json: resolves object names and gives fps"},
+                    "start": {"type": "number", "description": "video time in s where the line starts (0)"},
+                    "fps": {"type": "number", "description": "frames per second (scene fps, else 24)"},
+                    "first": {"type": "integer", "description": "frame number at video time 0 (1)"},
+                    "names": {"type": "string", "enum": ["autorig", "vrm", "jaw"], "description": "morph key set (autorig)"},
+                    "map": {"type": "string", "description": "key renames: jaw, aa, ih, ou, ee, oh, blink_l, blink_r = name or - to drop"},
+                    "blink": {"type": "boolean", "description": "seeded natural blinks over each object's lines"},
+                    "seed": {"type": "integer", "minimum": 0, "description": "blink pattern (0)"},
+                    "expr": {"type": "object", "additionalProperties": {"type": "number"}, "description": "held expression, morph key -> weight, eased in and out"},
+                    "lines": {"type": "array", "description": "several clips instead of audio/text/object/start/lang/expr: each {object, audio?, text?, lang?, start?, expr?}", "items": {"type": "object"}},
+                    "into": {"type": "string", "description": "existing frames.jsonl to merge the morph keys into (other keys kept)"},
+                    "timeline": {"type": "string", "description": "also write the islands and timed syllables as JSON"}
+                },
+                "required": ["out"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "shot",
             "description": "Camera moves as a camera track: reads a shot list (static, dolly, orbit, handheld with seeded shake, dolly_zoom where the lens follows the distance so the subject keeps its size; each with frames, lens/lens_to, ease, fstop/focus, shake) and writes one {f, cam} line per frame. into merges the cam into an existing frames.jsonl.",
             "inputSchema": {
@@ -1373,6 +1401,47 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
                 if let Some(x) = a.get(k).and_then(|x| x.as_f64()) { v.extend([format!("--{k}"), x.to_string()]); }
             }
         }
+        "lipsync" => {
+            v.push("lipsync".into());
+            if let Some(lines) = a.get("lines") {
+                for k in ["audio", "text", "object", "start", "expr"] {
+                    if a.contains_key(k) {
+                        return Err(format!("lipsync: \"{k}\" goes inside each entry of lines"));
+                    }
+                }
+                let mut spec = serde_json::Map::new();
+                spec.insert("lines".into(), lines.clone());
+                for k in ["fps", "first", "scene", "names", "map", "blink", "seed", "lang"] {
+                    if let Some(x) = a.get(k) { spec.insert(k.into(), x.clone()); }
+                }
+                v.extend(["--spec-json".into(), Value::Object(spec).to_string()]);
+            } else {
+                if let Some(p) = str_arg(a, "audio")? { v.push(p); }
+                let obj = match a.get("object") {
+                    Some(Value::Number(n)) => n.to_string(),
+                    Some(Value::String(s)) => s.clone(),
+                    _ => return Err("lipsync: missing object (index or name)".into()),
+                };
+                v.extend(["--object".into(), obj]);
+                if let Some(t) = str_arg(a, "text")? { v.extend(["--text".into(), t]); }
+                if let Some(l) = str_arg(a, "lang")? { v.extend(["--lang".into(), l]); }
+                if let Some(x) = a.get("start").and_then(|x| x.as_f64()) { v.extend(["--start".into(), x.to_string()]); }
+                if let Some(e) = a.get("expr").and_then(|x| x.as_object()) {
+                    let kv: Vec<String> = e.iter().filter_map(|(k, w)| w.as_f64().map(|w| format!("{k}={w}"))).collect();
+                    v.extend(["--expr".into(), kv.join(",")]);
+                }
+                if let Some(p) = str_arg(a, "scene")? { v.extend(["--scene".into(), p]); }
+                if let Some(x) = a.get("fps").and_then(|x| x.as_f64()) { v.extend(["--fps".into(), x.to_string()]); }
+                if let Some(n) = a.get("first").and_then(|x| x.as_i64()) { v.extend(["--first".into(), n.to_string()]); }
+                if let Some(n) = str_arg(a, "names")? { v.extend(["--names".into(), n]); }
+                if let Some(m) = str_arg(a, "map")? { v.extend(["--map".into(), m]); }
+                if bool_arg(a, "blink", false)? { v.push("--blink".into()); }
+                if let Some(n) = int_arg(a, "seed")? { v.extend(["--seed".into(), n.to_string()]); }
+            }
+            v.extend(["--out".into(), need(a, "out")?]);
+            if let Some(p) = str_arg(a, "into")? { v.extend(["--into".into(), p]); }
+            if let Some(p) = str_arg(a, "timeline")? { v.extend(["--timeline".into(), p]); }
+        }
         "shot" => {
             v.extend(["shot".into(), need(a, "shots")?, "--out".into(), need(a, "out")?]);
             if let Some(p) = str_arg(a, "into")? { v.extend(["--into".into(), p]); }
@@ -1494,6 +1563,7 @@ fn tool_keys(name: &str) -> &'static [&'static str] {
         "bake" => &["scene", "object", "pass", "size", "out"],
         "shot" => &["shots", "out", "into"],
         "sfx" => &["preset", "out", "seed", "pitch", "volume"],
+        "lipsync" => &["out", "audio", "text", "lang", "object", "scene", "start", "fps", "first", "names", "map", "blink", "seed", "expr", "lines", "into", "timeline"],
         "tween" => &["frames", "out", "ease", "favor", "step", "library", "fps", "max_angle", "model", "epochs"],
         "bake_sim" => &["scene", "frames", "out"],
         "edit" => &["spec", "out"],
@@ -1544,7 +1614,7 @@ fn mime_for_path(p: &str) -> &'static str {
 // ------------------------------------------------------------------ write roots and journal
 
 /// Argument keys that write a file; each value present in them is checked against the write roots.
-const WRITE_ARG_KEYS: &[&str] = &["out", "diff", "video", "frames_out", "look_out", "export_out", "review", "bcf"];
+const WRITE_ARG_KEYS: &[&str] = &["out", "diff", "video", "frames_out", "look_out", "export_out", "review", "bcf", "timeline"];
 
 /// `LAMPIAO_ALLOW_WRITES=any` turns the restriction off; a list of paths (`PATH` syntax) replaces the roots.
 fn write_roots() -> Vec<std::path::PathBuf> {
@@ -1769,7 +1839,7 @@ fn call_tool(name: &str, args: &Map<String, Value>, read_only: bool) -> Value {
                 Err(e) => text(e, true),
             }
         }
-        "check" | "compare" | "plan" | "qto" | "diff" | "clash" | "import" | "measure" | "stage" | "bake" | "bake_sim" | "edit" | "tween" | "shot" | "sfx"
+        "check" | "compare" | "plan" | "qto" | "diff" | "clash" | "import" | "measure" | "stage" | "bake" | "bake_sim" | "edit" | "tween" | "shot" | "sfx" | "lipsync"
         | "draw" | "trace" | "condition" | "check_level"
         | "voxel_init" | "voxel_info" | "voxel_equip" | "voxel_add_cube" | "voxel_add_accessory"
         | "voxel_paint" | "voxel_export" | "voxel_import_bbmodel" => match command_args(name, args) {

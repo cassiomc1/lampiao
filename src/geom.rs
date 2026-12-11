@@ -623,6 +623,44 @@ pub fn render_text(body: &str, size_m: f32, font: Option<&str>, align_x: &str, a
     Ok(TextImage { w, h, rgba, size: [wm, hm], offset: [ox, oy] })
 }
 
+/// Where each character of `body` starts along the text's x axis (m, from the object's origin), laid out exactly as
+/// `render_text` does (same font, kerning, padding and `align_x`), and where a one-character `CENTER`-aligned text of
+/// it must sit to land on the same pixels (pen + half its own plane − padding): `(char, pen, centre)` in metres, so
+/// one-character texts rebuild the whole line (`split` text) and turn about their own middle.
+pub fn text_pen_positions(body: &str, size_m: f32, font: Option<&str>, align_x: &str) -> anyhow::Result<Vec<(char, f32, f32)>> {
+    use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
+    let mut cands: Vec<String> = font.map(|f| vec![f.to_string()]).unwrap_or_default();
+    cands.extend(default_fonts());
+    let data = cands.iter().find_map(|p| std::fs::read(p).ok()).ok_or_else(|| anyhow::anyhow!("no font found (pass \"font\")"))?;
+    let f = FontVec::try_from_vec(data)?;
+    let px = 160.0f32;
+    let sf = f.as_scaled(PxScale::from(px));
+    let pad = 8.0;
+    let mut x = 0.0f32;
+    let mut pens = Vec::new();
+    let mut prev = None;
+    for ch in body.chars() {
+        let id = sf.glyph_id(ch);
+        if let Some(p) = prev {
+            x += sf.kern(p, id);
+        }
+        let adv = sf.h_advance(id);
+        let wk = (adv + pad * 2.0).ceil().max(4.0);
+        pens.push((ch, x, wk * 0.5 - pad));
+        x += adv;
+        prev = Some(id);
+    }
+    let w = (x + pad * 2.0).ceil().max(4.0);
+    let m_per_px = size_m / (sf.ascent() - sf.descent());
+    // pen start of the line relative to the origin, per alignment (see render_text's plane offset)
+    let start = match align_x {
+        "LEFT" => 0.0,
+        "RIGHT" => 2.0 * pad - w,
+        _ => pad - w * 0.5,
+    };
+    Ok(pens.into_iter().map(|(c, x, half)| (c, (start + x) * m_per_px, (start + x + half) * m_per_px)).collect())
+}
+
 /// Raw mesh exported by the Blender bridge (see Prim::Raw).
 pub fn load_raw(path: &str) -> anyhow::Result<MeshData> {
     let b = std::fs::read(path)?;

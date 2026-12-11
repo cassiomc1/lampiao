@@ -211,6 +211,44 @@ pub fn clauses(text: &str, lang: Lang) -> Vec<Vec<Syl>> {
     out
 }
 
+/// The transcript's words in order, each with its number of syllables (the same split as `clauses`, so word k
+/// starts at the sum of the counts before it in the flattened syllables).
+pub fn word_list(text: &str, lang: Lang) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let count = |w: &str| match lang {
+        Lang::Pt => pt_word(w).len(),
+        Lang::En => en_word(w).len(),
+    };
+    for ch in text.chars() {
+        if ch.is_alphabetic() {
+            word.extend(ch.to_lowercase());
+        } else if (ch == '\'' || ch == '\u{2019}') && !word.is_empty() {
+            word.push('\'');
+        } else {
+            if !word.is_empty() {
+                let n = count(&word);
+                out.push((std::mem::take(&mut word), n));
+            }
+            if ch.is_ascii_digit() {
+                let w = digit_word(ch, lang);
+                out.push((w.to_string(), count(w)));
+            }
+        }
+    }
+    if !word.is_empty() {
+        let n = count(&word);
+        out.push((word, n));
+    }
+    out
+}
+
+/// A marker id for a word: `w<n>_<letters>` in plain ASCII (accents folded, other characters dropped).
+pub fn word_id(n: usize, w: &str) -> String {
+    let core: String = fold(w).chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    format!("w{n}_{core}")
+}
+
 fn digit_word(d: char, lang: Lang) -> &'static str {
     let i = d.to_digit(10).unwrap_or(0) as usize;
     match lang {
@@ -1268,7 +1306,19 @@ pub fn run_clip(c: &Clip, obj: String, fps: f32, first: i64, names: &Names, base
         }
         frames.insert(f, m);
     }
+    // video time where each word starts (its first syllable's first piece)
+    let mut words = Vec::new();
+    let mut at = 0usize;
+    for (w, n) in word_list(&text, lang) {
+        if n > 0 {
+            if let Some(sg) = track.segs.iter().find(|sg| sg.syl == at) {
+                words.push(json!({"word": w, "t": r3(sg.t0 + c.start)}));
+            }
+        }
+        at += n;
+    }
     let report = json!({
+        "words": words,
         "object": obj, "lang": lang.name(), "start": r3(c.start), "seconds": r3(dur),
         "mode": match (c.audio.is_some(), !track.syls.is_empty()) { (true, true) => "audio+text", (true, false) => "audio", _ => "text" },
         "alignment": method, "clauses": cl.len(), "syllables": track.syls.len(),
@@ -1755,6 +1805,9 @@ pub fn run_cli(a: &[String]) -> Result<()> {
     if let Some(tl) = get("--timeline") {
         std::fs::write(&tl, serde_json::to_string_pretty(&report)?).with_context(|| tl.clone())?;
     }
+    if let Some(mk) = get("--markers") {
+        std::fs::write(&mk, serde_json::to_string_pretty(&word_markers(&report))?).with_context(|| mk.clone())?;
+    }
     let summary: Vec<Value> = report["lines"]
         .as_array()
         .into_iter()
@@ -1768,9 +1821,40 @@ pub fn run_cli(a: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `{"markers": {"w1_hello": 0.42, ...}}` from a run's report: one marker per spoken word, numbered across all lines
+/// in time order, in video seconds (scene `markers_from` reads this file; `anim` keys then take `"@w1_hello"`).
+pub fn word_markers(report: &Value) -> Value {
+    let mut all: Vec<(f64, String)> = Vec::new();
+    for l in report["lines"].as_array().into_iter().flatten() {
+        for w in l["words"].as_array().into_iter().flatten() {
+            if let (Some(t), Some(word)) = (w["t"].as_f64(), w["word"].as_str()) {
+                all.push((t, word.to_string()));
+            }
+        }
+    }
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut m = Map::new();
+    for (i, (t, w)) in all.iter().enumerate() {
+        m.insert(word_id(i + 1, w), json!(t));
+    }
+    json!({"markers": m})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_become_markers_in_time_order() {
+        assert_eq!(word_list("Hello, world 2!", Lang::En).iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), ["hello", "world", "two"]);
+        assert_eq!(word_id(3, "p\u{e3}o-doce"), "w3_paodoce");
+        let spec: Spec = serde_json::from_str(r#"{"fps": 24, "lines": [{"object": 0, "text": "one two three", "lang": "en"}]}"#).unwrap();
+        let (_, rep) = run_spec(&spec, Path::new(".")).unwrap();
+        let mk = word_markers(&rep);
+        let m = mk["markers"].as_object().unwrap();
+        let (a, b, c) = (m["w1_one"].as_f64().unwrap(), m["w2_two"].as_f64().unwrap(), m["w3_three"].as_f64().unwrap());
+        assert!(a < b && b < c, "{mk}");
+    }
 
     fn shapes(s: &[Syl]) -> Vec<String> {
         s.iter().map(|x| x.vis.iter().map(|v| v.0.letter()).collect()).collect()

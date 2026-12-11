@@ -89,10 +89,10 @@ pub enum Clip {
     },
 }
 
-struct SrtCue {
-    start: f32,
-    end: f32,
-    text: String,
+pub struct SrtCue {
+    pub start: f32,
+    pub end: f32,
+    pub text: String,
 }
 
 fn parse_srt_time(s: &str) -> Option<f32> {
@@ -105,7 +105,7 @@ fn parse_srt_time(s: &str) -> Option<f32> {
     Some(h * 3600.0 + m * 60.0 + sec)
 }
 
-fn load_srt(path: &Path) -> anyhow::Result<Vec<SrtCue>> {
+pub fn load_srt(path: &Path) -> anyhow::Result<Vec<SrtCue>> {
     let txt = std::fs::read_to_string(path)?;
     let mut cues = Vec::new();
     for block in txt.split("\n\n") {

@@ -28,6 +28,8 @@ cargo build --release
 ./target/release/lampiao shot shots.json --out frames.jsonl   # dolly, orbit, handheld, dolly_zoom → camera track
 ./target/release/lampiao sfx whoosh --out whoosh.wav       # synthesized SFX (also as audio tracks: {"sfx": "impact"})
 ./target/release/lampiao lipsync voice.wav --object face --scene scene.json --text "Hello there." --blink --out frames.jsonl  # mouth shape keys from speech (en/pt)
+./target/release/lampiao beats music.wav --out beats.json  # onsets, tempo and beat grid as markers: keys land on "@b4", "@o12"
+./target/release/lampiao look scene.json frames.jsonl --views camera --sheet 24 --out take.jpg  # the whole take on one page
 ./target/release/lampiao edit-scene scene.json --patch patch.json --out scene_v2.json
 ./target/release/lampiao voxel init hero.voxel.json --name hero
 ./target/release/lampiao voxel equip hero.voxel.json --slot hair --item spiky_hair

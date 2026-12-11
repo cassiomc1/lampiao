@@ -39,10 +39,10 @@ minimalist dark-theme 3D GUI is available via `--features gui` with `lampiao ui 
 
 As an MCP server: `lampiao mcp [--read-only] [--compact]` (stdio) exposes `spec` (with `topic`), `probe`, `doctor`, `presets`, `inspect`, `check`
 (with `--anim`, pairwise contact graph, Euler genus, exact Blow & Binstock inertia, and stability), `measure`, `look` (returns a
-labeled multi-angle or temporal JPEG contact sheet inline + diagnostic `lens` + render oracle), `stage`, `render` (`--profile`, `--video`, `--strict`),
+labeled multi-angle or temporal JPEG contact sheet inline (`frames_list`, or `sheet` N spread over the take) + diagnostic `lens` + render oracle), `stage`, `render` (`--profile`, `--video`, `--strict`),
 `export` (`.glb`/`.3mf`/`.usdz`/`.obj`/`.ply`/`.stl`/`.xml`/`.urdf`/`.tscn` + `--quantize` + `--validate`), `bake` (`albedo|normal|ao|rough|emit|orm`),
-`bake_sim`, `condition`, `draw`, `trace`, `check_level`, `commands` (command index), `tween` (in-betweens), `shot` (camera moves: dolly/orbit/handheld/dolly_zoom → cam track), `sfx` (synthesized whoosh/impact/riser/… WAV; audio tracks take `sfx` too), `lipsync` (voice WAV + English/Portuguese transcript → `jaw_open`/viseme/blink morph tracks in frames.jsonl, `perform` for head/brow motion, warns about missing shape keys; `lines` for dialogue), `compare` (two images → PSNR/max diff/differing pixels, optional diff image),
-`edit`, fused `edit_scene` (with `auto_tx`, `expected_sync` staleness guard, inline `check`/`look_out`/`export_out` + `sync` hash), `tx` (O(1) in-memory transactional snapshots:
+`bake_sim`, `condition`, `draw`, `trace`, `check_level`, `commands` (command index), `tween` (in-betweens), `shot` (camera moves: dolly/orbit/handheld/dolly_zoom → cam track), `sfx` (synthesized whoosh/impact/riser/… WAV; audio tracks take `sfx` too), `lipsync` (voice WAV + English/Portuguese transcript → `jaw_open`/viseme/blink morph tracks in frames.jsonl, `perform` for head/brow motion, warns about missing shape keys; `lines` for dialogue; `markers` for one marker per word), `beats` (soundtrack onsets, tempo and beat grid → markers), `compare` (two images → PSNR/max diff/differing pixels, optional diff image),
+`edit` (`otio` for an OpenTimelineIO timeline), fused `edit_scene` (with `auto_tx`, `expected_sync` staleness guard, inline `check`/`look_out`/`export_out` + `sync` hash), `tx` (O(1) in-memory transactional snapshots:
 `save|rollback|diff|list`), `job` (async queue: `submit|status|wait|collect|cancel|list`; `wait` accepts one `job_id` or 1–128 unique `job_ids`, optional `any`, and `timeout_ms` 0–60000, default 30000; at most 16 outstanding waits; timeout does not cancel jobs; cancellation is logical, not subprocess termination), and modular voxel/Blockbench tools; `--compact` exposes a 6-tool schema (< 900 tokens). Use
 `lampiao worker` for warm-GPU persistent JSON-lines execution. Plus MCP prompts (`product_render`, `game_asset`, `print_ready`,
 `review_scene`, `voxel_character`) and resources (`lampiao://spec`, `lampiao://probe`); use absolute paths.
@@ -56,6 +56,11 @@ list of extra roots, or `any` to disable the confinement.
 Animation: besides per-frame values in frames.jsonl, `scene.json` can carry `"anim"` keyframe curves (bezier, easings,
 extrapolation) on objects, bones, shape keys, materials (including node-graph inputs:
 `materials.<m>.nodes.<node>.<input>`), camera and world — fewer frame lines to write.
+Direct motion on moments: `"markers"` / `"markers_from"` (from `lampiao beats music.wav` or `lipsync --markers`) and key
+frames like `"@hit+3"`; `"spring"` and `"steps"` interpolation, curve `hold: 2` (on twos), `targets` + `stagger` on a
+`*` path; object `squash`, text `split` (per-letter entrances), compositor `impact` / `speed_lines`. `check --anim`
+adds `style` notes (`LINEAR_MOTION`, `ABRUPT_STOP`, `DEAD_HOLD`, `SYNCED_START`, …); `look --sheet 24` shows the
+whole take; `lampiao note` (or C in `ui`) pins a note to a frame and object; `edit --otio` exports the cut.
 
 Everything is written in English (code, comments, messages, docs, names, PR titles). CI's `english` job fails a PR
 that adds Portuguese lines: run `python3 tools/check_english.py` (added lines vs `origin/main`) before pushing; a

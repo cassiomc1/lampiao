@@ -342,7 +342,9 @@ fn curve_to_mesh(curve: &PathCurve, radius: f32, sides: u32, steps: u32, caps: b
         out.faces.push(Face { start: s0, len: sides as u32, mat: 0, smooth: false });
         let s1 = out.corner_vert.len() as u32;
         let base = steps * sides;
-        for k in 0..sides { push_corner(&mut out, (base + k) as u32, Vec2::ZERO); }
+        // the end cap sits at the far end of the length coordinate (UV v = 1), so a write-on mask
+        // (`uv.y < reveal`) uncovers it last
+        for k in 0..sides { push_corner(&mut out, (base + k) as u32, Vec2::new(0.0, 1.0)); }
         out.faces.push(Face { start: s1, len: sides as u32, mat: 0, smooth: false });
     }
     out.recompute_normals(None);
@@ -663,4 +665,15 @@ fn curve_to_mesh_miter_stretches_the_section_at_the_bend() {
     assert!(mm > 0.05 * 1.02);
     // and at the straight tip (first ring) nothing changes
     assert_eq!(&plain.pos[..8], &miter.pos[..8]);
+}
+
+#[test]
+fn curve_to_mesh_uv_v_runs_along_the_length_for_write_on() {
+    let c = PathCurve::from_input(&[CurvePtIn::Simple([0.0, 0.0, 0.0]), CurvePtIn::Simple([2.0, 0.0, 0.0])], false, 8).unwrap();
+    let m = curve_to_mesh(&c, 0.05, 6, 10, true, None);
+    // every side corner's v grows with x (0 at the start, 1 at the end), and the end cap is at v = 1
+    for (i, &v) in m.corner_vert.iter().enumerate() {
+        let x = m.pos[v as usize].x;
+        assert!((m.corner_uv[i].y - x / 2.0).abs() < 1e-4, "corner {i}: v {} at x {x}", m.corner_uv[i].y);
+    }
 }

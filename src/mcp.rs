@@ -558,6 +558,23 @@ fn tools() -> Value {
             }
         },
         {
+            "name": "beats",
+            "description": "Soundtrack hits as markers: onsets (spectral flux peaks: drum hits, notes, words), tempo (BPM) and the beat grid of a WAV, written as {bpm, beats, onsets, markers: {b1.., o1..}} in video seconds (frame 1 = 0 s). A scene merges the markers with \"markers_from\": [\"beats.json\"] and anim keys take \"@b4\" or \"@o12-2\" (2 frames before) as their frame, so cuts and hits land on the music.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "audio": {"type": "string", "description": "WAV file (PCM 8/16/24/32-bit or float)"},
+                    "out": {"type": "string", "description": "output beats.json"},
+                    "fps": {"type": "number", "description": "also list beat_frames at this fps"},
+                    "start": {"type": "number", "description": "video time in s where the audio starts (0)"},
+                    "min_gap": {"type": "number", "description": "minimum seconds between onsets (0.1)"},
+                    "sensitivity": {"type": "number", "description": "> 1 finds softer onsets (1)"}
+                },
+                "required": ["audio", "out"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "lipsync",
             "description": "Speech performance as frames.jsonl morph tracks, English or Portuguese: mouth shape keys (jaw_open + visemes aa/ih/ou/ee/oh) from a voice WAV and its transcript, plus optional seeded blinks and a held expression. The audio gives the speech islands (the mouth shuts in pauses and breaths), loudness and hissing consonants; the text gives the syllables (lips close on m/b/p), aligned clause by clause (neighbouring stretches of speech grouped when the counts differ). Text alone is timed at an average speaking rate (previs); audio alone takes its vowel colour from the spectrum. lines = several clips (lines of dialogue, several characters) in one call. names: autorig (auto-rig facial keys, default), vrm or jaw; map renames or drops keys (aa=Mouth_A,jaw=-). perform adds a small seeded head motion (nods on stressed words, slow sway; on the object's rot, or on head_bone), brow_raise on stressed words and, with blink, blinks in the pauses. With scene, the result warns about shape keys the target GLB lacks. Frame first (1) is video time 0, so start matches the audio track's start.",
             "inputSchema": {
@@ -581,7 +598,8 @@ fn tools() -> Value {
                     "expr": {"type": "object", "additionalProperties": {"type": "number"}, "description": "held expression, morph key -> weight, eased in and out"},
                     "lines": {"type": "array", "description": "several clips instead of audio/text/object/start/lang/expr: each {object, audio?, text?, lang?, start?, expr?}", "items": {"type": "object"}},
                     "into": {"type": "string", "description": "existing frames.jsonl to merge the morph keys (and perform's rot/bones) into; other keys kept, an already animated rot or bone is refused"},
-                    "timeline": {"type": "string", "description": "also write the islands and timed syllables as JSON"}
+                    "timeline": {"type": "string", "description": "also write the islands and timed syllables as JSON"},
+                    "markers": {"type": "string", "description": "also write one marker per spoken word ({\"markers\": {\"w1_hello\": s}}) for scene markers_from, so anim keys can land on a word (\"@w1_hello\")"}
                 },
                 "required": ["out"],
                 "additionalProperties": false
@@ -822,6 +840,8 @@ fn tools() -> Value {
                     "scene": {"type": "string", "description": "path of scene.json"},
                     "frames": {"type": "string", "description": "path of frames.jsonl (optional)"},
                     "frame": {"type": "integer", "description": "frame to inspect (default: the first)"},
+                    "frames_list": {"type": "array", "items": {"type": "integer"}, "description": "temporal sheet: these frames from the camera"},
+                    "sheet": {"type": "integer", "minimum": 1, "description": "temporal sheet of N frames spread evenly over the whole take (frames.jsonl, else the anim curves): the film at a glance"},
                     "out": {"type": "string", "description": "optional path to save the JPEG (if omitted, returns it inline only)"},
                     "views": {"type": "array", "items": {"type": "string"}, "description": "desired views (default: [\"iso\",\"front\",\"right\",\"top\"])"},
                     "objects": {"type": "array", "items": {"type": "string"}, "description": "objects to frame (default: all except Stage_*)"},
@@ -919,14 +939,15 @@ fn tools() -> Value {
         },
         {
             "name": "edit",
-            "description": "Runs the sequencer (edit.json): clips, transitions, SRT subtitles, WAV audio and video.",
+            "description": "Runs the sequencer (edit.json): clips, transitions, SRT subtitles, WAV audio and video. otio also (or only) writes the edit as an OpenTimelineIO timeline for an editor that imports OTIO: layered video tracks with gaps, image-sequence/image/solid-colour media, audio tracks, subtitles as markers, fades and text in metadata.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "spec": {"type": "string"},
-                    "out": {"type": "string"}
+                    "out": {"type": "string", "description": "render folder"},
+                    "otio": {"type": "string", "description": "OpenTimelineIO .otio file to write (without out: timeline only)"}
                 },
-                "required": ["spec", "out"],
+                "required": ["spec"],
                 "additionalProperties": false
             }
         },
@@ -1234,9 +1255,13 @@ fn csv_arg(a: &Map<String, Value>, k: &str) -> Result<Option<String>, String> {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.clone())),
         Some(Value::Array(arr)) => {
-            let mut items = Vec::with_capacity(arr.len());
+            let mut items: Vec<String> = Vec::with_capacity(arr.len());
             for v in arr {
-                let s = v.as_str().ok_or_else(|| format!("\"{k}\" must be a list of strings"))?;
+                // numbers too (frame lists)
+                let s = match v {
+                    Value::Number(n) => n.to_string(),
+                    _ => v.as_str().ok_or_else(|| format!("\"{k}\" must be a list of strings"))?.to_string(),
+                };
                 if !s.is_empty() {
                     items.push(s);
                 }
@@ -1359,6 +1384,7 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             if let Some(o) = str_arg(a, "out")? { v.extend(["--out".into(), o]); }
             if let Some(n) = i64_arg(a, "frame")? { v.extend(["--frame".into(), n.to_string()]); }
             if let Some(fl) = csv_arg(a, "frames_list")? { v.extend(["--frames".into(), fl]); }
+            if let Some(n) = int_arg(a, "sheet")? { v.extend(["--sheet".into(), n.to_string()]); }
             if let Some(vs) = csv_arg(a, "views")? { v.extend(["--views".into(), vs]); }
             if let Some(o) = csv_arg(a, "objects")? { v.extend(["--objects".into(), o]); }
             if let Some(n) = int_arg(a, "size")? { v.extend(["--size".into(), n.to_string()]); }
@@ -1403,6 +1429,12 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
                 if let Some(x) = a.get(k).and_then(|x| x.as_f64()) { v.extend([format!("--{k}"), x.to_string()]); }
             }
         }
+        "beats" => {
+            v.extend(["beats".into(), need(a, "audio")?, "--out".into(), need(a, "out")?]);
+            for k in ["fps", "start", "min_gap", "sensitivity"] {
+                if let Some(x) = a.get(k).and_then(|x| x.as_f64()) { v.extend([format!("--{}", k.replace('_', "-")), x.to_string()]); }
+            }
+        }
         "lipsync" => {
             v.push("lipsync".into());
             if let Some(lines) = a.get("lines") {
@@ -1445,6 +1477,7 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             v.extend(["--out".into(), need(a, "out")?]);
             if let Some(p) = str_arg(a, "into")? { v.extend(["--into".into(), p]); }
             if let Some(p) = str_arg(a, "timeline")? { v.extend(["--timeline".into(), p]); }
+            if let Some(p) = str_arg(a, "markers")? { v.extend(["--markers".into(), p]); }
         }
         "shot" => {
             v.extend(["shot".into(), need(a, "shots")?, "--out".into(), need(a, "out")?]);
@@ -1470,7 +1503,10 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             v.extend(["bake-sim".into(), need(a, "scene")?, need(a, "frames")?, "--out".into(), need(a, "out")?]);
         }
         "edit" => {
-            v.extend(["edit".into(), need(a, "spec")?, "--out".into(), need(a, "out")?]);
+            v.extend(["edit".into(), need(a, "spec")?]);
+            if let Some(o) = str_arg(a, "out")? { v.extend(["--out".into(), o]); }
+            if let Some(o) = str_arg(a, "otio")? { v.extend(["--otio".into(), o]); }
+            if !a.contains_key("out") && !a.contains_key("otio") { return Err("edit: give out (render folder), otio (timeline file) or both".into()); }
         }
         "edit_scene" => {
             v.extend(["edit-scene".into(), need(a, "scene")?, "--patch".into(), need(a, "patch")?]);
@@ -1551,7 +1587,7 @@ fn tool_keys(name: &str) -> &'static [&'static str] {
         "check" => &["scene", "frames", "frame", "profile", "max_tris", "objects", "anim", "target", "rules"],
         "compare" => &["a", "b", "diff", "samples", "tau", "res", "absolute"],
         "measure" => &["scene", "frames", "frame", "action", "objects"],
-        "look" => &["scene", "frames", "frame", "frames_list", "out", "views", "objects", "size", "max_side", "quality", "strict", "lens"],
+        "look" => &["scene", "frames", "frame", "frames_list", "sheet", "out", "views", "objects", "size", "max_side", "quality", "strict", "lens"],
         "stage" => &["scene", "out", "frames_out", "view", "preset", "objects"],
         "render" => &["scene", "frames", "out", "only", "every", "skip_existing", "threads", "video", "profile", "strict"],
         "export" => &["scene", "frames", "out", "frame", "quantize", "validate", "target"],
@@ -1567,10 +1603,11 @@ fn tool_keys(name: &str) -> &'static [&'static str] {
         "bake" => &["scene", "object", "pass", "size", "out"],
         "shot" => &["shots", "out", "into"],
         "sfx" => &["preset", "out", "seed", "pitch", "volume"],
-        "lipsync" => &["out", "audio", "text", "lang", "object", "scene", "start", "fps", "first", "names", "map", "blink", "seed", "perform", "head_bone", "expr", "lines", "into", "timeline"],
+        "beats" => &["audio", "out", "fps", "start", "min_gap", "sensitivity"],
+        "lipsync" => &["out", "audio", "text", "lang", "object", "scene", "start", "fps", "first", "names", "map", "blink", "seed", "perform", "head_bone", "expr", "lines", "into", "timeline", "markers"],
         "tween" => &["frames", "out", "ease", "favor", "step", "library", "fps", "max_angle", "model", "epochs"],
         "bake_sim" => &["scene", "frames", "out"],
-        "edit" => &["spec", "out"],
+        "edit" => &["spec", "out", "otio"],
         "edit_scene" => &["scene", "patch", "out", "dry_run", "confirm", "identity", "auto_tx", "expected_sync", "check", "look_out", "export_out", "views", "lens", "strict", "quantize"],
         "voxel_init" => &["model", "name"],
         "voxel_info" => &["model"],
@@ -1618,7 +1655,7 @@ fn mime_for_path(p: &str) -> &'static str {
 // ------------------------------------------------------------------ write roots and journal
 
 /// Argument keys that write a file; each value present in them is checked against the write roots.
-const WRITE_ARG_KEYS: &[&str] = &["out", "diff", "video", "frames_out", "look_out", "export_out", "review", "bcf", "timeline"];
+const WRITE_ARG_KEYS: &[&str] = &["out", "diff", "video", "frames_out", "look_out", "export_out", "review", "bcf", "timeline", "markers", "otio"];
 
 /// `LAMPIAO_ALLOW_WRITES=any` turns the restriction off; a list of paths (`PATH` syntax) replaces the roots.
 fn write_roots() -> Vec<std::path::PathBuf> {
@@ -1843,7 +1880,7 @@ fn call_tool(name: &str, args: &Map<String, Value>, read_only: bool) -> Value {
                 Err(e) => text(e, true),
             }
         }
-        "check" | "compare" | "plan" | "qto" | "diff" | "clash" | "import" | "measure" | "stage" | "bake" | "bake_sim" | "edit" | "tween" | "shot" | "sfx" | "lipsync"
+        "check" | "compare" | "plan" | "qto" | "diff" | "clash" | "import" | "measure" | "stage" | "bake" | "bake_sim" | "edit" | "tween" | "shot" | "sfx" | "lipsync" | "beats"
         | "draw" | "trace" | "condition" | "check_level"
         | "voxel_init" | "voxel_info" | "voxel_equip" | "voxel_add_cube" | "voxel_add_accessory"
         | "voxel_paint" | "voxel_export" | "voxel_import_bbmodel" => match command_args(name, args) {

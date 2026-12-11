@@ -392,8 +392,9 @@ motion blur and physics treat it the same. For the same field, **the curve wins*
   be `"@name"`, `"@name+6"` or `"@name-2.5"` (offset in frames). `markers_from` reads JSON files relative to the scene
   (`{"markers": {...}}` or a flat map; the scene's own names win): `lampiao beats` writes beats and onsets,
   `lampiao lipsync --markers` one marker per spoken word. An unknown marker is an error that lists the known ones.
+  Marker names use letters, digits and `_` (a `+` or `-` after the name is the offset, so a name with one is refused).
 - `"squash"` on an object: `{"axis": "z", "amount": 0.04, "impact": 0.06, "max": 1.6}` stretches it along its speed
-  (`amount` per m/frame) and squashes it on a sudden stop (`impact` per m/frame of lost speed, decaying over a few
+  (`amount` per m/s) and squashes it on a sudden stop (`impact` per m/s of speed lost in one frame, decaying over a few
   frames), keeping its volume (the other two axes scale by 1/√s), never past `max`. It reads the object's own `loc`
   each frame (frames.jsonl or curves) and writes its `scale`.
 - Write-on: a `curve_to_mesh` tube's UV v runs 0 → 1 along its length (the end cap last). A graph material with
@@ -704,7 +705,7 @@ motion in the clips given — there is no pretrained model. The `done` event rep
 
 - `"compositor"`: list of post-processing nodes applied in float RGBA after each frame in both engines (`exposure`, `color_balance` lift/gamma/gain, `hue_sat`, `blur` (`radius` px, σ = radius/2: exact separable Gaussian up to 32 px, progressive downsampled above — no radius cap, ~17 ms for radius 200 at 1080p; `glare` uses the same; pixel radii are written for the scene `width` and scale with the rendered width, so `lampiao look` tiles and per-frame `width` covers match the full render), `glare`, `vignette`, `lens_distortion` with chromatic `dispersion`, `sharpen`, `mix_color`, `film_grain` (`amount` ≈ standard deviation in display values, default 0.04, `size` px, `seed`; monochrome, strongest in the mid-tones, a new pattern every frame and the same pattern for the same frame), `halation` (`threshold` 0.7, `strength` 0.25, `radius` 12 px, `tint` [1, 0.28, 0.08]: the red-orange glow film shows around highlights), `impact` (`frames` [n, …], `hold` 2, `mode` `invert` | `ink` (black frame, bright shapes white) | `flash` (`color`): the one- or two-frame graphic flash of a hit), `speed_lines` (`from`/`to` frames, `center` [0.5, 0.5] in image fractions, `count` 72, `inner` 0.45 (clear radius, fraction of the half-diagonal), `width` 5 px, `color`, `opacity` 0.85, `every` 2 (a new seeded pattern every n frames), `seed`: tapered radial lines towards the center)).
 - Review: `lampiao look scene.json [frames.jsonl] --sheet 36 --out take.jpg` spreads 36 frames evenly over the whole take
-  (frames.jsonl numbers, else 1 to the last curve key) — the film on one page; with `--views camera` they are the shot's
+  (frames.jsonl numbers, else 1 to the last curve key, which the curves fill in) — the film on one page; with `--views camera` they are the shot's
   frames. `lampiao note scene.json --text "slower here" [--frame 42] [--object ball] [--at x,y,z]` pins a note to that
   moment and object in `review.json` next to the scene (`{"pos", "text", "frame", "object", "source": "note", "status": "open"}`;
   at the object's scene `loc` by default); in `lampiao ui`, select an object and press C at the frame you mean.
@@ -750,7 +751,8 @@ motion in the clips given — there is no pretrained model. The `done` event rep
   true, "perform": true, "head_bone": null, "lines": [{"object": "lia", "audio": "l1.wav", "text": "...", "lang": "pt", "start": 0.5, "expr": {"mouth_smile": 0.3}}]}`.
 - `lampiao edit <edit.json> --out <dir>`: non-linear sequencer with `color`, `image`, `sequence` and `text` clips, `fade_in`/`fade_out`/`wipe` transitions, burned-in `.srt` subtitles, audio mixdown and optional `.avi`/`.y4m`/`.mp4` output (the `.mp4` with the sound).
   `--otio cut.otio` (with or without `--out`) writes the same cut as an OpenTimelineIO timeline, the interchange format
-  editors import directly or through OTIO adapters: overlapping video clips stacked on V1, V2, … by `z` with gaps,
+  editors import directly or through OTIO adapters: overlapping video clips stacked on V1, V2, … in list order (a later clip goes above the
+  earlier ones it overlaps) with gaps,
   `sequence` clips as image sequences, `image` as files, `color` as SolidColor generators, `text` as missing media with
   the text in `metadata.lampiao` (as are fades, wipes and opacity), audio tracks A1, …, and subtitles as markers on V1.
   Checked with the OpenTimelineIO bundled in Blender 5.3 (read, write round trip, image-sequence URLs).

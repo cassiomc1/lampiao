@@ -1043,6 +1043,10 @@ pub fn from_value(mut v: serde_json::Value, base: Option<&std::path::Path>) -> a
 /// What every read scene gets after parsing: marker files merged and split text expanded into letters.
 pub fn finish(sc: &mut Scene, base: Option<&std::path::Path>) -> anyhow::Result<()> {
     load_markers(sc, base)?;
+    // "@name+6" / "@name-2" read the first + or - as the offset, so a name cannot hold one
+    if let Some(k) = sc.markers.keys().find(|k| k.is_empty() || k.contains(['+', '-', '@'])) {
+        anyhow::bail!("marker \"{k}\": use letters, digits and _ (a + or - after the name is a frame offset)");
+    }
     crate::textfx::expand_split(sc, base)
 }
 

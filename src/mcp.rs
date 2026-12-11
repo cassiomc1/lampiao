@@ -939,7 +939,7 @@ fn tools() -> Value {
         },
         {
             "name": "edit",
-            "description": "Runs the sequencer (edit.json): clips, transitions, SRT subtitles, WAV audio and video. otio also (or only) writes the edit as an OpenTimelineIO timeline for Resolve/Premiere: layered video tracks with gaps, image-sequence/image/solid-colour media, audio tracks, subtitles as markers, fades and text in metadata.",
+            "description": "Runs the sequencer (edit.json): clips, transitions, SRT subtitles, WAV audio and video. otio also (or only) writes the edit as an OpenTimelineIO timeline for an editor that imports OTIO: layered video tracks with gaps, image-sequence/image/solid-colour media, audio tracks, subtitles as markers, fades and text in metadata.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -65,6 +65,7 @@ mod motion_match;
 mod neural_tween;
 mod tube;
 mod sfx;
+mod lipsync;
 mod shot;
 mod tween;
 mod usd;
@@ -186,6 +187,10 @@ usage:
   lampiao sfx <whoosh|swish|impact|thud|boom|pop|click|ding|riser|rumble|footstep|blip|list> --out <x.wav> [--seed N] [--pitch P] [--volume V]
                       synthesized sound effect as a 48 kHz WAV (no sample files; same inputs, same samples);
                       audio tracks also take sfx (a preset name), seed and pitch
+  lampiao lipsync [voice.wav] --object <index|name> --out <frames.jsonl> [--text <transcript>|--text-file t.txt] [--lang auto|pt|en] [--scene scene.json] [--start S] [--fps F] [--names autorig|vrm|jaw] [--map aa=Mouth_A,jaw=-] [--blink] [--seed N] [--expr mouth_smile=0.4] [--into frames.jsonl] [--timeline t.json]
+                      mouth shape keys from a voice WAV and its text (English or Portuguese) as set.<obj>.morph tracks:
+                      speech islands from the audio, syllables from the text, blinks and a held expression; --spec lines.json
+                      (or --spec-json '<json>') takes several lines or characters
   lampiao shot <shots.json> --out <frames.jsonl> [--into frames.jsonl]
                       camera moves as a camera track: static, dolly, orbit, handheld (seeded shake) and dolly_zoom
                       (lens follows the distance, the subject keeps its size); --into merges the cam into existing frames
@@ -231,6 +236,7 @@ fn main() {
         Some("tween") => tween::run_cli(&a),
         Some("shot") => shot::run_cli(&a),
         Some("sfx") => sfx::run_cli(&a),
+        Some("lipsync") => lipsync::run_cli(&a),
         Some("version") | Some("--version") => {
             // BRIDGE: version of the bridge ↔ binary contract (segments, --hash receipt, bridge particles, LAMPIAO_POST/COMPOSITOR)
             println!("{}", serde_json::json!({"version": env!("CARGO_PKG_VERSION"), "git": env!("LAMPIAO_GIT"), "bridge": 4}));

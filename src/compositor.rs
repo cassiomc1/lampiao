@@ -106,6 +106,56 @@ pub enum CompNode {
         #[serde(default = "d_halation_tint")]
         tint: [f32; 3],
     },
+    /// anime impact frame: for `hold` frames from each of `frames`, the picture turns into `invert` (negative),
+    /// `ink` (hard black-and-white by luminance, `color` as the paper) or `flash` (blown toward `color`)
+    Impact {
+        frames: Vec<i64>,
+        #[serde(default = "d_two")]
+        hold: i64,
+        #[serde(default = "d_impact_mode")]
+        mode: String,
+        #[serde(default = "d_ones3")]
+        color: [f32; 3],
+    },
+    /// radial speed lines (manga focus lines) around `center` (0..1 of the frame, y down), between frames
+    /// `from`..`to` (every frame when absent); a new seeded pattern every `every` frames (2 = on twos)
+    SpeedLines {
+        #[serde(default)]
+        from: Option<i64>,
+        #[serde(default)]
+        to: Option<i64>,
+        #[serde(default = "d_center")]
+        center: [f32; 2],
+        #[serde(default = "d_lines")]
+        count: u32,
+        /// clear radius around the center, as a fraction of the half diagonal
+        #[serde(default = "d_inner")]
+        inner: f32,
+        /// line width at the frame edge, px
+        #[serde(default = "d_line_w")]
+        width: f32,
+        #[serde(default = "d_ones3")]
+        color: [f32; 3],
+        #[serde(default = "d_line_op")]
+        opacity: f32,
+        #[serde(default = "d_two")]
+        every: i64,
+        #[serde(default)]
+        seed: u32,
+    },
+}
+
+fn d_two() -> i64 { 2 }
+fn d_impact_mode() -> String { "invert".into() }
+fn d_center() -> [f32; 2] { [0.5, 0.5] }
+fn d_lines() -> u32 { 72 }
+fn d_inner() -> f32 { 0.45 }
+fn d_line_w() -> f32 { 5.0 }
+fn d_line_op() -> f32 { 0.85 }
+
+/// Seeded value in [0, 1) for line `i` of pattern `k`.
+fn rnd(seed: u32, k: i64, i: u32, salt: u64) -> f32 {
+    (hash_unit(k, i as i64, salt ^ ((seed as u64) << 20)) + 1.0) * 0.5
 }
 
 /// Hash of a lattice point to [-1, 1] (SplitMix64).
@@ -465,6 +515,85 @@ pub fn apply_at(pix: Pix, w: u32, h: u32, nodes: &[CompNode], px_scale: f32, fra
                     }
                 }
             }
+            CompNode::Impact { frames, hold, mode, color } => {
+                if frames.iter().any(|&f| frame >= f && frame < f + (*hold).max(1)) {
+                    match mode.as_str() {
+                        "ink" => {
+                            for p in &mut buf {
+                                let l = 0.2126 * lin_to_srgb(p[0]) + 0.7152 * lin_to_srgb(p[1]) + 0.0722 * lin_to_srgb(p[2]);
+                                let v = if l > 0.5 { *color } else { [0.0; 3] };
+                                p[0] = v[0];
+                                p[1] = v[1];
+                                p[2] = v[2];
+                            }
+                        }
+                        "flash" => {
+                            for p in &mut buf {
+                                for c in 0..3 {
+                                    p[c] = p[c] * 0.25 + color[c] * 0.9;
+                                }
+                            }
+                        }
+                        _ => {
+                            for p in &mut buf {
+                                for c in 0..3 {
+                                    p[c] = srgb_to_lin(1.0 - lin_to_srgb(p[c].clamp(0.0, 1.0)));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            CompNode::SpeedLines { from, to, center, count, inner, width, color, opacity, every, seed } => {
+                if from.is_none_or(|a| frame >= a) && to.is_none_or(|z| frame <= z) && *count > 0 {
+                    let k = frame.div_euclid((*every).max(1));
+                    let (cx, cy) = (center[0] * wu as f32, center[1] * hu as f32);
+                    let half = 0.5 * ((wu * wu + hu * hu) as f32).sqrt();
+                    let wpx = (*width * px_scale).max(0.5);
+                    // line i: angle, start radius (fraction of half diagonal), width scale
+                    let lines: Vec<(f32, f32, f32)> = (0..*count)
+                        .map(|i| {
+                            let a = (i as f32 + rnd(*seed, k, i, 1)) / *count as f32 * std::f32::consts::TAU;
+                            (a, *inner + rnd(*seed, k, i, 2) * (1.0 - *inner) * 0.45, 0.35 + rnd(*seed, k, i, 3) * 0.9)
+                        })
+                        .collect();
+                    for y in 0..hu {
+                        for x in 0..wu {
+                            let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+                            let r = (dx * dx + dy * dy).sqrt();
+                            let rn = r / half;
+                            if rn <= *inner {
+                                continue;
+                            }
+                            let th = dy.atan2(dx).rem_euclid(std::f32::consts::TAU);
+                            let mut cov = 0.0f32;
+                            for &(a, r0, ws) in &lines {
+                                if rn <= r0 {
+                                    continue;
+                                }
+                                let mut da = (th - a).abs();
+                                if da > std::f32::consts::PI {
+                                    da = std::f32::consts::TAU - da;
+                                }
+                                if da > 0.2 {
+                                    continue;
+                                }
+                                // tapered: zero at its start, full width at the frame edge
+                                let w = wpx * ws * ((rn - r0) / (1.0 - r0)).min(1.0);
+                                let d = r * da.sin();
+                                cov = cov.max((w * 0.5 + 0.5 - d).clamp(0.0, 1.0));
+                            }
+                            if cov > 0.0 {
+                                let p = &mut buf[y * wu + x];
+                                let f = cov * *opacity;
+                                for c in 0..3 {
+                                    p[c] += (color[c] - p[c]) * f;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             CompNode::Halation { threshold, strength, radius, tint } => {
                 let hi: Vec<[f32; 4]> = buf.iter().map(|p| {
                     let lum = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
@@ -513,6 +642,32 @@ pub fn apply_at(pix: Pix, w: u32, h: u32, nodes: &[CompNode], px_scale: f32, fra
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn impact_frames_and_speed_lines_only_on_their_frames() {
+        let (w, h) = (64u32, 48u32);
+        let grey = || Pix::U8([100u8, 100, 100, 255].repeat((w * h) as usize));
+        let nodes: Vec<CompNode> = serde_json::from_str(r#"[{"type": "impact", "frames": [10], "hold": 2}]"#).unwrap();
+        let px = |p: &Pix| match p { Pix::U8(b) => b[0], _ => 0 };
+        assert_eq!(px(&apply_at(grey(), w, h, &nodes, 1.0, 9)), 100);
+        assert_eq!(px(&apply_at(grey(), w, h, &nodes, 1.0, 10)), 155);
+        assert_eq!(px(&apply_at(grey(), w, h, &nodes, 1.0, 11)), 155);
+        assert_eq!(px(&apply_at(grey(), w, h, &nodes, 1.0, 12)), 100);
+        let ink: Vec<CompNode> = serde_json::from_str(r#"[{"type": "impact", "frames": [1], "mode": "ink"}]"#).unwrap();
+        assert_eq!(px(&apply_at(grey(), w, h, &ink, 1.0, 1)), 0);
+        let sl: Vec<CompNode> = serde_json::from_str(r#"[{"type": "speed_lines", "from": 5, "to": 8, "count": 40}]"#).unwrap();
+        let lit = |p: &Pix| match p { Pix::U8(b) => b.chunks_exact(4).filter(|q| q[0] > 150).count(), _ => 0 };
+        let centre = |p: &Pix| match p { Pix::U8(b) => b[((h / 2 * w + w / 2) * 4) as usize], _ => 0 };
+        assert_eq!(lit(&apply_at(grey(), w, h, &sl, 1.0, 4)), 0);
+        let on = apply_at(grey(), w, h, &sl, 1.0, 6);
+        assert!(lit(&on) > 50, "lines drawn: {}", lit(&on));
+        assert_eq!(centre(&on), 100, "the centre stays clear");
+        // on twos: frames 6 and 7 share a pattern, 8 has a new one
+        let b = |f| match apply_at(grey(), w, h, &sl, 1.0, f) { Pix::U8(b) => b, _ => vec![] };
+        assert_eq!(b(6), b(7));
+        assert_ne!(b(7), b(8));
+    }
+
 
     #[test]
     fn compositor_exposure_vignette_and_glare() {

@@ -30,10 +30,32 @@ export interface SceneSpec {
   post?: Record<string, unknown>;
   materials: Record<string, MaterialSpec | string>;
   objects: Record<string, unknown>[];
-  anim?: Record<string, unknown>[];
+  anim?: CurveSpec[];
   drivers?: Record<string, unknown>[];
   /** named parameters (`{"R": 0.05, "H": "=R*4"}`); with this block, any `"=expr"` string in the scene reads them */
   params?: Record<string, unknown>;
+  /** named moments in video seconds (`{"hit": 1.25}`); key frames take `"@hit"`, `"@hit+3"` */
+  markers?: Record<string, number>;
+  /** JSON marker files (`lampiao beats`, `lipsync --markers`), relative to the scene */
+  markers_from?: string[];
+  /** compositor nodes (`impact`, `speed_lines`, `film_grain`, ...) */
+  compositor?: Record<string, unknown>[];
+}
+
+/** One `anim` curve; `keys` frames may be numbers or marker references (`"@hit+3"`). */
+export interface CurveSpec {
+  path: string;
+  keys: unknown[];
+  interp?: string;
+  extrap?: "constant" | "linear" | "cycle";
+  /** sample every n frames and hold ("on twos" = 2) */
+  hold?: number;
+  /** the same curve on each target (path with one `*`), offset by `stagger` frames */
+  targets?: string[];
+  stagger?: number;
+  stagger_from?: "first" | "last" | "center" | "edges" | "random";
+  seed?: number;
+  [k: string]: unknown;
 }
 
 /** Bones simulated as capsules joined by spherical joints (see `lampiao spec --topic physics`). */
@@ -166,6 +188,33 @@ export class LampiaoClient {
   tween(framesPath: string, outPath: string, ease = "monotone", favor = 0, step = 1, library: string[] = [], fps = 24, maxAngle = 30, model: "nearest" | "mlp" = "nearest", epochs = 30): string {
     const args = ["tween", framesPath, "--out", outPath, "--ease", ease, "--favor", String(favor), "--step", String(step)];
     if (library.length) args.push("--library", library.join(","), "--fps", String(fps), "--max-angle", String(maxAngle), "--model", model, "--epochs", String(epochs));
+    return this.exec(args);
+  }
+
+  /** Onsets, tempo and beat grid of a WAV as markers (video seconds) for `markers_from`. */
+  beats(audioPath: string, outPath: string, fps?: number, start = 0, minGap = 0.1, sensitivity = 1): string {
+    const args = ["beats", audioPath, "--out", outPath, "--start", String(start), "--min-gap", String(minGap), "--sensitivity", String(sensitivity)];
+    if (fps) args.push("--fps", String(fps));
+    return this.exec(args);
+  }
+
+  /** Pins a review note to a moment and an object in review.json next to the scene. */
+  note(scenePath: string, text: string, frame?: number, object?: string): string {
+    const args = ["note", scenePath, "--text", text];
+    if (frame !== undefined) args.push("--frame", String(frame));
+    if (object) args.push("--object", object);
+    return this.exec(args);
+  }
+
+  /** Temporal contact sheet: `sheet` frames spread evenly over the whole take. */
+  lookSheet(scenePath: string, outPath: string, sheet: number, framesPath?: string, views = "camera"): string {
+    const args = ["look", scenePath, ...(framesPath ? [framesPath] : []), "--out", outPath, "--sheet", String(sheet), "--views", views];
+    return this.exec(args);
+  }
+
+  /** Sequencer: renders the cut into `outDir` and/or writes it as an OpenTimelineIO timeline. */
+  edit(specPath: string, outDir?: string, otioPath?: string): string {
+    const args = ["edit", specPath, ...(outDir ? ["--out", outDir] : []), ...(otioPath ? ["--otio", otioPath] : [])];
     return this.exec(args);
   }
 

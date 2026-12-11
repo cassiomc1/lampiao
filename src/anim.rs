@@ -1062,11 +1062,177 @@ pub fn lint_animation(sc: &crate::scene::Scene, frames: &[crate::scene::Frame]) 
         }
     }
 
-    if issues.is_empty() {
+    let style = motion_style(sc, frames);
+    let mut rep = if issues.is_empty() {
         serde_json::json!({"ok": true, "frames": frames.len()})
     } else {
         serde_json::json!({"ok": false, "frames": frames.len(), "issues": issues})
+    };
+    if !style.is_empty() {
+        rep["style"] = serde_json::Value::Array(style);
     }
+    rep
+}
+
+/// Objects whose curves are stepped on purpose (`constant` or `steps` keys, `hold` > 1): their holds and jumps are
+/// the look, not a flaw.
+fn stepped_objects(sc: &crate::scene::Scene) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    for c in &sc.anim {
+        let txt = serde_json::to_string(&c.keys).unwrap_or_default();
+        let stepped = c.hold > 1
+            || matches!(c.interp.as_deref(), Some("constant" | "steps"))
+            || txt.contains("\"constant\"")
+            || txt.contains("\"steps\"");
+        if !stepped {
+            continue;
+        }
+        let names: Vec<String> = if c.targets.is_empty() {
+            vec![c.path.clone()]
+        } else {
+            c.targets.iter().map(|t| c.path.replace('*', t)).collect()
+        };
+        for p in names {
+            if let Some(rest) = p.strip_prefix("objects.") {
+                // the object name is everything before the last field (names may contain dots)
+                for o in &sc.objects {
+                    if rest.starts_with(&format!("{}.", o.name)) {
+                        out.insert(o.name.clone());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Motion-craft notes (style, never errors: `ok` does not change). Per moving object:
+/// `DEAD_HOLD` (15+ still frames between two moves: a hold with nothing happening), `ABRUPT_STOP` / `ABRUPT_START`
+/// (full speed to rest, or rest to full speed, in one frame: no ease), `LINEAR_MOTION` (8+ frames at one constant
+/// velocity: reads mechanical), `POP` (one frame jumps 4x farther than its neighbours), and across objects
+/// `SYNCED_START` (3+ objects start moving on the same frame: offset them with `stagger`). Objects animated with
+/// stepped curves on purpose skip the hold and jump rules.
+pub fn motion_style(sc: &crate::scene::Scene, frames: &[crate::scene::Frame]) -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let n_obj = sc.objects.len();
+    if frames.len() < 3 || n_obj == 0 {
+        return Vec::new();
+    }
+    // world-independent pose track per object: location, plus rotation as a second "is it moving" signal
+    let mut loc: Vec<Vec3> = sc.objects.iter().map(|o| Vec3::from(o.loc)).collect();
+    let mut rot: Vec<Vec3> = sc.objects.iter().map(|o| Vec3::from(o.rot)).collect();
+    let mut tl: Vec<Vec<Vec3>> = vec![Vec::with_capacity(frames.len()); n_obj];
+    let mut tr: Vec<Vec<Vec3>> = vec![Vec::with_capacity(frames.len()); n_obj];
+    let fnum: Vec<i64> = frames.iter().map(|f| f.f).collect();
+    for fr in frames {
+        for (k, d) in &fr.set {
+            let idx = k.parse::<usize>().ok().filter(|&i| i < n_obj).or_else(|| sc.objects.iter().position(|o| o.name == *k));
+            let Some(i) = idx else { continue };
+            if let Some(l) = d.loc {
+                loc[i] = Vec3::from(l);
+            }
+            if let Some(r) = d.rot {
+                rot[i] = Vec3::from(r);
+            }
+        }
+        for i in 0..n_obj {
+            tl[i].push(loc[i]);
+            tr[i].push(rot[i]);
+        }
+    }
+    let stepped = stepped_objects(sc);
+    let mut out = Vec::new();
+    let mut starts: std::collections::BTreeMap<i64, Vec<String>> = std::collections::BTreeMap::new();
+    const STILL: f32 = 1e-4; // m (or rad) per frame
+    for i in 0..n_obj {
+        let name = &sc.objects[i].name;
+        let n = tl[i].len();
+        // speed into frame k (k >= 1)
+        let sp: Vec<f32> = (0..n).map(|k| if k == 0 { 0.0 } else { (tl[i][k] - tl[i][k - 1]).length() }).collect();
+        let sr: Vec<f32> = (0..n).map(|k| if k == 0 { 0.0 } else { (tr[i][k] - tr[i][k - 1]).length() }).collect();
+        let moving: Vec<bool> = (0..n).map(|k| k > 0 && (sp[k] > STILL || sr[k] > STILL)).collect();
+        if !moving.iter().any(|m| *m) {
+            continue;
+        }
+        let peak = sp.iter().cloned().fold(0.0, f32::max);
+        let is_stepped = stepped.contains(name);
+        // starts of motion (rest -> moving), for SYNCED_START
+        for k in 1..n {
+            if moving[k] && (k == 1 || !moving[k - 1]) {
+                starts.entry(fnum[k]).or_default().push(name.clone());
+            }
+        }
+        if !is_stepped {
+            // DEAD_HOLD: a still run of 15+ frames with motion on both sides
+            let mut k = 1;
+            while k < n {
+                if !moving[k] {
+                    let a = k;
+                    while k < n && !moving[k] {
+                        k += 1;
+                    }
+                    let len = k - a;
+                    let moved_before = moving[1..a].iter().any(|m| *m);
+                    if len >= 15 && moved_before && k < n {
+                        out.push(json!({"code": "DEAD_HOLD", "object": name, "frames": [fnum[a], fnum[k - 1]],
+                            "hint": "nothing moves for this long between two moves: add a slow drift or idle (noise mod, small scale breath) or cut the hold"}));
+                    }
+                } else {
+                    k += 1;
+                }
+            }
+            // ABRUPT_STOP / ABRUPT_START: a fast move that ends or begins in a single frame
+            let fast = (peak * 0.5).max(0.01);
+            for k in 2..n {
+                if sp[k - 1] >= fast && sp[k] < sp[k - 1] * 0.1 && !moving[k] {
+                    out.push(json!({"code": "ABRUPT_STOP", "object": name, "frame": fnum[k],
+                        "speed_m_per_frame": (sp[k - 1] * 1000.0).round() / 1000.0,
+                        "hint": "it stops dead: ease out (bezier, *_out easing or spring) so the landing has a tail"}));
+                }
+                if sp[k] >= fast && !moving[k - 1] && k + 1 < n && sp[k + 1] <= sp[k] * 1.5 {
+                    out.push(json!({"code": "ABRUPT_START", "object": name, "frame": fnum[k],
+                        "speed_m_per_frame": (sp[k] * 1000.0).round() / 1000.0,
+                        "hint": "it starts at full speed: ease in, or add a short anticipation before the move"}));
+                }
+            }
+            // POP: one frame much farther than both neighbours
+            for k in 2..n.saturating_sub(1) {
+                if sp[k] > 0.05 && sp[k] > 4.0 * sp[k - 1].max(sp[k + 1]) {
+                    out.push(json!({"code": "POP", "object": name, "frame": fnum[k], "jump_m": (sp[k] * 1000.0).round() / 1000.0,
+                        "hint": "a one-frame jump: a missing in-between or a stray key (use `constant` keys if it is a cut)"}));
+                }
+            }
+        }
+        // LINEAR_MOTION: 8+ frames at one constant velocity
+        // a run keeps the velocity of its first step within 1% (the middle of a slow ease drifts out of it)
+        let mut run = 0usize;
+        let mut v0 = Vec3::ZERO;
+        for k in 2..=n {
+            if run == 0 {
+                v0 = tl[i][k - 1] - tl[i][k - 2];
+            }
+            let same = k < n && v0.length() > 1e-3 && {
+                let a = tl[i][k] - tl[i][k - 1];
+                (a - v0).length() <= 0.01 * v0.length()
+            };
+            if same {
+                run += 1;
+            } else {
+                if run + 2 >= 8 {
+                    out.push(json!({"code": "LINEAR_MOTION", "object": name, "frames": [fnum[k - run - 2], fnum[k - 1]],
+                        "hint": "constant speed reads mechanical: ease in and out, or arc the path"}));
+                }
+                run = 0;
+            }
+        }
+    }
+    for (f, names) in starts {
+        if names.len() >= 3 {
+            out.push(json!({"code": "SYNCED_START", "frame": f, "objects": names,
+                "hint": "these start on the same frame: offset them 2-4 frames (`targets` + `stagger` on the curve)"}));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1194,5 +1360,41 @@ mod tests {
         let rep = lint_animation(&sc, &bad);
         assert_eq!(rep["ok"], false);
         assert_eq!(rep["issues"][0]["code"], "LOOP_CLOSURE");
+    }
+
+    #[test]
+    fn motion_style_flags_mechanical_motion_but_not_eased_or_stepped() {
+        let sc = |anim: &str| -> crate::scene::Scene {
+            serde_json::from_str(&format!(
+                r#"{{"width":8,"height":8,"fps":24,"objects":[{{"name":"a","kind":"empty"}},{{"name":"b","kind":"empty"}},{{"name":"c","kind":"empty"}}],"anim":{anim}}}"#
+            ))
+            .unwrap()
+        };
+        let frames: Vec<crate::scene::Frame> = (1..=60).map(|f| serde_json::from_str(&format!(r#"{{"f":{f}}}"#)).unwrap()).collect();
+        let run = |anim: &str| {
+            let s = sc(anim);
+            let mut fr = frames.clone();
+            crate::curves::apply(&s, &mut fr).unwrap();
+            let codes: Vec<String> = motion_style(&s, &fr).iter().map(|v| v["code"].as_str().unwrap().to_string()).collect();
+            codes
+        };
+        // linear move with dead start/stop, three objects in sync, then a long hold and a second move
+        let codes = run(r#"[{"path":"objects.*.loc","targets":["a","b","c"],"keys":[[5,[0,0,0]],[15,[1,0,0]],[40,[1,0,0]],[50,[2,0,0]]],"interp":"linear"}]"#);
+        for c in ["LINEAR_MOTION", "ABRUPT_STOP", "ABRUPT_START", "SYNCED_START", "DEAD_HOLD"] {
+            assert!(codes.iter().any(|x| x == c), "{c} in {codes:?}");
+        }
+        // eased (bezier) and staggered: none of the mechanical notes
+        let codes = run(r#"[{"path":"objects.*.loc","targets":["a","b","c"],"stagger":3,"keys":[[5,[0,0,0]],[15,[1,0,0]]]}]"#);
+        assert!(codes.is_empty(), "{codes:?}");
+        // on twos: holds and jumps are the look
+        let codes = run(r#"[{"path":"objects.a.loc","hold":2,"keys":[[5,[0,0,0]],[15,[1,0,0]],[40,[1,0,0]],[50,[2,0,0]]]}]"#);
+        assert!(!codes.iter().any(|c| c == "DEAD_HOLD" || c == "POP" || c.starts_with("ABRUPT")), "{codes:?}");
+        // style notes never make the lint fail
+        let s = sc(r#"[{"path":"objects.a.loc","keys":[[5,[0,0,0]],[15,[1,0,0]]],"interp":"linear"}]"#);
+        let mut fr = frames.clone();
+        crate::curves::apply(&s, &mut fr).unwrap();
+        let rep = lint_animation(&s, &fr);
+        assert_eq!(rep["ok"], true);
+        assert!(rep["style"].as_array().is_some_and(|a| !a.is_empty()));
     }
 }

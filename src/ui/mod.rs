@@ -70,6 +70,8 @@ struct App {
     dock: DockState,
     prefs: UiPrefs,
     fullscreen_vp: bool,
+    /// note being written (C): text, frame, object
+    note: Option<(String, i64, Option<usize>)>,
     vp_tex: Option<egui::TextureHandle>,
     vp_rgba_base: Vec<u8>,
     vp_obj_ids: Vec<u16>,
@@ -108,6 +110,7 @@ impl App {
             dock: DockState::default(),
             prefs,
             fullscreen_vp: false,
+            note: None,
             vp_tex: None,
             vp_rgba_base: Vec::new(),
             vp_obj_ids: Vec::new(),
@@ -723,6 +726,40 @@ impl App {
         // Quick menus and dialogs
         panels::show_quick_menus(ctx, &mut self.panels, &mut self.doc, &mut self.selected);
         self.dock.show_dialogs(ctx, &mut self.doc, self.selected.first().copied());
+        self.show_note_dialog(ctx);
+    }
+
+    /// The note window (C): pins the text to the current frame and the selected object in review.json.
+    fn show_note_dialog(&mut self, ctx: &egui::Context) {
+        let Some((mut text, frame, obj)) = self.note.take() else { return };
+        let name = obj.and_then(|i| self.doc.objects().get(i)).and_then(|o| o.get("name")).and_then(|n| n.as_str()).map(str::to_string);
+        let mut keep = true;
+        let mut pin = false;
+        egui::Window::new(format!("Note · frame {frame}{}", name.as_deref().map(|n| format!(" · {n}")).unwrap_or_default()))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let r = ui.add(egui::TextEdit::multiline(&mut text).desired_rows(3).hint_text("What should change here?"));
+                r.request_focus();
+                ui.horizontal(|ui| {
+                    if ui.button("Pin").clicked() || (ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command)) {
+                        pin = true;
+                    }
+                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        keep = false;
+                    }
+                });
+            });
+        if pin && !text.trim().is_empty() {
+            if let Some(dir) = self.doc.path.as_deref().and_then(|p| p.parent()) {
+                let pos = obj.map(|i| self.doc.object_loc(i)).unwrap_or(self.cam.target);
+                let _ = crate::review::add_note(&dir.join("review.json"), pos.into(), Some(frame), name.as_deref(), text.trim());
+            }
+            keep = false;
+        }
+        if keep {
+            self.note = Some((text, frame, obj));
+        }
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
@@ -773,6 +810,9 @@ impl App {
             if i.key_pressed(egui::Key::Backtick) {
                 self.panels.show_dock = !self.panels.show_dock;
                 self.save_prefs();
+            }
+            if i.key_pressed(egui::Key::C) && !cmd && self.modal.is_none() && self.mesh_edit.is_none() && self.note.is_none() {
+                self.note = Some((String::new(), self.dock.current_frame as i64, self.selected.first().copied()));
             }
             if i.key_pressed(egui::Key::F) && self.modal.is_none() {
                 if let Some(&idx) = self.selected.first() {

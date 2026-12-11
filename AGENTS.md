@@ -56,6 +56,11 @@ list of extra roots, or `any` to disable the confinement.
 Animation: besides per-frame values in frames.jsonl, `scene.json` can carry `"anim"` keyframe curves (bezier, easings,
 extrapolation) on objects, bones, shape keys, materials (including node-graph inputs:
 `materials.<m>.nodes.<node>.<input>`), camera and world — fewer frame lines to write.
+Direct motion on moments: `"markers"` / `"markers_from"` (from `lampiao beats music.wav` or `lipsync --markers`) and key
+frames like `"@hit+3"`; `"spring"` and `"steps"` interpolation, curve `hold: 2` (on twos), `targets` + `stagger` on a
+`*` path; object `squash`, text `split` (per-letter entrances), compositor `impact` / `speed_lines`. `check --anim`
+adds `style` notes (`LINEAR_MOTION`, `ABRUPT_STOP`, `DEAD_HOLD`, `SYNCED_START`, …); `look --sheet 24` shows the
+whole take; `lampiao note` (or C in `ui`) pins a note to a frame and object; `edit --otio` exports the cut.
 
 Everything is written in English (code, comments, messages, docs, names, PR titles). CI's `english` job fails a PR
 that adds Portuguese lines: run `python3 tools/check_english.py` (added lines vs `origin/main`) before pushing; a

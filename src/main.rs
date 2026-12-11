@@ -103,7 +103,7 @@ type JpegWorker = std::thread::JoinHandle<anyhow::Result<usize>>;
 const USAGE: &str = "lampiao — headless 3D renderer (wgpu: Metal/Vulkan) for agents
 
 usage:
-  lampiao render <scene.json> <frames.jsonl> --out <folder> [--only A-B] [--every N] [--skip-existing] [--threads N] [--video out.avi|out.y4m] [--strict] [--hash] [--out-force] [--timings report.json]
+  lampiao render <scene.json> <frames.jsonl> --out <folder> [--only A-B] [--every N] [--skip-existing] [--threads N] [--video out.mp4|out.avi|out.y4m] [--strict] [--hash] [--out-force] [--timings report.json]
                       writes fNNNN.jpg, or .png/.exr according to \"format\" in scene.json (jpg, png, png16, exr, exr32)
   lampiao edit <edit.json> --out <folder>
                       assembles clips, transitions, SRT subtitles, WAV audio and video without ffmpeg
@@ -187,10 +187,11 @@ usage:
   lampiao sfx <whoosh|swish|impact|thud|boom|pop|click|ding|riser|rumble|footstep|blip|list> --out <x.wav> [--seed N] [--pitch P] [--volume V]
                       synthesized sound effect as a 48 kHz WAV (no sample files; same inputs, same samples);
                       audio tracks also take sfx (a preset name), seed and pitch
-  lampiao lipsync [voice.wav] --object <index|name> --out <frames.jsonl> [--text <transcript>|--text-file t.txt] [--lang auto|pt|en] [--scene scene.json] [--start S] [--fps F] [--names autorig|vrm|jaw] [--map aa=Mouth_A,jaw=-] [--blink] [--seed N] [--expr mouth_smile=0.4] [--into frames.jsonl] [--timeline t.json]
+  lampiao lipsync [voice.wav] --object <index|name> --out <frames.jsonl> [--text <transcript>|--text-file t.txt] [--lang auto|pt|en] [--scene scene.json] [--start S] [--fps F] [--names autorig|vrm|jaw] [--map aa=Mouth_A,jaw=-] [--blink] [--seed N] [--perform [--head-bone B]] [--expr mouth_smile=0.4] [--into frames.jsonl] [--timeline t.json]
                       mouth shape keys from a voice WAV and its text (English or Portuguese) as set.<obj>.morph tracks:
-                      speech islands from the audio, syllables from the text, blinks and a held expression; --spec lines.json
-                      (or --spec-json '<json>') takes several lines or characters
+                      speech islands from the audio, syllables from the text, blinks and a held expression; --perform adds
+                      head nods/sway (object rot or --head-bone), brow_raise and blinks in pauses; warns about shape keys
+                      the scene's GLB lacks; --spec lines.json (or --spec-json '<json>') takes several lines or characters
   lampiao shot <shots.json> --out <frames.jsonl> [--into frames.jsonl]
                       camera moves as a camera track: static, dolly, orbit, handheld (seeded shake) and dolly_zoom
                       (lens follows the distance, the subject keeps its size); --into merges the cam into existing frames
@@ -718,6 +719,59 @@ fn write_png(path: &str, w: u32, h: u32, rgba: &[u8]) -> anyhow::Result<()> {
     result.with_context(|| format!("PNG {path}"))
 }
 
+/// Morph names that frames.jsonl sets but the object's GLB does not have (they would silently do nothing).
+/// Numeric names (target indices) are not checked.
+fn missing_morphs(w: &world::World, frames: &[scene::Frame], names: &[String]) -> Vec<String> {
+    let mut used: std::collections::BTreeMap<usize, std::collections::BTreeSet<String>> = Default::default();
+    for f in frames {
+        for (k, d) in &f.set {
+            if let (Ok(i), Some(m)) = (k.parse::<usize>(), &d.morph) {
+                used.entry(i).or_default().extend(m.keys().filter(|n| n.parse::<usize>().is_err()).cloned());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (i, keys) in used {
+        if keys.is_empty() {
+            continue;
+        }
+        let label = match names.get(i).filter(|n| !n.is_empty()) {
+            Some(n) => format!("object \"{n}\" ({i})"),
+            None => format!("object {i}"),
+        };
+        match w.morph_names(i) {
+            None => out.push(format!(
+                "{label} has no shape keys (morph targets), so frames.jsonl morph changes on it do nothing; \
+                 give its GLB shape keys (auto-rig `arp-clone face-shapes` or the Blender \"Prepare Face\" button fill jaw_open/viseme_*)"
+            )),
+            Some(have) => {
+                let miss: Vec<String> = keys.difference(&have).cloned().collect();
+                if !miss.is_empty() {
+                    let list: Vec<String> = have.iter().cloned().collect();
+                    out.push(format!(
+                        "{label} has no shape key named {} (it has: {}); rename them with lipsync --names/--map",
+                        miss.join(", "),
+                        if list.is_empty() { "only unnamed targets".to_string() } else { list.join(", ") }
+                    ));
+                }
+                let empty: Vec<String> = keys.intersection(&w.empty_morphs(i)).cloned().collect();
+                if !empty.is_empty() {
+                    out.push(format!(
+                        "{label}: shape key{} {} {} empty (all offsets zero), so driving {} does nothing; sculpt {} \
+                         (auto-rig \"Prepare Face\" fills the mouth and brows, not blinks or eye looks)",
+                        if empty.len() > 1 { "s" } else { "" },
+                        empty.join(", "),
+                        if empty.len() > 1 { "are" } else { "is" },
+                        if empty.len() > 1 { "them" } else { "it" },
+                        if empty.len() > 1 { "them" } else { "it" }
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// `folder/f0001.jpg` + `depth` → `folder/f0001.depth.png`
 fn aov_path(frame: &str, name: &str) -> String {
     let p = std::path::Path::new(frame);
@@ -1057,6 +1111,11 @@ fn render(a: &[String]) -> anyhow::Result<()> {
     let engine = sc.post.engine.clone();
     let mut w = world::World::load(sc, &frames, &base)?;
     if let Some(report) = &cpu_report { report.lock().unwrap().record("load", profiling::elapsed(load_started)); }
+    let missing = missing_morphs(&w, &frames, &obj_names);
+    for m in &missing {
+        eprintln!("{}", serde_json::json!({"ev": "warn", "msg": m}));
+    }
+    anyhow::ensure!(missing.is_empty() || !a.iter().any(|x| x == "--strict"), "render --strict: {}", missing.join("; "));
     if aov_ids {
         // id table of the object/material passes (value in the PNG = index + 1; 0 = background)
         let mut ids = serde_json::json!({"objects": obj_names, "materials": w.mat_names});
@@ -1151,7 +1210,13 @@ fn render(a: &[String]) -> anyhow::Result<()> {
     }
     if !audio_tracks.is_empty() {
         let dur = frames.last().map(|f| f.t.unwrap_or(f.f as f32 / fps_sc)).unwrap_or(1.0) + 1.0 / fps_sc;
-        video::mix_audio(&audio_tracks, dur, &base, &std::path::Path::new(&out).join("audio.wav"))?;
+        let wav = std::path::Path::new(&out).join("audio.wav");
+        video::mix_audio(&audio_tracks, dur, &base, &wav)?;
+        if let Some(vp) = &video_out {
+            if video::mux_audio_mp4(vp, &wav)? {
+                eprintln!("{}", serde_json::json!({"ev": "audio", "video": vp, "wav": wav}));
+            }
+        }
     }
     drop(tx);
     let done = join_jpeg_workers(workers)?;

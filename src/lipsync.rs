@@ -30,8 +30,8 @@
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 // ───────────────────────────── shapes ─────────────────────────────
 
@@ -794,13 +794,25 @@ pub fn align(clauses: &[Vec<Syl>], islands: &[(f32, f32)]) -> (Vec<Seg>, &'stati
         }
         return (segs, "clause");
     }
+    if let Some(segs) = align_grouped(clauses, islands) {
+        return (segs, "grouped");
+    }
+    let all: Vec<(usize, f32)> = flat.iter().enumerate().map(|(k, s)| (k, s.weight)).collect();
+    (spread(&all, islands), "voiced")
+}
+
+/// Walks syllables `(index, weight)` along the concatenated voiced time of `islands`, in proportion to weight.
+fn spread(syls: &[(usize, f32)], islands: &[(f32, f32)]) -> Vec<Seg> {
+    let mut segs = Vec::new();
+    if syls.is_empty() || islands.is_empty() {
+        return segs;
+    }
     let voiced: f32 = islands.iter().map(|(a, b)| b - a).sum();
-    let wsum: f32 = flat.iter().map(|s| s.weight).sum();
-    // walk syllables along the concatenated voiced time
+    let wsum: f32 = syls.iter().map(|s| s.1).sum::<f32>().max(1e-6);
     let mut isl = 0usize;
     let mut t = islands[0].0;
-    for (k, s) in flat.iter().enumerate() {
-        let mut rem = voiced * s.weight / wsum;
+    for &(k, w) in syls {
+        let mut rem = voiced * w / wsum;
         let mut head = true;
         while rem > 1e-6 && isl < islands.len() {
             let end = islands[isl].1;
@@ -819,7 +831,102 @@ pub fn align(clauses: &[Vec<Syl>], islands: &[(f32, f32)]) -> (Vec<Seg>, &'stati
             }
         }
     }
-    (segs, "voiced")
+    segs
+}
+
+/// Splits `n` items into `m` contiguous non-empty groups at the lowest total `cost(group, from, to)`
+/// (`to` exclusive). Returns the group starts plus `n`.
+fn partition(n: usize, m: usize, cost: impl Fn(usize, usize, usize) -> f32) -> Option<Vec<usize>> {
+    if m == 0 || n < m {
+        return None;
+    }
+    let inf = f32::INFINITY;
+    // best[k][i]: first k groups cover items 0..i
+    let mut best = vec![vec![inf; n + 1]; m + 1];
+    let mut from = vec![vec![0usize; n + 1]; m + 1];
+    best[0][0] = 0.0;
+    for k in 1..=m {
+        for i in k..=n - (m - k) {
+            for j in (k - 1)..i {
+                if best[k - 1][j] == inf {
+                    continue;
+                }
+                let c = best[k - 1][j] + cost(k - 1, j, i);
+                if c < best[k][i] {
+                    best[k][i] = c;
+                    from[k][i] = j;
+                }
+            }
+        }
+    }
+    if best[m][n] == inf {
+        return None;
+    }
+    let mut cuts = vec![n];
+    let mut i = n;
+    for k in (1..=m).rev() {
+        i = from[k][i];
+        cuts.push(i);
+    }
+    cuts.reverse();
+    Some(cuts)
+}
+
+/// Clause and island counts differ (a pause inside a sentence, or two sentences said in one breath):
+/// groups neighbouring islands (or clauses) so each clause still lands on its own stretch of speech.
+/// Cuts prefer long pauses; gives up (None) when some group's speaking time is off by more than 3x.
+fn align_grouped(clauses: &[Vec<Syl>], islands: &[(f32, f32)]) -> Option<Vec<Seg>> {
+    let weights: Vec<f32> = clauses.iter().map(|c| c.iter().map(|s| s.weight).sum()).collect();
+    if weights.iter().any(|w| *w <= 0.0) {
+        return None;
+    }
+    let total_w: f32 = weights.iter().sum();
+    let durs: Vec<f32> = islands.iter().map(|(a, b)| (b - a).max(1e-3)).collect();
+    let total_d: f32 = durs.iter().sum();
+    let ratio = |d: f32, w: f32| (d / total_d) / (w / total_w);
+    let mut base = vec![0usize; clauses.len() + 1];
+    for (k, c) in clauses.iter().enumerate() {
+        base[k + 1] = base[k] + c.len();
+    }
+    let syls_of = |k: usize| -> Vec<(usize, f32)> { clauses[k].iter().enumerate().map(|(i, s)| (base[k] + i, s.weight)).collect() };
+    let mut segs = Vec::new();
+    if islands.len() > clauses.len() {
+        let gaps: Vec<f32> = (0..islands.len()).map(|j| if j == 0 { 0.0 } else { (islands[j].0 - islands[j - 1].1).max(0.0) }).collect();
+        let gmax = gaps.iter().cloned().fold(1e-3, f32::max);
+        let cuts = partition(islands.len(), clauses.len(), |k, j, i| {
+            let d: f32 = durs[j..i].iter().sum();
+            let r = ratio(d, weights[k]).ln();
+            r * r - if k > 0 { gaps[j] / gmax } else { 0.0 }
+        })?;
+        for k in 0..clauses.len() {
+            let d: f32 = durs[cuts[k]..cuts[k + 1]].iter().sum();
+            let r = ratio(d, weights[k]);
+            if !(1.0 / 3.0..=3.0).contains(&r) {
+                return None;
+            }
+        }
+        for k in 0..clauses.len() {
+            segs.extend(spread(&syls_of(k), &islands[cuts[k]..cuts[k + 1]]));
+        }
+    } else {
+        let cuts = partition(clauses.len(), islands.len(), |k, j, i| {
+            let w: f32 = weights[j..i].iter().sum();
+            let r = ratio(durs[k], w).ln();
+            r * r
+        })?;
+        for k in 0..islands.len() {
+            let w: f32 = weights[cuts[k]..cuts[k + 1]].iter().sum();
+            let r = ratio(durs[k], w);
+            if !(1.0 / 3.0..=3.0).contains(&r) {
+                return None;
+            }
+        }
+        for k in 0..islands.len() {
+            let syls: Vec<(usize, f32)> = (cuts[k]..cuts[k + 1]).flat_map(syls_of).collect();
+            segs.extend(spread(&syls, &islands[k..k + 1]));
+        }
+    }
+    Some(segs)
 }
 
 // ───────────────────────────── frames ─────────────────────────────
@@ -830,6 +937,8 @@ pub struct Names {
     pub jaw: Option<String>,
     pub vis: [Option<String>; 5],
     pub blink: [Option<String>; 2],
+    /// eyebrow raise (only written with `perform`)
+    pub brow: Option<String>,
 }
 
 impl Names {
@@ -840,9 +949,10 @@ impl Names {
                 jaw: s("jaw_open"),
                 vis: [s("viseme_aa"), s("viseme_ih"), s("viseme_ou"), s("viseme_ee"), s("viseme_oh")],
                 blink: [s("blink_l"), s("blink_r")],
+                brow: s("brow_raise"),
             },
-            "vrm" => Names { jaw: None, vis: [s("aa"), s("ih"), s("ou"), s("ee"), s("oh")], blink: [s("blinkLeft"), s("blinkRight")] },
-            "jaw" => Names { jaw: s("jaw_open"), vis: [None, None, None, None, None], blink: [s("blink_l"), s("blink_r")] },
+            "vrm" => Names { jaw: None, vis: [s("aa"), s("ih"), s("ou"), s("ee"), s("oh")], blink: [s("blinkLeft"), s("blinkRight")], brow: None },
+            "jaw" => Names { jaw: s("jaw_open"), vis: [None, None, None, None, None], blink: [s("blink_l"), s("blink_r")], brow: s("brow_raise") },
             _ => bail!("lipsync: unknown --names \"{p}\" (autorig, vrm, jaw)"),
         })
     }
@@ -855,8 +965,9 @@ impl Names {
                 "jaw" => self.jaw = v,
                 "blink_l" => self.blink[0] = v,
                 "blink_r" => self.blink[1] = v,
+                "brow" => self.brow = v,
                 key => {
-                    let vi = Vis::ALL.iter().position(|x| x.key() == key).with_context(|| format!("--map: unknown key \"{key}\" (jaw, aa, ih, ou, ee, oh, blink_l, blink_r)"))?;
+                    let vi = Vis::ALL.iter().position(|x| x.key() == key).with_context(|| format!("--map: unknown key \"{key}\" (jaw, aa, ih, ou, ee, oh, blink_l, blink_r, brow)"))?;
                     self.vis[vi] = v;
                 }
             }
@@ -908,6 +1019,12 @@ pub struct Spec {
     pub blink: bool,
     #[serde(default)]
     pub seed: u32,
+    /// small seeded head motion (nods on stressed words, slow sway), brow raises and, with `blink`, blinks in the pauses
+    #[serde(default)]
+    pub perform: bool,
+    /// with `perform`: rotate this bone (`set.<obj>.bones.<name>.rot`) instead of the whole object
+    #[serde(default)]
+    pub head_bone: Option<String>,
     pub lines: Vec<Clip>,
 }
 fn d_first() -> i64 {
@@ -919,6 +1036,10 @@ pub struct ClipOut {
     pub frames: BTreeMap<i64, BTreeMap<String, f32>>,
     pub report: Value,
     pub t_end: f32,
+    /// video times of stressed moments (one per stretch of speech, at its loudest point)
+    pub emph: Vec<f32>,
+    /// video-time pauses between stretches of speech
+    pub pauses: Vec<(f32, f32)>,
 }
 
 /// for JSON: f64 so the rounding survives serialization
@@ -1158,19 +1279,171 @@ pub fn run_clip(c: &Clip, obj: String, fps: f32, first: i64, names: &Names, base
             "onset": format!("{:?}", track.syls[s.syl].onset).to_lowercase(),
         })).collect::<Vec<_>>(),
     });
-    Ok(ClipOut { frames, report, t_end: c.start + dur })
+    // stressed moments: the loudest point of each stretch of speech (text-only: just after it starts), 1 s apart
+    let mut emph: Vec<f32> = Vec::new();
+    for &(a, b) in &islands {
+        if b - a < 0.25 {
+            continue;
+        }
+        let t = match &track.audio {
+            Some(an) => {
+                let mut best = (a, -1.0f32);
+                let mut t = a;
+                while t < b {
+                    let e = an.energy_at(t);
+                    if e > best.1 + 1e-4 {
+                        best = (t, e);
+                    }
+                    t += 0.01;
+                }
+                best.0
+            }
+            None => a + 0.08,
+        };
+        if emph.last().is_none_or(|l| t - l >= 1.0) {
+            emph.push(t);
+        }
+    }
+    let mut pauses = Vec::new();
+    let mut prev = 0.0f32;
+    for &(a, b) in &islands {
+        if a - prev >= 0.15 {
+            pauses.push((c.start + prev, c.start + a));
+        }
+        prev = b;
+    }
+    if dur - prev >= 0.15 {
+        pauses.push((c.start + prev, c.start + dur));
+    }
+    let emph = emph.into_iter().map(|t| c.start + t).collect();
+    Ok(ClipOut { frames, report, t_end: c.start + dur, emph, pauses })
 }
 
-/// Runs a spec and returns frames.jsonl lines (`f` + `set.<obj>.morph`, only frames that change) and a report.
+/// Seeded head rotation [pitch, yaw, roll] in radians at video time t: a slow sway plus a small nod
+/// (forward and back over 0.6 s) on each stressed moment.
+pub fn head_at(seed: u32, t: f32, emph: &[f32]) -> [f32; 3] {
+    let tau = std::f32::consts::TAU;
+    let wave = |k: u32, f: f32| {
+        let p1 = rand01(seed, k) * tau;
+        let p2 = rand01(seed, k + 1) * tau;
+        0.6 * (t * f * tau + p1).sin() + 0.4 * (t * f * 2.3 * tau + p2).sin()
+    };
+    let mut pitch = 0.012 * wave(11, 0.23);
+    let yaw = 0.03 * wave(21, 0.11);
+    let roll = 0.015 * wave(31, 0.17);
+    for (k, &e) in emph.iter().enumerate() {
+        let u = t - e + 0.06;
+        if (0.0..0.6).contains(&u) {
+            pitch += (0.03 + 0.03 * rand01(seed, 100 + k as u32)) * (std::f32::consts::PI * u / 0.6).sin();
+        }
+    }
+    [pitch, yaw, roll]
+}
+
+/// Brow raise 0..1 at video time t: up 0.1 s before each stressed moment, held, down over 0.4 s.
+pub fn brow_at(seed: u32, t: f32, emph: &[f32]) -> f32 {
+    let mut out = 0.0f32;
+    for (k, &e) in emph.iter().enumerate() {
+        let u = t - e + 0.1;
+        if !(0.0..0.75).contains(&u) {
+            continue;
+        }
+        let g = smoothstep(0.0, 0.1, u) * (1.0 - smoothstep(0.35, 0.75, u));
+        out = out.max((0.35 + 0.35 * rand01(seed, 200 + k as u32)) * g);
+    }
+    out
+}
+
+/// Blink times between t0 and t1 that fall in pauses when one comes near: about every 2–5.5 s,
+/// moved to the start of a pause up to 1 s early or 1.5 s late.
+pub fn blink_times(seed: u32, t0: f32, t1: f32, pauses: &[(f32, f32)]) -> Vec<f32> {
+    let mut out = Vec::new();
+    let mut due = t0 + 0.4 + 1.6 * rand01(seed, 0);
+    let mut k = 1u32;
+    while due < t1 {
+        let at = pauses.iter().map(|p| p.0 + 0.05).filter(|&s| s >= due - 1.0 && s <= due + 1.5 && s < t1).min_by(|a, b| (a - due).abs().total_cmp(&(b - due).abs())).unwrap_or(due);
+        out.push(at);
+        if rand01(seed, k * 7 + 3) < 1.0 / 6.0 {
+            out.push(at + 0.27);
+        }
+        due = at + 2.0 + 3.5 * rand01(seed, k);
+        k += 1;
+    }
+    out
+}
+
+/// Eye closure 0..1 at t for blinks starting at `times`: 60 ms closing, 50 ms shut, 100 ms opening.
+fn blink_shape(times: &[f32], t: f32) -> f32 {
+    times
+        .iter()
+        .map(|&c| {
+            let u = t - c;
+            if !(0.0..=0.21).contains(&u) {
+                0.0
+            } else if u < 0.06 {
+                smoothstep(0.0, 0.06, u)
+            } else if u < 0.11 {
+                1.0
+            } else {
+                1.0 - smoothstep(0.11, 0.21, u)
+            }
+        })
+        .fold(0.0, f32::max)
+}
+
+/// Shape-key names a GLB declares (`targetNames` of every mesh), or `None` when no primitive has morph targets.
+pub fn glb_morph_names(path: &Path) -> Result<Option<std::collections::BTreeSet<String>>> {
+    let g = gltf::Gltf::open(path).with_context(|| format!("lipsync: reading {}", path.display()))?;
+    let mut names = std::collections::BTreeSet::new();
+    let mut any = false;
+    for m in g.meshes() {
+        any |= m.primitives().any(|p| p.morph_targets().len() > 0);
+        if let Some(v) = m.extras().as_ref().and_then(|e| serde_json::from_str::<Value>(e.get()).ok()) {
+            for n in v.get("targetNames").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+                names.insert(n.to_string());
+            }
+        }
+    }
+    Ok(any.then_some(names))
+}
+
+/// Shape keys of a GLB whose offsets are all zero in every primitive (created but never sculpted).
+pub fn glb_empty_morphs(path: &Path) -> Result<BTreeSet<String>> {
+    let (doc, buffers, _) = gltf::import(path).with_context(|| format!("lipsync: reading {}", path.display()))?;
+    let mut seen: BTreeMap<String, bool> = BTreeMap::new();
+    for m in doc.meshes() {
+        let names: Vec<String> = m
+            .extras()
+            .as_ref()
+            .and_then(|e| serde_json::from_str::<Value>(e.get()).ok())
+            .and_then(|v| v.get("targetNames").and_then(Value::as_array).cloned())
+            .unwrap_or_default()
+            .iter()
+            .map(|n| n.as_str().unwrap_or_default().to_string())
+            .collect();
+        for p in m.primitives() {
+            let r = p.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
+            for (k, (pos, _, _)) in r.read_morph_targets().enumerate() {
+                let Some(name) = names.get(k).filter(|n| !n.is_empty()) else { continue };
+                let empty = pos.is_none_or(|mut it| it.all(|v| v.iter().all(|x| x.abs() < 1e-7)));
+                *seen.entry(name.clone()).or_insert(true) &= empty;
+            }
+        }
+    }
+    Ok(seen.into_iter().filter(|(_, e)| *e).map(|(n, _)| n).collect())
+}
+
+/// Runs a spec and returns frames.jsonl lines (`f` + `set.<obj>.morph`, plus `rot` or `bones` with `perform`) and a report.
 pub fn run_spec(spec: &Spec, base: &Path) -> Result<(Vec<Value>, Value)> {
     ensure!(!spec.lines.is_empty(), "lipsync: no lines");
-    let scene: Option<Value> = match &spec.scene {
+    let (scene, scene_dir): (Option<Value>, PathBuf) = match &spec.scene {
         Some(p) => {
             // relative to the spec file, like the audio paths
             let path = if Path::new(p).is_absolute() { Path::new(p).to_path_buf() } else { base.join(p) };
-            Some(serde_json::from_str(&std::fs::read_to_string(&path).with_context(|| p.clone())?).with_context(|| p.clone())?)
+            let v = serde_json::from_str(&std::fs::read_to_string(&path).with_context(|| p.clone())?).with_context(|| p.clone())?;
+            (Some(v), path.parent().map(Path::to_path_buf).unwrap_or_default())
         }
-        None => None,
+        None => (None, PathBuf::new()),
     };
     let fps = spec.fps.or_else(|| scene.as_ref().and_then(|s| s.get("fps")).and_then(Value::as_f64).map(|x| x as f32)).unwrap_or(24.0);
     ensure!(fps > 0.0 && fps <= 240.0, "lipsync: fps must be in (0, 240]");
@@ -1181,6 +1454,9 @@ pub fn run_spec(spec: &Spec, base: &Path) -> Result<(Vec<Value>, Value)> {
     // per object: frame → key → weight (later lines win on overlap only where they speak)
     let mut per: BTreeMap<String, BTreeMap<i64, BTreeMap<String, f32>>> = BTreeMap::new();
     let mut spans: BTreeMap<String, (f32, f32)> = BTreeMap::new();
+    let mut emph: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+    let mut pauses: BTreeMap<String, Vec<(f32, f32)>> = BTreeMap::new();
+    let mut wanted: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut reports = Vec::new();
     for c in &spec.lines {
         let obj = resolve_object(&c.object, scene.as_ref())?;
@@ -1193,28 +1469,60 @@ pub fn run_spec(spec: &Spec, base: &Path) -> Result<(Vec<Value>, Value)> {
         for (f, m) in out.frames {
             let e = dst.entry(f).or_default();
             for (k, v) in m {
+                wanted.entry(obj.clone()).or_default().insert(k.clone());
                 let cur = e.entry(k).or_insert(0.0);
                 *cur = cur.max(v);
             }
         }
-        let sp = spans.entry(obj).or_insert((c.start, out.t_end));
+        let sp = spans.entry(obj.clone()).or_insert((c.start, out.t_end));
         sp.0 = sp.0.min(c.start);
         sp.1 = sp.1.max(out.t_end);
+        emph.entry(obj.clone()).or_default().extend(out.emph);
+        pauses.entry(obj).or_default().extend(out.pauses);
         reports.push(out.report);
     }
-    if spec.blink {
-        for (obj, (t0, t1)) in &spans {
-            let seed = spec.seed ^ obj.parse::<u32>().unwrap_or(0).wrapping_mul(2654435761);
-            let dst = per.entry(obj.clone()).or_default();
-            let f0 = spec.first + (t0 * fps).floor() as i64;
-            let f1 = spec.first + (t1 * fps).ceil() as i64 + 1;
-            for f in f0..=f1 {
-                let t = (f - spec.first) as f32 / fps;
-                let b = round3(blink_at(seed, *t0, *t1, t));
-                let e = dst.entry(f).or_default();
+    let mut rot_frames: BTreeMap<String, BTreeMap<i64, [f32; 3]>> = BTreeMap::new();
+    for (obj, (t0, t1)) in &spans {
+        let seed = spec.seed ^ obj.parse::<u32>().unwrap_or(0).wrapping_mul(2654435761);
+        let f0 = spec.first + (t0 * fps).floor() as i64;
+        let f1 = spec.first + (t1 * fps).ceil() as i64 + 1;
+        let em = emph.get(obj).cloned().unwrap_or_default();
+        let blinks = if spec.blink && spec.perform { Some(blink_times(seed, *t0, *t1, pauses.get(obj).map_or(&[][..], Vec::as_slice))) } else { None };
+        let base_rot = if spec.perform && spec.head_bone.is_none() { Some(object_rot(scene.as_ref(), obj)?) } else { None };
+        let dst = per.entry(obj.clone()).or_default();
+        for f in f0..=f1 {
+            let t = (f - spec.first) as f32 / fps;
+            let e = dst.entry(f).or_default();
+            if spec.blink {
+                let b = round3(match &blinks {
+                    Some(times) => blink_shape(times, t),
+                    None => blink_at(seed, *t0, *t1, t),
+                });
                 for n in names.blink.iter().flatten() {
                     e.insert(n.clone(), b);
+                    wanted.entry(obj.clone()).or_default().insert(n.clone());
                 }
+            }
+            if spec.perform {
+                if let Some(n) = &names.brow {
+                    e.insert(n.clone(), round3(if f == f1 { 0.0 } else { brow_at(seed, t, &em) }));
+                    wanted.entry(obj.clone()).or_default().insert(n.clone());
+                }
+                let h = if f == f1 { [0.0; 3] } else { head_at(seed, t, &em) };
+                let r = match base_rot {
+                    Some(b) => [b[0] + h[0], b[1] + h[1], b[2] + h[2]],
+                    None => h,
+                };
+                rot_frames.entry(obj.clone()).or_default().insert(f, r.map(round3));
+            }
+        }
+    }
+    // shape keys the target does not have would silently do nothing at render time
+    let mut warnings = Vec::new();
+    if let Some(sc) = &scene {
+        for (obj, keys) in &wanted {
+            if let Some(w) = check_morphs(sc, &scene_dir, obj, keys)? {
+                warnings.push(w);
             }
         }
     }
@@ -1222,15 +1530,32 @@ pub fn run_spec(spec: &Spec, base: &Path) -> Result<(Vec<Value>, Value)> {
     let mut lines: BTreeMap<i64, Map<String, Value>> = BTreeMap::new();
     for (obj, frames) in &per {
         let mut prev: BTreeMap<String, f32> = BTreeMap::new();
+        let mut prev_rot: Option<[f32; 3]> = None;
+        let rots = rot_frames.get(obj);
         for (f, m) in frames {
-            let changed: Map<String, Value> = m.iter().filter(|(k, v)| prev.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), json!(((*v as f64) * 1000.0).round() / 1000.0))).collect();
+            let changed: Map<String, Value> = m.iter().filter(|(k, v)| prev.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), json!(r3(*v)))).collect();
             for (k, v) in m {
                 prev.insert(k.clone(), *v);
             }
-            if changed.is_empty() {
-                continue;
+            let mut d = Map::new();
+            if !changed.is_empty() {
+                d.insert("morph".into(), Value::Object(changed));
             }
-            lines.entry(*f).or_default().insert(obj.clone(), json!({"morph": changed}));
+            if let Some(r) = rots.and_then(|r| r.get(f)).filter(|r| Some(**r) != prev_rot) {
+                prev_rot = Some(*r);
+                let v = json!(r.map(r3));
+                match &spec.head_bone {
+                    Some(b) => {
+                        d.insert("bones".into(), json!({b.as_str(): {"rot": v}}));
+                    }
+                    None => {
+                        d.insert("rot".into(), v);
+                    }
+                }
+            }
+            if !d.is_empty() {
+                lines.entry(*f).or_default().insert(obj.clone(), Value::Object(d));
+            }
         }
     }
     // ...but every frame needs its own line: render draws only the frames listed
@@ -1242,17 +1567,97 @@ pub fn run_spec(spec: &Spec, base: &Path) -> Result<(Vec<Value>, Value)> {
             None => json!({"f": f}),
         })
         .collect();
-    let report = json!({"fps": r3(fps), "first": spec.first, "lines": reports});
+    let report = json!({"fps": r3(fps), "first": spec.first, "lines": reports, "warnings": warnings});
     Ok((out, report))
 }
 
-/// Merges lipsync lines into existing frames: `set.<obj>.morph` keys are added or replaced, everything else kept.
+/// The object's numeric `rot` in scene.json (radians), [0, 0, 0] when absent. `perform` adds its motion to it.
+fn object_rot(scene: Option<&Value>, obj: &str) -> Result<[f32; 3]> {
+    let sc = scene.context("lipsync --perform turns the whole object: pass --scene (for its base rotation) or --head-bone <bone>")?;
+    let o = obj.parse::<usize>().ok().and_then(|i| sc.get("objects")?.as_array()?.get(i).cloned()).with_context(|| format!("lipsync: object {obj} is not in the scene"))?;
+    match o.get("rot") {
+        None | Some(Value::Null) => Ok([0.0; 3]),
+        Some(Value::Array(a)) if a.len() == 3 && a.iter().all(Value::is_number) => Ok([0, 1, 2].map(|i| a[i].as_f64().unwrap_or(0.0) as f32)),
+        Some(_) => bail!("lipsync --perform: object {obj} has a non-numeric \"rot\" in the scene; use --head-bone <bone> to move the head bone instead"),
+    }
+}
+
+/// A warning when object `obj` is a GLB without some of `keys` as shape keys (or without any).
+fn check_morphs(scene: &Value, dir: &Path, obj: &str, keys: &BTreeSet<String>) -> Result<Option<String>> {
+    let Some(o) = obj.parse::<usize>().ok().and_then(|i| scene.get("objects")?.as_array()?.get(i)) else {
+        return Ok(None);
+    };
+    let label = match o.get("name").and_then(Value::as_str) {
+        Some(n) => format!("object \"{n}\" ({obj})"),
+        None => format!("object {obj}"),
+    };
+    let path = match (o.get("kind").and_then(Value::as_str), o.get("path").and_then(Value::as_str)) {
+        (Some("glb"), Some(p)) if p.to_ascii_lowercase().ends_with(".glb") || p.to_ascii_lowercase().ends_with(".gltf") => {
+            if Path::new(p).is_absolute() { PathBuf::from(p) } else { dir.join(p) }
+        }
+        (Some("glb"), _) => return Ok(None),
+        _ => return Ok(Some(format!("{label} is not a GLB, so it has no shape keys for the mouth"))),
+    };
+    let keys: BTreeSet<String> = keys.iter().filter(|k| k.parse::<usize>().is_err()).cloned().collect();
+    Ok(match glb_morph_names(&path)? {
+        None => Some(format!(
+            "{label}: {} has no shape keys, so the mouth will not move; give it jaw_open/viseme_* (auto-rig `arp-clone face-shapes` or its Blender \"Prepare Face\" button)",
+            path.display()
+        )),
+        Some(have) => {
+            let mut out = Vec::new();
+            let miss: Vec<String> = keys.difference(&have).cloned().collect();
+            if !miss.is_empty() {
+                let list: Vec<String> = have.iter().cloned().collect();
+                out.push(format!("{label} has no shape key named {} (it has: {}); rename them with --names or --map", miss.join(", "), list.join(", ")));
+            }
+            let empty: Vec<String> = keys.intersection(&glb_empty_morphs(&path)?).cloned().collect();
+            if !empty.is_empty() {
+                out.push(format!(
+                    "{label}: shape key{} {} {} empty (all offsets zero), so {} not move; sculpt {} (auto-rig \"Prepare Face\" fills the mouth and brows, not blinks)",
+                    if empty.len() > 1 { "s" } else { "" },
+                    empty.join(", "),
+                    if empty.len() > 1 { "are" } else { "is" },
+                    if empty.len() > 1 { "they will" } else { "it will" },
+                    if empty.len() > 1 { "them" } else { "it" }
+                ));
+            }
+            (!out.is_empty()).then(|| out.join("; "))
+        }
+    })
+}
+
+/// Merges lipsync lines into existing frames: `set.<obj>.morph` and `bones` entries are added or replaced,
+/// everything else kept. Refuses to overwrite a `rot` or a bone that the existing frames already animate.
 pub fn merge(existing: Vec<Value>, track: Vec<Value>) -> Result<Vec<Value>> {
     let mut by_f: BTreeMap<i64, Value> = BTreeMap::new();
     for (i, l) in existing.into_iter().enumerate() {
         let f = l.get("f").and_then(Value::as_i64).with_context(|| format!("--into line {}: no integer \"f\"", i + 1))?;
         if by_f.insert(f, l).is_some() {
             bail!("--into: frame {f} appears twice");
+        }
+    }
+    // what the existing frames already move (object → "rot" / bone names)
+    let mut taken: BTreeSet<(String, String)> = BTreeSet::new();
+    for l in by_f.values() {
+        for (obj, d) in l.get("set").and_then(Value::as_object).into_iter().flatten() {
+            if d.get("rot").is_some() {
+                taken.insert((obj.clone(), "rot".into()));
+            }
+            for b in d.get("bones").and_then(Value::as_object).into_iter().flatten().map(|(b, _)| b) {
+                taken.insert((obj.clone(), format!("bone {b}")));
+            }
+        }
+    }
+    for t in &track {
+        for (obj, d) in t["set"].as_object().into_iter().flatten() {
+            let mut moves: Vec<String> = d.get("bones").and_then(Value::as_object).into_iter().flatten().map(|(b, _)| format!("bone {b}")).collect();
+            if d.get("rot").is_some() {
+                moves.push("rot".into());
+            }
+            if let Some(m) = moves.into_iter().find(|m| taken.contains(&(obj.clone(), m.clone()))) {
+                bail!("--into already animates object {obj}'s {m}; --perform would overwrite it (drop --perform, or pick another --head-bone)");
+            }
         }
     }
     for t in track {
@@ -1262,9 +1667,16 @@ pub fn merge(existing: Vec<Value>, track: Vec<Value>) -> Result<Vec<Value>> {
         let set = lo.entry("set").or_insert_with(|| json!({})).as_object_mut().context("--into: \"set\" is not an object")?;
         for (obj, d) in t["set"].as_object().into_iter().flatten() {
             let od = set.entry(obj.clone()).or_insert_with(|| json!({})).as_object_mut().context("--into: a set entry is not an object")?;
-            let morph = od.entry("morph").or_insert_with(|| json!({})).as_object_mut().context("--into: \"morph\" is not an object")?;
-            for (k, v) in d["morph"].as_object().into_iter().flatten() {
-                morph.insert(k.clone(), v.clone());
+            for key in ["morph", "bones"] {
+                if let Some(src) = d.get(key).and_then(Value::as_object) {
+                    let dst = od.entry(key).or_insert_with(|| json!({})).as_object_mut().with_context(|| format!("--into: \"{key}\" is not an object"))?;
+                    for (k, v) in src {
+                        dst.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            if let Some(r) = d.get("rot") {
+                od.insert("rot".into(), r.clone());
             }
         }
     }
@@ -1324,6 +1736,8 @@ pub fn run_cli(a: &[String]) -> Result<()> {
             lang: get("--lang"),
             blink: has("--blink"),
             seed: get("--seed").map(|s| s.parse().with_context(|| format!("--seed {s}"))).transpose()?.unwrap_or(0),
+            perform: has("--perform"),
+            head_bone: get("--head-bone"),
             lines: vec![clip],
         };
         (spec, std::env::current_dir()?)
@@ -1347,7 +1761,10 @@ pub fn run_cli(a: &[String]) -> Result<()> {
         .flatten()
         .map(|r| json!({"object": r["object"], "lang": r["lang"], "mode": r["mode"], "alignment": r["alignment"], "syllables": r["syllables"], "islands": r["islands"].as_array().map_or(0, Vec::len), "seconds": r["seconds"]}))
         .collect();
-    eprintln!("{}", json!({"ev": "done", "out": out, "frames": lines.len(), "fps": report["fps"], "lines": summary}));
+    for w in report["warnings"].as_array().into_iter().flatten() {
+        eprintln!("{}", json!({"ev": "warn", "msg": w}));
+    }
+    eprintln!("{}", json!({"ev": "done", "out": out, "frames": lines.len(), "fps": report["fps"], "lines": summary, "warnings": report["warnings"]}));
     Ok(())
 }
 
@@ -1473,10 +1890,24 @@ mod tests {
         let (segs, how) = align(&cl, &isl);
         assert_eq!(how, "clause");
         assert!(segs.iter().all(|s| isl.iter().any(|&(a, b)| s.t0 >= a - 1e-4 && s.t1 <= b + 1e-4)));
-        let (segs, how) = align(&cl, &[(0.2, 0.5), (0.6, 0.8), (1.0, 1.4)]);
-        assert_eq!(how, "voiced");
+        // more stretches of speech than clauses: neighbours are grouped, cut at the longest pause
+        let isl3 = [(0.2, 0.5), (0.55, 0.8), (1.3, 1.9)];
+        let (segs, how) = align(&cl, &isl3);
+        assert_eq!(how, "grouped");
         assert_eq!(segs.iter().filter(|s| s.head).count(), cl.iter().flatten().count());
-        assert!(segs.iter().all(|s| [(0.2, 0.5), (0.6, 0.8), (1.0, 1.4)].iter().any(|&(a, b)| s.t0 >= a - 1e-4 && s.t1 <= b + 1e-4)));
+        assert!(segs.iter().all(|s| isl3.iter().any(|&(a, b)| s.t0 >= a - 1e-4 && s.t1 <= b + 1e-4)));
+        let n0 = cl[0].len();
+        assert!(segs.iter().filter(|s| s.syl < n0).all(|s| s.t1 <= 0.8 + 1e-4), "\"Bom dia\" stays before the long pause"); // pt-ok
+        assert!(segs.iter().filter(|s| s.syl >= n0).all(|s| s.t0 >= 1.3 - 1e-4));
+        // fewer stretches than clauses: clauses said in one breath share a stretch
+        let cl3 = clauses("Oi. Tudo bem? Que bom.", Lang::Pt); // pt-ok
+        let (segs, how) = align(&cl3, &[(0.1, 0.4), (1.0, 2.1)]);
+        assert_eq!(how, "grouped");
+        assert!(segs.iter().filter(|s| s.syl == 0).all(|s| s.t1 <= 0.4 + 1e-4), "\"Oi\" alone in the short stretch");
+        // grouping that cannot fit (speaking time off by more than 3x) falls back to spreading
+        let lop = clauses("Oi. Bom dia minha querida amiga Maria tudo bem", Lang::Pt); // pt-ok
+        let (_, how) = align(&lop, &[(0.0, 1.0), (1.2, 2.2), (2.4, 3.4)]);
+        assert_eq!(how, "voiced");
     }
 
     fn write_wav(path: &Path, sr: u32, x: &[f32]) {
@@ -1513,6 +1944,8 @@ mod tests {
             lang: None,
             blink: true,
             seed: 3,
+            perform: false,
+            head_bone: None,
             lines: vec![Clip { object: json!(2), audio: Some("v.wav".into()), text: Some("Hello there. How are you?".into()), lang: None, start: 1.0, expr: BTreeMap::from([("mouth_smile".into(), 0.4)]) }],
         };
         let (lines, report) = run_spec(&spec, &dir).unwrap();
@@ -1551,6 +1984,113 @@ mod tests {
         assert_eq!(l30["cam"]["lens"], 35);
         assert_eq!(l30["set"]["2"]["loc"], json!([0, 0, 1]));
         assert_eq!(l30["set"]["2"]["morph"]["other"], 1);
+        // without perform nothing but morphs is written
+        assert!(lines.iter().all(|l| l["set"]["2"].get("rot").is_none() && l["set"]["2"].get("bones").is_none()));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A glTF whose single mesh has one morph target, named `names` (none: no `targetNames`).
+    fn tiny_gltf(dir: &Path, file: &str, names: Option<&[&str]>) {
+        let mut bin = Vec::new();
+        // positions, a target that moves, a target that is all zero (an unsculpted key)
+        for v in [[0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.1], [0.0, 0.0, 0.1], [0.0, 0.0, 0.1], [0.0; 3], [0.0; 3], [0.0; 3]] {
+            for x in v {
+                bin.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        std::fs::write(dir.join("tiny.bin"), &bin).unwrap();
+        let mut mesh = json!({"primitives": [{"attributes": {"POSITION": 0}, "targets": [{"POSITION": 1}, {"POSITION": 2}]}]});
+        if let Some(n) = names {
+            mesh["extras"] = json!({"targetNames": n});
+        }
+        let g = json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"uri": "tiny.bin", "byteLength": 108}],
+            "bufferViews": [{"buffer": 0, "byteLength": 36}, {"buffer": 0, "byteOffset": 36, "byteLength": 36}, {"buffer": 0, "byteOffset": 72, "byteLength": 36}],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
+                {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0.1], "max": [0, 0, 0.1]},
+                {"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [0, 0, 0]}
+            ],
+            "meshes": [mesh],
+            "nodes": [{"mesh": 0}],
+            "scenes": [{"nodes": [0]}]
+        });
+        std::fs::write(dir.join(file), serde_json::to_string(&g).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn warns_about_missing_shape_keys() {
+        let dir = std::env::temp_dir().join(format!("lampiao_lipsync_keys_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        tiny_gltf(&dir, "named.gltf", Some(&["jaw_open"]));
+        let names = glb_morph_names(&dir.join("named.gltf")).unwrap().unwrap();
+        assert_eq!(names.into_iter().collect::<Vec<_>>(), vec!["jaw_open".to_string()]);
+        let scene = json!({"objects": [{"kind": "cube", "name": "box"}, {"kind": "glb", "name": "face", "path": "named.gltf"}]});
+        let keys: BTreeSet<String> = ["jaw_open", "viseme_aa", "3"].iter().map(|s| s.to_string()).collect();
+        let w = check_morphs(&scene, &dir, "1", &keys).unwrap().unwrap();
+        assert!(w.contains("viseme_aa") && !w.contains("named 3") && w.contains("it has: jaw_open"), "{w}");
+        assert!(check_morphs(&scene, &dir, "1", &BTreeSet::from(["jaw_open".to_string()])).unwrap().is_none());
+        assert!(check_morphs(&scene, &dir, "0", &keys).unwrap().unwrap().contains("not a GLB"));
+        // a key that exists but was never sculpted is reported as empty
+        tiny_gltf(&dir, "blank.gltf", Some(&["jaw_open", "blink_l"]));
+        assert_eq!(glb_empty_morphs(&dir.join("blank.gltf")).unwrap().into_iter().collect::<Vec<_>>(), vec!["blink_l".to_string()]);
+        let blank = json!({"objects": [{"kind": "glb", "name": "face", "path": "blank.gltf"}]});
+        let both: BTreeSet<String> = ["jaw_open", "blink_l"].iter().map(|s| s.to_string()).collect();
+        let w = check_morphs(&blank, &dir, "0", &both).unwrap().unwrap();
+        assert!(w.contains("blink_l is empty") && !w.contains("jaw_open"), "{w}");
+        assert!(check_morphs(&blank, &dir, "0", &BTreeSet::from(["jaw_open".to_string()])).unwrap().is_none());
+        // a lipsync run reports it too
+        std::fs::write(dir.join("scene.json"), serde_json::to_string(&scene).unwrap()).unwrap();
+        let spec = Spec { fps: Some(24.0), first: 1, scene: Some("scene.json".into()), names: None, map: None, lang: None, blink: false, seed: 0, perform: false, head_bone: None,
+            lines: vec![Clip { object: json!("face"), text: Some("Hello there".into()), ..Default::default() }] };
+        let (_, report) = run_spec(&spec, &dir).unwrap();
+        assert!(report["warnings"][0].as_str().unwrap().contains("viseme_aa"), "{report}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn perform_moves_head_and_brows_and_blinks_in_pauses() {
+        let dir = std::env::temp_dir().join(format!("lampiao_lipsync_perform_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sr = 24000;
+        write_wav(&dir.join("v.wav"), sr, &signal(sr, &[(0.2, 0), (1.2, 1), (0.6, 0), (1.2, 1), (0.6, 0), (1.2, 1), (0.3, 0)]));
+        std::fs::write(dir.join("scene.json"), r#"{"objects": [{"kind": "cube", "name": "head", "rot": [0, 0, 1.0]}]}"#).unwrap();
+        let mut spec = Spec { fps: Some(24.0), first: 1, scene: Some("scene.json".into()), names: None, map: None, lang: Some("en".into()), blink: true, seed: 5, perform: true, head_bone: None,
+            lines: vec![Clip { object: json!("head"), audio: Some("v.wav".into()), text: Some("I went out to the sea. The water was calm. We sailed all day.".into()), ..Default::default() }] };
+        let (lines, report) = run_spec(&spec, &dir).unwrap();
+        let mut rot = Vec::new();
+        let mut brow: f64 = 0.0;
+        for l in &lines {
+            if let Some(r) = l["set"]["0"]["rot"].as_array() {
+                rot.push([0, 1, 2].map(|i| r[i].as_f64().unwrap()));
+            }
+            brow = brow.max(l["set"]["0"]["morph"]["brow_raise"].as_f64().unwrap_or(0.0));
+        }
+        assert!(rot.len() > 20, "the head moves");
+        // around the scene's base rotation, a few degrees at most
+        assert!(rot.iter().all(|r| r[0].abs() < 0.1 && r[1].abs() < 0.1 && (r[2] - 1.0).abs() < 0.1), "{rot:?}");
+        assert!(rot.iter().any(|r| r[0] > 0.03), "a nod on a stressed word");
+        assert!(brow > 0.3, "brows go up on stressed words");
+        // the cube has no shape keys: reported
+        assert!(report["warnings"][0].as_str().unwrap().contains("not a GLB"));
+        // blinks prefer the pauses
+        let pauses = [(1.4f32, 2.0f32), (3.2, 3.8)];
+        let times = blink_times(5, 0.0, 5.0, &pauses);
+        assert!(!times.is_empty() && times.iter().any(|t| pauses.iter().any(|p| (t - (p.0 + 0.05)).abs() < 1e-4)), "{times:?}");
+        // a head bone instead of the object
+        spec.head_bone = Some("head.x".into());
+        let (lines, _) = run_spec(&spec, &dir).unwrap();
+        assert!(lines.iter().any(|l| l["set"]["0"]["bones"]["head.x"]["rot"].is_array()));
+        assert!(lines.iter().all(|l| l["set"]["0"].get("rot").is_none()));
+        // ...and it refuses to overwrite a rotation the frames already animate
+        spec.head_bone = None;
+        let (track, _) = run_spec(&spec, &dir).unwrap();
+        let existing = vec![json!({"f": 1, "set": {"0": {"rot": [0, 0, 2]}}})];
+        assert!(merge(existing, track).unwrap_err().to_string().contains("rot"));
+        // a non-numeric base rotation needs a head bone
+        std::fs::write(dir.join("scene.json"), r#"{"objects": [{"kind": "cube", "name": "head", "rot": ["=rad(90)", 0, 0]}]}"#).unwrap();
+        assert!(run_spec(&spec, &dir).unwrap_err().to_string().contains("--head-bone"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1565,7 +2105,7 @@ mod tests {
 
     #[test]
     fn text_only_and_names() {
-        let spec = Spec { fps: Some(30.0), first: 1, scene: None, names: Some("vrm".into()), map: None, lang: None, blink: false, seed: 0, lines: vec![Clip { object: json!("0"), text: Some("Ol\u{e1} mundo".into()), ..Default::default() }] }; // pt-ok
+        let spec = Spec { fps: Some(30.0), first: 1, scene: None, names: Some("vrm".into()), map: None, lang: None, blink: false, seed: 0, perform: false, head_bone: None, lines: vec![Clip { object: json!("0"), text: Some("Ol\u{e1} mundo".into()), ..Default::default() }] }; // pt-ok
         let (lines, report) = run_spec(&spec, Path::new(".")).unwrap();
         assert_eq!(report["lines"][0]["mode"], "text");
         assert_eq!(report["lines"][0]["lang"], "pt");

@@ -297,6 +297,30 @@ pub fn write_wav_stereo(path: &Path, sr: u32, stereo: &[[f32; 2]]) -> anyhow::Re
     Ok(())
 }
 
+/// Puts the mixed `wav` into an `.mp4` written by [`VideoWriter`] (video copied, AAC audio), in place.
+/// Other containers are left alone (the AVI/Y4M writers are video-only; `audio.wav` sits next to the frames).
+/// Returns whether the video now carries the sound.
+pub fn mux_audio_mp4(video: &str, wav: &Path) -> anyhow::Result<bool> {
+    if !video.to_ascii_lowercase().ends_with(".mp4") || !wav.exists() || !Path::new(video).exists() {
+        return Ok(false);
+    }
+    let tmp = format!("{video}.mux.mp4");
+    let st = std::process::Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-i", video])
+        .arg("-i")
+        .arg(wav)
+        .args(["-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", &tmp])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .map_err(|e| anyhow::anyhow!("adding the sound to {video} needs ffmpeg on PATH ({e})"))?;
+    if !st.success() {
+        let _ = std::fs::remove_file(&tmp);
+        anyhow::bail!("ffmpeg failed adding the sound to {video}");
+    }
+    std::fs::rename(&tmp, video)?;
+    Ok(true)
+}
+
 /// Mixes all audio tracks at 48 kHz stereo and writes `out_wav`.
 pub fn mix_audio(tracks: &[AudioTrack], total_sec: f32, base_dir: &Path, out_wav: &Path) -> anyhow::Result<()> {
     let sr = 48000u32;
@@ -454,6 +478,33 @@ mod tests {
         let bands = audio_bands_at(&s, ch, sr, 0.08);
         assert!(bands[1] > bands[0] && bands[1] > bands[2], "440Hz should dominate mid band: {bands:?}");
         assert!(bands[3] > 0.1, "energy should be > 0.1: {bands:?}");
+        // AVI stays video-only (the sound is the wav next to it)
+        assert!(!mux_audio_mp4(avi.to_str().unwrap(), &wav).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mp4_gets_the_mixed_sound() {
+        if std::process::Command::new("ffmpeg").arg("-version").output().is_err() {
+            eprintln!("skipped: no ffmpeg on PATH");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("lampiao_mux_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mp4 = dir.join("out.mp4");
+        let mut vw = VideoWriter::create(mp4.to_str().unwrap(), 32, 24, 24.0, 85).unwrap();
+        for _ in 0..6 {
+            vw.push_rgba(&vec![120u8; 32 * 24 * 4]).unwrap();
+        }
+        vw.finish().unwrap();
+        let wav = dir.join("audio.wav");
+        let tr = AudioTrack { path: None, tone_hz: Some(440.0), sfx: None, seed: 0, pitch: 1.0, start: 0.0, duration: Some(0.25), volume: 0.5, pan: 0.0, fade_in: 0.02, fade_out: 0.02 };
+        mix_audio(&[tr], 0.25, &dir, &wav).unwrap();
+        assert!(mux_audio_mp4(mp4.to_str().unwrap(), &wav).unwrap());
+        let b = std::fs::read(&mp4).unwrap();
+        assert!(b.windows(4).any(|w| w == b"mp4a"), "the mp4 has an AAC track");
+        assert!(b.windows(4).any(|w| w == b"avc1"), "and still its video");
+        assert!(!dir.join("out.mp4.mux.mp4").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

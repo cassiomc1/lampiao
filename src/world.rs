@@ -1244,6 +1244,33 @@ impl World {
         self.st.iter().filter(|s| !s.hide).count()
     }
 
+    /// Morph-target (shape key) names of object `i`, from every deformable part; `None` when it has none.
+    pub fn morph_names(&self, i: usize) -> Option<std::collections::BTreeSet<String>> {
+        let mut out = std::collections::BTreeSet::new();
+        let mut any = false;
+        for j in self.skin_jobs.iter().filter(|j| j.obj == i) {
+            if let Some(p) = j.glb.rig.as_ref().and_then(|r| r.prims.get(j.prim)) {
+                any |= !p.morph_pos.is_empty();
+                out.extend(p.morph_names.iter().cloned());
+            }
+        }
+        any.then_some(out)
+    }
+
+    /// Shape keys of object `i` whose offsets are all zero in every part that has them (created but never sculpted).
+    pub fn empty_morphs(&self, i: usize) -> std::collections::BTreeSet<String> {
+        let mut seen: std::collections::BTreeMap<String, bool> = Default::default();
+        for j in self.skin_jobs.iter().filter(|j| j.obj == i) {
+            if let Some(p) = j.glb.rig.as_ref().and_then(|r| r.prims.get(j.prim)) {
+                for (k, name) in p.morph_names.iter().enumerate() {
+                    let empty = p.morph_pos.get(k).is_none_or(|d| d.iter().all(|v| v.iter().all(|x| x.abs() < 1e-7)));
+                    *seen.entry(name.clone()).or_insert(true) &= empty;
+                }
+            }
+        }
+        seen.into_iter().filter(|(_, e)| *e).map(|(n, _)| n).collect()
+    }
+
     pub fn frame(&mut self, f: &Frame, render: bool) -> Option<(u32, u32, crate::gpu::Pix)> {
         let prev_cam = self.cam.clone();
         self.apply(f);

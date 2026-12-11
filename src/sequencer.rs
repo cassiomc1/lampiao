@@ -245,7 +245,11 @@ pub fn run_edit(spec_path: &str, out_dir: &str) -> anyhow::Result<()> {
     }
     if let Some(vw) = vw { vw.finish()?; }
     if !spec.audio.is_empty() {
-        crate::video::mix_audio(&spec.audio, spec.frames as f32 / spec.fps, base_dir, &Path::new(out_dir).join("audio.wav"))?;
+        let wav = Path::new(out_dir).join("audio.wav");
+        crate::video::mix_audio(&spec.audio, spec.frames as f32 / spec.fps, base_dir, &wav)?;
+        if let Some(v) = &spec.video {
+            crate::video::mux_audio_mp4(&Path::new(out_dir).join(v).to_string_lossy(), &wav)?;
+        }
     }
     eprintln!("{}", serde_json::json!({"ev": "edited", "frames": spec.frames, "out": out_dir}));
     Ok(())

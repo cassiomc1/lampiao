@@ -243,6 +243,22 @@ class Lampiao:
         self._run(*cmd)
         return json.loads(pathlib.Path(out).read_text(encoding="utf-8"))
 
+    def camera_match(self, points: str, image: Optional[str] = None, lens: Optional[float] = None,
+                     out: Optional[str] = None, frame: int = 1) -> Dict[str, Any]:
+        """A photo's camera (pos, target, lens) from 4+ marked points; `out` writes it as a frames.jsonl line."""
+        cmd = ["camera-match", points] + (["--image", image] if image else []) + (["--lens", str(lens)] if lens else [])
+        if out:
+            cmd += ["--out", out, "--frame", str(frame)]
+        return json.loads(self._run(*cmd).stdout)
+
+    def export_geonodes(self, scene: str, obj: str, out: str, modifier: int = 0,
+                        tree: Optional[str] = None) -> Dict[str, Any]:
+        """Writes an object's nodes modifier as a Geometry Script program; returns the warnings."""
+        cmd = ["export-geonodes", scene, "--object", obj, "--out", out, "--modifier", str(modifier)]
+        if tree:
+            cmd += ["--tree", tree]
+        return json.loads(self._run(*cmd).stdout)
+
     def note(self, scene: str, text: str, frame: Optional[int] = None, obj: Optional[str] = None,
              at: Optional[Sequence[float]] = None) -> str:
         """Pins a review note to a moment and an object in review.json next to the scene."""

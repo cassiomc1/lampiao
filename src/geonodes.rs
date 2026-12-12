@@ -586,6 +586,135 @@ pub fn eval_graph(input: &Mesh, nodes: &BTreeMap<String, Value>, out_name: &str)
                 }
                 Geo::Mesh(join_meshes(&acc))
             }
+            "voronoi_fracture" => {
+                let m = get_mesh("geometry", cache, attrs, visiting)?;
+                let pieces = crate::geonodes_extra::voronoi_fracture(
+                    &m,
+                    u_opt(spec, "cells", 8),
+                    u_opt(spec, "seed", 0),
+                    f_opt(spec, "gap", 0.0),
+                    f_opt(spec, "explode", 0.0),
+                    u_opt(spec, "inner_mat", 0),
+                    rng,
+                )?;
+                Geo::Mesh(join_meshes(&pieces))
+            }
+            "relax_points" => {
+                let pts_link = spec
+                    .get("points")
+                    .and_then(|x| x.as_str())
+                    .ok_or_else(|| anyhow!("geonodes.{name}: missing \"points\""))?;
+                let Geo::Points(mut pc) =
+                    eval_node(pts_link, input, nodes, cache, attrs, visiting)?
+                else {
+                    bail!("geonodes.{name}: input \"points\" must be a point cloud");
+                };
+                let m = get_mesh("mesh", cache, attrs, visiting)?;
+                let dense = distribute_points(
+                    &m,
+                    (pc.pos.len() as u32 * 40).clamp(400, 60_000),
+                    u_opt(spec, "seed", 7),
+                    0.0,
+                );
+                let samples: Vec<(Vec3, Vec3)> = dense
+                    .pos
+                    .iter()
+                    .copied()
+                    .zip(dense.nrm.iter().copied())
+                    .collect();
+                let (pos, nrm) = crate::geonodes_extra::lloyd_relax(
+                    &pc.pos,
+                    &samples,
+                    u_opt(spec, "iterations", 4),
+                );
+                pc.rot = nrm
+                    .iter()
+                    .map(|n| Quat::from_rotation_arc(Vec3::Z, *n))
+                    .collect();
+                pc.pos = pos;
+                pc.nrm = nrm;
+                Geo::Points(pc)
+            }
+            "points_to_mesh" => {
+                // small spheres at the points, to see (or print) a point cloud
+                let pts_link = spec
+                    .get("points")
+                    .and_then(|x| x.as_str())
+                    .ok_or_else(|| anyhow!("geonodes.{name}: missing \"points\""))?;
+                let Geo::Points(pc) = eval_node(pts_link, input, nodes, cache, attrs, visiting)?
+                else {
+                    bail!("geonodes.{name}: input \"points\" must be a point cloud");
+                };
+                let ball = Mesh::from_meshdata(&crate::geom::make_sphere(
+                    f_opt(spec, "radius", 0.03),
+                    u_opt(spec, "segments", 8),
+                ));
+                Geo::Mesh(join_meshes(
+                    &pc.pos
+                        .iter()
+                        .map(|p| transform_mesh(&ball, Mat4::from_translation(*p)))
+                        .collect::<Vec<_>>(),
+                ))
+            }
+            "curve_catenary" => {
+                let a = v3_opt(spec, "start", [0.0, 0.0, 1.0]);
+                let b = v3_opt(spec, "end", [2.0, 0.0, 1.0]);
+                let len = match spec.get("length").and_then(|x| x.as_f64()) {
+                    Some(l) => l as f32,
+                    None => a.distance(b) * f_opt(spec, "slack", 1.1),
+                };
+                let pts = crate::geonodes_extra::catenary(a, b, len, u_opt(spec, "resolution", 32));
+                let raw: Vec<CurvePtIn> =
+                    pts.iter().map(|p| CurvePtIn::Simple((*p).into())).collect();
+                Geo::Curve(PathCurve::from_input(&raw, false, 4)?)
+            }
+            "curve_fillet" | "curve_hobby" => {
+                let arr = spec
+                    .get("points")
+                    .and_then(|x| x.as_array())
+                    .ok_or_else(|| {
+                        anyhow!("geonodes.{name}: missing \"points\": [[x, y, z], …]")
+                    })?;
+                let mut pts = Vec::with_capacity(arr.len());
+                for p in arr {
+                    let a = p
+                        .as_array()
+                        .filter(|a| a.len() == 3)
+                        .ok_or_else(|| anyhow!("geonodes.{name}: a point is [x, y, z]"))?;
+                    let c = |i: usize| {
+                        a[i].as_f64().map(|x| x as f32).ok_or_else(|| {
+                            anyhow!("geonodes.{name}: point coordinates must be numbers")
+                        })
+                    };
+                    pts.push(Vec3::new(c(0)?, c(1)?, c(2)?));
+                }
+                let cyclic = b_opt(spec, "cyclic", false);
+                let raw = if ty == "curve_fillet" {
+                    crate::geonodes_extra::fillet(&pts, f_opt(spec, "radius", 0.2), cyclic)?
+                } else {
+                    crate::geonodes_extra::hobby(&pts, cyclic)?
+                };
+                Geo::Curve(PathCurve::from_input(
+                    &raw,
+                    cyclic,
+                    u_opt(spec, "resolution", 16).clamp(2, 256),
+                )?)
+            }
+            "dual_mesh" => {
+                let mut m = get_mesh("geometry", cache, attrs, visiting)?;
+                crate::modifiers::merge_by_distance(&mut m, 1e-5, None);
+                Geo::Mesh(crate::geonodes_extra::dual_mesh(&m))
+            }
+            "wireframe" => {
+                let mut m = get_mesh("geometry", cache, attrs, visiting)?;
+                crate::modifiers::merge_by_distance(&mut m, 1e-5, None);
+                Geo::Mesh(crate::geonodes_extra::wireframe(
+                    &m,
+                    f_opt(spec, "radius", 0.02),
+                    u_opt(spec, "sides", 6),
+                    b_opt(spec, "joints", true),
+                ))
+            }
             other => bail!("geonodes: unknown node type \"{other}\" in \"{name}\""),
         };
         visiting.remove(name);

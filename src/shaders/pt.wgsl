@@ -1334,15 +1334,17 @@ fn cam_dir_panoramic(px: vec2f, jx: f32, jy: f32) -> vec3f {
         let lat = (0.5 - (px.y + jy) / h) * PI;
         return normalize(vec3f(cos(lat) * sin(lon), sin(lat), -cos(lat) * cos(lon)));
     }
-    let nd = vec2f((px.x + jx) / w * 2.0 - 1.0, 1.0 - (px.y + jy) / h * 2.0);
-    let th = length(nd) * u.proj.y;
-    let ph = atan2(nd.y, nd.x);
-    return normalize(vec3f(sin(th) * cos(ph), sin(th) * sin(ph), -cos(th)));
+    // Equal angles occupy equal pixel distances on both axes, even on a non-square sensor.
+    let offset = vec2f(px.x + jx - 0.5 * w, 0.5 * h - px.y - jy);
+    let radius = length(offset);
+    if (radius == 0.0) { return vec3f(0.0, 0.0, -1.0); }
+    let th = radius * (2.0 * u.proj.y / max(w, h));
+    return vec3f(offset * (sin(th) / radius), -cos(th));
 }
 // Approximate angular spread of a pixel (feeds the mip/bump cone) in the panoramic projections.
 fn cam_cone_panoramic() -> f32 {
     if (u.proj.x < 1.5) { return max(2.0 * PI / u.res.x, PI / u.res.y); }
-    return 2.0 * u.proj.y / u.res.y;
+    return 2.0 * u.proj.y / max(u.res.x, u.res.y);
 }
 fn path(px: vec2f) -> vec4f {
     let w = u.res.x; let h = u.res.y;
@@ -1798,8 +1800,7 @@ fn aov_main(@builtin(global_invocation_id) gid: vec3u) {
     aovb[b6 + 3u] = o3; aovb[b6 + 4u] = o4; aovb[b6 + 5u] = o5;
 }
 
-// ink outline (like raster's `post.outline`): depth discontinuity at the pixel center (pass
-// aov_main run before), 4 neighbours at `prm2.w` px; the sky counts as very far
+// Panoramic pixel-center passes have no shutter motion.
 @compute @workgroup_size(8, 8)
 fn aov_main_pano(@builtin(global_invocation_id) gid: vec3u) {
     let w = u32(u.res.x); let h = u32(u.res.y);
@@ -1809,7 +1810,6 @@ fn aov_main_pano(@builtin(global_invocation_id) gid: vec3u) {
     r_tau = 1.0;
     r_flags = 1u;
     r_depth = 0.0;
-    let ndc = vec2f((f32(gid.x) + 0.5) / u.res.x * 2.0 - 1.0, 1.0 - (f32(gid.y) + 0.5) / u.res.y * 2.0);
     let dc = cam_dir_panoramic(vec2f(f32(gid.x) + 0.5, f32(gid.y) + 0.5), 0.0, 0.0);
     var ro = (u.cam_to_world * vec4f(0.0, 0.0, 0.0, 1.0)).xyz;
     let rd = normalize((u.cam_to_world * vec4f(dc, 0.0)).xyz);
@@ -1817,7 +1817,7 @@ fn aov_main_pano(@builtin(global_invocation_id) gid: vec3u) {
     cone_sp = cam_cone_panoramic();
     var dist = 0.0;
     var o0 = vec4f(-1.0, 0.0, 0.0, 0.0); var o1 = vec4f(0.0); var o2 = vec4f(0.0);
-    var o3 = vec4f(0.0); var o4 = vec4f(0.0); var o5 = vec4f(0.0);
+    var o3 = vec4f(0.0); var o4 = vec4f(0.0); let o5 = vec4f(0.0);
     var hit_any = false;
     for (var k = 0; k < 32; k++) {
         let hh = trace(ro, rd, 1e-5, BIG, F_CAM, false);
@@ -1855,37 +1855,11 @@ fn aov_main_pano(@builtin(global_invocation_id) gid: vec3u) {
             }
         }
         let sh_v = select(1.0, sh_sum / sh_cnt, sh_cnt > 0.0);
-        // Motion vector (pixels: projected position at shutter open − close)
-        var mv = vec2f(0.0);
-        let q1 = tpos[hh.tri * 3u + 1u];
-        if (u.mb0.w > 0.0 || q1.w != 0.0) {
-            var p_open = s.p;
-            if (q1.w != 0.0) {
-                let b0 = 1.0 - hh.b1 - hh.b2;
-                p_open += tdel[hh.tri * 3u].xyz * b0 + tdel[hh.tri * 3u + 1u].xyz * hh.b1 + tdel[hh.tri * 3u + 2u].xyz * hh.b2;
-            }
-            var e0 = (u.cam_to_world * vec4f(0.0, 0.0, 0.0, 1.0)).xyz;
-            var f0 = normalize((u.cam_to_world * vec4f(0.0, 0.0, -1.0, 0.0)).xyz);
-            if (u.mb0.w > 0.0) {
-                e0 = u.mb0.xyz;
-                f0 = normalize(u.mb1.xyz - e0);
-            }
-            let up0 = select(vec3f(0.0, 0.0, 1.0), vec3f(0.0, 1.0, 0.0), abs(f0.z) > 0.999);
-            let sx0 = normalize(cross(f0, up0));
-            let sy0 = cross(sx0, f0);
-            let rel = p_open - e0;
-            let cz = dot(rel, f0);
-            if (cz > 1e-4) {
-                let ndc_o = vec2f(dot(rel, sx0) / (cz * u.cam.x), dot(rel, sy0) / (cz * u.cam.y));
-                let px_o = vec2f((ndc_o.x * 0.5 + 0.5) * u.res.x, (0.5 - ndc_o.y * 0.5) * u.res.y);
-                mv = px_o - vec2f(f32(gid.x) + 0.5, f32(gid.y) + 0.5);
-            }
-        }
-        o0 = vec4f(dist * -dc.z, s.obj + 1.0, f32(s.mat) + 1.0, 1.0);
+        // Panoramic depth is radial. Camera-space Z would discard the rear hemisphere.
+        o0 = vec4f(dist, s.obj + 1.0, f32(s.mat) + 1.0, 1.0);
         o1 = vec4f(s.n, ao_v);
         o2 = vec4f(s.albedo, sh_v);
         o3 = vec4f(s.emission, 0.0);
-        o5 = vec4f(mv, 0.0, 0.0);
         break;
     }
     if (!hit_any) {

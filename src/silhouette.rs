@@ -19,7 +19,7 @@
 //! - `--diff out.png`: grey where both have the subject, red where only the reference has it, blue where only the
 //!   model has it.
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 
 /// A boolean picture: `true` where the subject is.
@@ -129,7 +129,9 @@ fn load_mask(path: &str, objects: &[String]) -> Result<Mask> {
                     table.display()
                 )
             })?;
-            ids.push(k as u16 + 1);
+            ids.push(u16::try_from(k + 1).with_context(|| {
+                format!("--objects: the ID of \"{o}\" exceeds the 16-bit object pass")
+            })?);
         }
         Some(ids)
     } else {
@@ -215,6 +217,9 @@ pub fn measure(
     m_per_px: Option<f64>,
 ) -> Result<(Value, Mask)> {
     ensure!(bands >= 1, "--bands must be at least 1");
+    if let Some(scale) = m_per_px {
+        check_scale(scale)?;
+    }
     let ba = reference
         .bbox()
         .context("the reference has no subject (empty mask)")?;
@@ -355,8 +360,17 @@ fn view_axis(view: &str) -> Result<(f64, f64)> {
             anyhow::anyhow!("--view \"{v}\": front, back, right, left or an azimuth in degrees")
         })?,
     };
+    ensure!(az.is_finite(), "--view needs a finite azimuth");
     let a = az.to_radians();
     Ok((a.cos(), a.sin()))
+}
+
+fn check_scale(scale: f64) -> Result<()> {
+    ensure!(
+        scale.is_finite() && scale > 0.0,
+        "--m-per-px must be finite and positive"
+    );
+    Ok(())
 }
 
 /// Orthographic silhouette of triangles on a `w`×`h` grid: world x along the view's right axis is `axis_col` + d /
@@ -370,9 +384,10 @@ pub fn ortho_mask(
     w: usize,
     h: usize,
 ) -> Result<Mask> {
+    check_scale(m_per_px)?;
     ensure!(
-        m_per_px.is_finite() && m_per_px > 0.0,
-        "--m-per-px must be a positive number"
+        axis_col.is_finite() && ground_row.is_finite(),
+        "--axis-col and --ground-row must be finite"
     );
     let (rx, ry) = view_axis(view)?;
     let proj: Vec<(f64, f64)> = t
@@ -497,9 +512,6 @@ pub fn run_cli(args: &[String], a: &str, b: &str) -> Result<()> {
             true,
         )
     };
-    if !b_is_image && get("--mask-b").is_none() && reference.bbox().is_none() {
-        bail!("the reference has no subject");
-    }
     let (mut rep, on_ref) = measure(&reference, &model, registered, bands, m_per_px)?;
     for (m, which) in [(&reference, "reference"), (&model, "model")] {
         if touches_edges(m) {
@@ -586,6 +598,16 @@ mod tests {
         // aligned, the same pair would look perfect
         let (rep, _) = measure(&r, &m, false, 10, None).unwrap();
         assert_eq!(rep["iou"], 1.0);
+    }
+
+    #[test]
+    fn rejects_invalid_calibration_in_both_modes() {
+        let m = rect(10, 10, 2, 2, 6, 6);
+        for scale in [0.0, -0.1, f64::NAN, f64::INFINITY] {
+            assert!(measure(&m, &m, true, 1, Some(scale)).is_err());
+            assert!(ortho_mask(&Default::default(), "front", scale, 5., 5., 10, 10).is_err());
+        }
+        assert!(view_axis("NaN").is_err());
     }
 
     #[test]

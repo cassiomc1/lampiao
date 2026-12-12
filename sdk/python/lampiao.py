@@ -142,11 +142,20 @@ class Scene:
         cam_pos: Optional[Sequence[float]] = None,
         cam_target: Optional[Sequence[float]] = None,
         lens: float = 50.0,
+        *,
+        projection: Optional[str] = None,
+        fov: Optional[float] = None,
         **extra: Any,
     ) -> "Scene":
         fr: Dict[str, Any] = {"f": f}
         if cam_pos is not None and cam_target is not None:
             fr["cam"] = {"pos": list(cam_pos), "target": list(cam_target), "lens": lens}
+            if projection is not None:
+                fr["cam"]["projection"] = projection
+            if fov is not None:
+                fr["cam"]["fov"] = fov
+        elif projection is not None or fov is not None:
+            raise ValueError("projection and fov require cam_pos and cam_target")
         fr.update(extra)
         self.frames.append(fr)
         return self
@@ -246,7 +255,9 @@ class Lampiao:
     def camera_match(self, points: str, image: Optional[str] = None, lens: Optional[float] = None,
                      out: Optional[str] = None, frame: int = 1) -> Dict[str, Any]:
         """A photo's camera (pos, target, lens) from 4+ marked points; `out` writes it as a frames.jsonl line."""
-        cmd = ["camera-match", points] + (["--image", image] if image else []) + (["--lens", str(lens)] if lens else [])
+        cmd = ["camera-match", points] + (["--image", image] if image else [])
+        if lens is not None:
+            cmd += ["--lens", str(lens)]
         if out:
             cmd += ["--out", out, "--frame", str(frame)]
         return json.loads(self._run(*cmd).stdout)

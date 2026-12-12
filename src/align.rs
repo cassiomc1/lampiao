@@ -227,8 +227,13 @@ fn icp(pa: &[DVec3], bvh: &SurfaceBvh, start: Sim, scale: bool, iters: usize) ->
 
 /// The motion (with uniform scale if `scale`) that puts `a` onto `b`.
 pub fn fit(a: &Tris, b: &Tris, scale: bool, seed: u64) -> Sim {
-    let pa = sample_surface(a, 600, seed.wrapping_mul(7) + 3);
-    let pb = sample_surface(b, 600, seed.wrapping_mul(7) + 5);
+    // ICP can pick a different symmetry or introduce sub-voxel drift on an exact match.
+    if a.tri == b.tri && a.pos == b.pos {
+        return Sim::IDENTITY;
+    }
+    let seed = seed.wrapping_mul(7);
+    let pa = sample_surface(a, 600, seed.wrapping_add(3));
+    let pb = sample_surface(b, 600, seed.wrapping_add(5));
     let bvh = SurfaceBvh::new(b);
     let ca = pa.iter().sum::<DVec3>() / pa.len().max(1) as f64;
     let cb = pb.iter().sum::<DVec3>() / pb.len().max(1) as f64;

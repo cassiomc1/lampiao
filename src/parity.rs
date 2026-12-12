@@ -38,7 +38,7 @@ pub const FEATURES: &[Feat] = &[
     Feat { key: "motion_blur", what: "motion blur (`post.motion_blur`)", raster: Yes, path: Yes },
     Feat { key: "outline", what: "ink outline (`post.outline`)", raster: Yes, path: Yes },
     Feat { key: "dof", what: "depth of field (`fstop`)", raster: Approx("post blur by depth"), path: Yes },
-    Feat { key: "panoramic", what: "panoramic cameras (`camera.projection`: \"equirect\", \"fisheye\" + `fov`, Blender 5.3)", raster: No, path: Yes },
+    Feat { key: "panoramic", what: "panoramic cameras (`cam.projection` in frames.jsonl, \"equirect\" or \"fisheye\" with `fov`)", raster: No, path: Yes },
     Feat { key: "aniso_spec", what: "roughness anisotropy (`aniso`) — specular", raster: No, path: Yes },
     Feat { key: "aniso_transm", what: "roughness anisotropy — glass/transmission (Blender 5.3)", raster: No, path: Yes },
     Feat { key: "vis_cam_shadow", what: "`vis.cam`, `vis.shadow`, `vis.holdout`, `vis.shadow_catcher`, `light_group`", raster: Approx("`cam`/`shadow` only"), path: Yes },

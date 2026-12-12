@@ -1306,6 +1306,7 @@ impl World {
         }
         let cut = !self.have_prev
             || sig != self.prev_sig
+            || (self.path && (self.cam.projection != Proj::Persp || prev_cam.projection != Proj::Persp))
             || (Vec3::from(prev_cam.pos) - Vec3::from(self.cam.pos)).length() > 0.6
             || (Vec3::from(prev_cam.target) - Vec3::from(self.cam.target)).length() > 1.5
             || (prev_cam.lens - self.cam.lens).abs() > 1.0;
@@ -1387,7 +1388,7 @@ impl World {
         let ss = sc.ss.clamp(1, 2);
         // ---- camera (36 mm sensor on the longer side, like Blender in AUTO)
         let cam = &self.cam;
-        if cam.projection != Proj::Persp && !self.proj_warned {
+        if !self.path && cam.projection != Proj::Persp && !self.proj_warned {
             self.proj_warned = true;
             eprintln!("{{\"ev\":\"warn\",\"msg\":\"panoramic camera ({}) is only supported by the path engine; raster used perspective\",\"frame\":{}}}",
                 match cam.projection { Proj::Equirect => "equirect", Proj::Fisheye => "fisheye", Proj::Persp => "persp" }, f.f);
@@ -1775,7 +1776,8 @@ impl World {
             lens: self.cam.lens,
             fstop: self.cam.fstop,
             focus: self.cam.focus,
-            proj: self.cam.projection,
+            // Raster uses a perspective fallback, including its BVH-based passes.
+            proj: if beauty { self.cam.projection } else { Proj::Persp },
             fov: self.cam.fov,
             samples: sc.post.samples,
             max_bounces: if sc.post.caustics { sc.post.max_bounces.max(12) } else { sc.post.max_bounces },
@@ -1824,7 +1826,8 @@ impl World {
         };
         self.aov_out.clear();
         if !self.aov.is_empty() && !self.skip_aov {
-            let raw = pt.aov(&self.gpu, &pf);
+            // Upscaling only reduces beauty samples. IDs and depth need one ray per output pixel.
+            let raw = pt.aov(&self.gpu, &crate::pt::PtFrame { w, h, ..pf });
             let obj_names: Vec<&str> = self.sc.objects.iter().map(|o| o.name.as_str()).collect();
             let mat_names: Vec<&str> = self.mat_names.iter().map(|s| s.as_str()).collect();
             self.aov_out = crate::pt::aov_images(&raw, w, h, &self.aov, self.sc.post.mist, &obj_names, &mat_names);

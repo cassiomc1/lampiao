@@ -752,16 +752,17 @@ fn tools() -> Value {
                     "b": {"type": "string", "description": "second image (same size as a) or mesh/scene (the reference)"},
                     "diff": {"type": "string", "description": "images only: path of the difference image to write (.png)"},
                     "samples": {"type": "integer", "minimum": 1, "description": "meshes: surface samples per mesh (default 8192)"},
+                    "seed": {"type": "integer", "minimum": 0, "description": "meshes: reproducible surface sampling and alignment (default 0)"},
                     "tau": {"type": "number", "exclusiveMinimum": 0, "description": "meshes: F-score distance threshold (default 0.02)"},
                     "res": {"type": "integer", "minimum": 0, "maximum": 512, "description": "meshes: IoU grid resolution (default 64; 0 = no IoU)"},
                     "absolute": {"type": "boolean", "description": "meshes: keep scene units instead of normalizing (export round trips, LOD error in meters)"},
-                    "align": {"type": "boolean", "description": "meshes: first fit a onto b (rotation, uniform scale and offset; Umeyama + ICP from the 24 cube turns and the principal axes), so a turned or scaled copy still scores; reports the fitted transform"},
+                    "align": {"type": "boolean", "description": "meshes: fit a onto b by rotation and translation, also allowing uniform scale unless absolute is true. Returns the fitted transform in input units."},
                     "silhouette": {"type": "boolean", "description": "outline match instead: a is the reference picture, b a render (or a scene, projected orthographically onto a's pixels with m_per_px/axis_col/ground_row/view): iou, ref_only_pct/model_only_pct, aspect, the outline width in bands top to bottom and plain hints (\"band 2 of 10: the model is 8% of the height too wide\")"},
                     "registered": {"type": "boolean", "description": "silhouette: compare pixel for pixel (same size, nothing aligned), adding edge offsets in px (and m with m_per_px); a scene is always registered"},
                     "bands": {"type": "integer", "minimum": 1, "description": "silhouette: horizontal bands for the width profile (10)"},
                     "mask_a": {"type": "string", "description": "silhouette: mask picture for a (alpha, a 16-bit object AOV, or a plain background)"},
                     "mask_b": {"type": "string", "description": "silhouette: mask picture for b (e.g. the render's fNNNN.object.png)"},
-                    "m_per_px": {"type": "number", "description": "silhouette: metres per reference pixel (needed for a scene b)"},
+                    "m_per_px": {"type": "number", "exclusiveMinimum": 0, "description": "silhouette: metres per reference pixel (needed for a scene b)"},
                     "axis_col": {"type": "number", "description": "silhouette, scene b: reference column of the vertical world axis (default: the middle)"},
                     "ground_row": {"type": "number", "description": "silhouette, scene b: reference row of z = 0"},
                     "view": {"type": "string", "description": "silhouette, scene b: front (default), back, right, left or an azimuth in degrees"},
@@ -1324,6 +1325,12 @@ fn int_arg(a: &Map<String, Value>, k: &str) -> Result<Option<u64>, String> {
     }
 }
 
+fn uint_arg(a: &Map<String, Value>, k: &str) -> Result<Option<u64>, String> {
+    a.get(k).filter(|v| !v.is_null())
+        .map(|v| v.as_u64().ok_or_else(|| format!("\"{k}\" must be a non-negative integer")))
+        .transpose()
+}
+
 fn i64_arg(a: &Map<String, Value>, k: &str) -> Result<Option<i64>, String> {
     match a.get(k) {
         None | Some(Value::Null) => Ok(None),
@@ -1368,7 +1375,8 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             v.extend(["compare".into(), need(a, "a")?, need(a, "b")?]);
             if let Some(d) = str_arg(a, "diff")? { v.extend(["--diff".into(), d]); }
             if let Some(n) = int_arg(a, "samples")? { v.extend(["--samples".into(), n.to_string()]); }
-            if let Some(n) = i64_arg(a, "res")? { v.extend(["--res".into(), n.to_string()]); }
+            if let Some(n) = uint_arg(a, "seed")? { v.extend(["--seed".into(), n.to_string()]); }
+            if let Some(n) = uint_arg(a, "res")? { v.extend(["--res".into(), n.to_string()]); }
             if let Some(t) = a.get("tau").filter(|x| !x.is_null()) {
                 let t = t.as_f64().ok_or_else(|| "tau must be a number".to_string())?;
                 v.extend(["--tau".into(), t.to_string()]);
@@ -1500,7 +1508,7 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             let preset = need(a, "preset")?;
             v.extend(["sfx".into(), preset.clone()]);
             if preset != "list" { v.extend(["--out".into(), need(a, "out")?]); }
-            if let Some(n) = int_arg(a, "seed")? { v.extend(["--seed".into(), n.to_string()]); }
+            if let Some(n) = uint_arg(a, "seed")? { v.extend(["--seed".into(), n.to_string()]); }
             for k in ["pitch", "volume"] {
                 if let Some(x) = a.get(k).and_then(|x| x.as_f64()) { v.extend([format!("--{k}"), x.to_string()]); }
             }
@@ -1514,7 +1522,7 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
                 "--out".into(),
                 need(a, "out")?,
             ]);
-            if let Some(n) = i64_arg(a, "modifier")? {
+            if let Some(n) = uint_arg(a, "modifier")? {
                 v.extend(["--modifier".into(), n.to_string()]);
             }
             if let Some(t) = str_arg(a, "tree")? {
@@ -1580,7 +1588,7 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
                 if let Some(n) = str_arg(a, "names")? { v.extend(["--names".into(), n]); }
                 if let Some(m) = str_arg(a, "map")? { v.extend(["--map".into(), m]); }
                 if bool_arg(a, "blink", false)? { v.push("--blink".into()); }
-                if let Some(n) = int_arg(a, "seed")? { v.extend(["--seed".into(), n.to_string()]); }
+                if let Some(n) = uint_arg(a, "seed")? { v.extend(["--seed".into(), n.to_string()]); }
                 if bool_arg(a, "perform", false)? { v.push("--perform".into()); }
                 if let Some(b) = str_arg(a, "head_bone")? { v.extend(["--head-bone".into(), b]); }
             }
@@ -1702,6 +1710,7 @@ fn tool_keys(name: &str) -> &'static [&'static str] {
             "b",
             "diff",
             "samples",
+            "seed",
             "tau",
             "res",
             "absolute",
@@ -2540,9 +2549,9 @@ mod tests {
 
     #[test]
     fn compare_passes_mesh_options() {
-        let args = serde_json::json!({"a": "x.glb", "b": "y.glb", "samples": 100, "tau": 0.01, "res": 0, "absolute": true});
+        let args = serde_json::json!({"a": "x.glb", "b": "y.glb", "samples": 100, "tau": 0.01, "res": 0, "absolute": true, "align": true, "seed": 0});
         let argv = command_args("compare", args.as_object().unwrap()).unwrap();
-        assert_eq!(argv, ["compare", "x.glb", "y.glb", "--samples", "100", "--res", "0", "--tau", "0.01", "--absolute"]);
+        assert_eq!(argv, ["compare", "x.glb", "y.glb", "--samples", "100", "--seed", "0", "--res", "0", "--tau", "0.01", "--absolute", "--align"]);
     }
 
     #[test]

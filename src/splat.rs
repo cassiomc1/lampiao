@@ -202,7 +202,6 @@ pub fn load_ply_splats(path: &Path, max_splats: usize) -> Result<Vec<SplatItem>>
 // ---------------------------------------------------------------- SPZ (v1–4, Niantic's format; imported by Blender 5.3)
 
 const NGSP_MAGIC: u32 = 0x5053_474e; // "NGSP" little-endian
-const SH_C1: f32 = 0.488602512;     // √(3/4π), band 1 (with Blender's Condon–Shortley phase: Mn1 and Mp1 negative)
 
 fn dim_for_degree(degree: u8) -> usize {
     match degree {

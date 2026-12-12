@@ -44,7 +44,13 @@ impl Fit {
     /// Pixel of a world point (None behind the camera).
     pub fn project(&self, p: DVec3, w: f64, h: f64) -> Option<[f64; 2]> {
         let f = self.forward();
-        let r = f.cross(DVec3::Z).normalize_or(DVec3::X);
+        // Match the renderer's alternate up axis for near-vertical cameras.
+        let up = if f.z.abs() > 0.999 {
+            DVec3::Y
+        } else {
+            DVec3::Z
+        };
+        let r = f.cross(up).normalize_or(DVec3::X);
         let u = r.cross(f);
         let d = p - self.eye;
         let z = d.dot(f);
@@ -193,6 +199,37 @@ fn refine(
     (cur, err)
 }
 
+/// Check the spread relative to the longest baseline, independent of scene units.
+fn check_spread(points: &[DVec3], space: &str) -> Result<()> {
+    let mut distinct = Vec::with_capacity(4);
+    for p in points {
+        if !distinct.contains(p) {
+            distinct.push(*p);
+            if distinct.len() == 4 {
+                break;
+            }
+        }
+    }
+    ensure!(
+        distinct.len() == 4,
+        "camera-match needs 4 distinct {space} points"
+    );
+    let origin = points[0];
+    let baseline = points
+        .iter()
+        .map(|p| *p - origin)
+        .max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+        .unwrap();
+    let tolerance = 1e-8 * baseline.length_squared();
+    ensure!(
+        points
+            .iter()
+            .any(|p| baseline.cross(*p - origin).length() > tolerance),
+        "camera-match: {space} points lie on one line. Mark points spread across the subject"
+    );
+    Ok(())
+}
+
 /// The best camera for the marks (multi-start Levenberg–Marquardt).
 pub fn fit(marks: &[Mark], w: f64, h: f64, lens: Option<f64>) -> Result<Fit> {
     ensure!(
@@ -201,9 +238,19 @@ pub fn fit(marks: &[Mark], w: f64, h: f64, lens: Option<f64>) -> Result<Fit> {
         marks.len()
     );
     ensure!(
-        w > 0.0 && h > 0.0,
-        "camera-match: the image size must be positive"
+        [w, h]
+            .iter()
+            .all(|&x| x > 0.0 && x <= u32::MAX as f64 && x.fract() == 0.0),
+        "camera-match: width and height must be positive whole pixel counts"
     );
+    check_spread(&marks.iter().map(|m| m.world).collect::<Vec<_>>(), "world")?;
+    check_spread(
+        &marks
+            .iter()
+            .map(|m| DVec3::new(m.px[0], m.px[1], 0.0))
+            .collect::<Vec<_>>(),
+        "image",
+    )?;
     let c = marks.iter().map(|m| m.world).sum::<DVec3>() / marks.len() as f64;
     let size = marks
         .iter()
@@ -246,11 +293,12 @@ pub fn fit(marks: &[Mark], w: f64, h: f64, lens: Option<f64>) -> Result<Fit> {
         .map(|(f, _)| refine(f, marks, w, h, lens, 200))
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .context("camera-match: no solution")?;
+    ensure!(best.1.is_finite(), "camera-match: no finite solution");
     Ok(best.0)
 }
 
 /// The JSON report of a fit: camera (as a frames.jsonl `cam`), per-point errors and hints.
-pub fn report(fit: &Fit, marks: &[Mark], w: f64, h: f64) -> Value {
+fn report(fit: &Fit, marks: &[Mark], w: f64, h: f64, fixed_lens: bool) -> Value {
     let f = fit.forward();
     let c = marks.iter().map(|m| m.world).sum::<DVec3>() / marks.len() as f64;
     let d = (c - fit.eye).dot(f).max(0.1);
@@ -278,7 +326,8 @@ pub fn report(fit: &Fit, marks: &[Mark], w: f64, h: f64) -> Value {
             }
         }
     }
-    let rms = (sum / marks.len() as f64).sqrt();
+    let visible = marks.len() - behind.len();
+    let rms = (sum / visible.max(1) as f64).sqrt();
     let diag = (w * w + h * h).sqrt();
     let mut hints = Vec::new();
     if !behind.is_empty() {
@@ -297,14 +346,14 @@ pub fn report(fit: &Fit, marks: &[Mark], w: f64, h: f64) -> Value {
             worst.1, worst.0
         ));
     }
-    if marks.len() < 6 {
+    if !fixed_lens && marks.len() < 6 {
         hints.push("with fewer than 6 points the lens and distance trade off against each other; pass --lens if it is known".into());
     }
     json!({
-        "cam": {"pos": [r3(fit.eye.x), r3(fit.eye.y), r3(fit.eye.z)], "target": [r3(tgt.x), r3(tgt.y), r3(tgt.z)], "lens": r3(fit.lens)},
+        "cam": {"pos": fit.eye.to_array(), "target": tgt.to_array(), "lens": fit.lens},
         "width": w, "height": h,
-        "rms_px": r3(rms),
-        "max_px": r3(worst.0),
+        "rms_px": (visible > 0).then(|| r3(rms)),
+        "max_px": (visible > 0).then(|| r3(worst.0)),
         "points": rows,
         "hints": hints,
     })
@@ -377,7 +426,14 @@ pub fn run_cli(args: &[String]) -> Result<()> {
     };
     let lens = match crate::arg(args, "--lens") {
         Some(s) => Some(s.parse::<f64>().with_context(|| format!("--lens {s}"))?),
-        None => v.get("lens").and_then(|x| x.as_f64()),
+        None => v
+            .get("lens")
+            .filter(|x| !x.is_null())
+            .map(|x| {
+                x.as_f64()
+                    .context("points.json: lens must be a number in millimetres")
+            })
+            .transpose()?,
     };
     if let Some(l) = lens {
         ensure!(
@@ -386,7 +442,7 @@ pub fn run_cli(args: &[String]) -> Result<()> {
         );
     }
     let f = fit(&marks, w, h, lens)?;
-    let mut rep = report(&f, &marks, w, h);
+    let mut rep = report(&f, &marks, w, h, lens.is_some());
     if let Some(out) = crate::arg(args, "--out") {
         let frame = crate::arg(args, "--frame")
             .map(|s| s.parse::<i64>().with_context(|| format!("--frame {s}")))
@@ -454,13 +510,57 @@ mod tests {
             truth.eye
         );
         assert!((f.lens - 42.0).abs() < 1e-2, "{}", f.lens);
-        let rep = report(&f, &m, w, h);
+        let rep = report(&f, &m, w, h, false);
         assert!(rep["rms_px"].as_f64().unwrap() < 0.01);
         assert!(
             rep["hints"].as_array().unwrap().is_empty(),
             "{}",
             rep["hints"]
         );
+    }
+
+    #[test]
+    fn rejects_ambiguous_marks_and_fractional_resolution() {
+        let cam = Fit {
+            eye: DVec3::new(0.0, -2.0, 0.0),
+            yaw: std::f64::consts::FRAC_PI_2,
+            pitch: 0.0,
+            lens: 35.0,
+        };
+        let mut m = marks(&cam, 640.0, 480.0, &cloud()[..5]);
+        assert!(fit(&m, 640.5, 480.0, None).is_err());
+        for (i, mark) in m.iter_mut().enumerate() {
+            mark.px = [i as f64, i as f64 * 2.0];
+        }
+        assert!(fit(&m, 640.0, 480.0, None)
+            .unwrap_err()
+            .to_string()
+            .contains("image points"));
+        for mark in &mut m {
+            mark.world = DVec3::ZERO;
+        }
+        assert!(fit(&m, 640.0, 480.0, None)
+            .unwrap_err()
+            .to_string()
+            .contains("distinct world"));
+    }
+
+    #[test]
+    fn reprojection_error_excludes_points_behind_the_camera() {
+        let cam = Fit {
+            eye: DVec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            lens: 35.0,
+        };
+        let mut m = marks(&cam, 640.0, 480.0, &[DVec3::X, DVec3::X]);
+        m[0].px[0] += 4.0;
+        m[1].world = -DVec3::X;
+        let rep = report(&cam, &m, 640.0, 480.0, true);
+        assert_eq!(rep["rms_px"], 4.0);
+        assert_eq!(rep["hints"].as_array().unwrap().len(), 1);
+        m[0].world = -DVec3::X;
+        assert!(report(&cam, &m, 640.0, 480.0, true)["rms_px"].is_null());
     }
 
     #[test]
@@ -483,7 +583,7 @@ mod tests {
         bad[0].px = bad[2].px;
         bad[2].px = t;
         let f = fit(&bad, w, h, None).unwrap();
-        let rep = report(&f, &bad, w, h);
+        let rep = report(&f, &bad, w, h, false);
         assert!(
             rep["hints"]
                 .as_array()

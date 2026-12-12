@@ -131,7 +131,7 @@ from height texture (UV or box), procedural plaster, and GLB normal maps. Same l
 | motion blur (`post.motion_blur`) | yes | yes |
 | ink outline (`post.outline`) | yes | yes |
 | depth of field (`fstop`) | approx. (post blur by depth) | yes |
-| panoramic cameras (`camera.projection`: "equirect", "fisheye" + `fov`, Blender 5.3) | **no** (warn) | yes |
+| panoramic cameras (`cam.projection` in frames.jsonl, "equirect" or "fisheye" with `fov`) | **no** (warn) | yes |
 | roughness anisotropy (`aniso`) — specular | **no** (warn) | yes |
 | roughness anisotropy — glass/transmission (Blender 5.3) | **no** (warn) | yes |
 | `vis.cam`, `vis.shadow`, `vis.holdout`, `vis.shadow_catcher`, `light_group` | approx. (`cam`/`shadow` only) | yes |
@@ -471,6 +471,33 @@ one reads exactly as before:
 - Only `scene.json` is read this way (not `frames.jsonl`). The file keeps its `"=expr"` strings: `edit-scene` and
   `stage` write them back as they are, and the evaluated numbers exist only while a command runs.
 
+### Matching a photo
+
+`lampiao camera-match points.json --out cam.jsonl` fits a perspective camera without roll and writes one
+frame ready for `lampiao render scene.json cam.jsonl --out preview`. In `points.json`, measure `px` from the
+top-left corner of the image, with x increasing right and y down. Use world coordinates for `world`.
+Pass `--image photo.jpg` to take the dimensions from the photo.
+
+```json
+{
+  "width": 1280, "height": 720,
+  "points": [
+    {"px": [320, 600], "world": [-1, 0, 0.25]},
+    {"px": [960, 600], "world": [1, 0, 0.25]},
+    {"px": [320, 120], "world": [-1, 0, 1.75]},
+    {"px": [960, 120], "world": [1, 0, 1.75]},
+    {"px": [384, 552], "world": [-1, 1, 0.25]},
+    {"px": [896, 168], "world": [1, 1, 1.75]}
+  ]
+}
+```
+
+This example gives a 36 mm lens and a camera at `[0, -4, 1]` facing +Y. Use at least four distinct points
+spread across the subject. A single line cannot constrain the pose. For an unknown focal length, prefer six or
+more marks at different depths. If known, pass `--lens 36` in millimetres for a 36 mm sensor along the longer
+image side. The report lists the error for each point. Points behind the camera have no projection and are
+excluded from `rms_px` and `max_px`. Both fields are null if no points project.
+
 ### shot (camera moves)
 
 `lampiao shot shots.json --out frames.jsonl [--into frames.jsonl]` (MCP `shot`) writes a camera track from named moves,
@@ -713,6 +740,12 @@ motion in the clips given — there is no pretrained model. The `done` event rep
  "width": 1080, "height": 1920, "out": "/path/cover.jpg", "skip": false}
 ```
 
+- Set `cam.projection` in a frame to `"equirect"` for a 360° × 180° view (use a 2:1 image) or
+  `"fisheye"` for an equidistant lens. The fisheye `fov` spans the longer image side in degrees
+  (default 180, maximum 360). Both require the path engine. Panoramic depth measures distance
+  along the ray, including behind the camera. Motion blur and depth of field are disabled.
+  Raster falls back to perspective for the image and its passes. With `post.upscale`, the
+  path engine still samples depth and object IDs at the full output resolution.
 - `t`: time in seconds (rain, GLB animation, `time` node); default `f / fps`.
 - `env.world`: sky strength; `dawn`: blend with `dawn_color`; `env_rot`: HDRI rotation (rad); `exposure`: stops.
 - Frames are **cumulative**: a line only carries what changed. To isolate one frame keep the whole file and use

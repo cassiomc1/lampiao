@@ -131,6 +131,8 @@ jobs:
             --base-bin "$RUNNER_TEMP/base-target/release/lampiao" \
             --head-bin "$GITHUB_WORKSPACE/target/release/lampiao" \
             --artifacts "$GITHUB_WORKSPACE/visual-artifacts"
+      - name: Check panoramic camera projections and full-resolution passes
+        run: cargo test --release --locked --test panorama -- --ignored
       - uses: actions/upload-artifact@v4
         if: always()
         with:

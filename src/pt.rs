@@ -95,6 +95,19 @@ pub struct PtU {
     pub proj: [f32; 4],
 }
 
+/// Keep the primary rays and the pixel-center passes on the same projection.
+fn projection_uniform(proj: crate::scene::Proj, fov: Option<f32>) -> [f32; 4] {
+    use crate::scene::Proj;
+    match proj {
+        Proj::Persp => [0.0; 4],
+        Proj::Equirect => [1.0, 0.0, 0.0, 0.0],
+        Proj::Fisheye => {
+            let degrees = fov.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(180.0);
+            [2.0, degrees.min(360.0).to_radians() * 0.5, 0.0, 0.0]
+        }
+    }
+}
+
 /// A triangle in world space, before the BVH.
 pub struct Tri {
     pub p: [Vec3; 3],
@@ -826,7 +839,7 @@ impl Pt {
             mb3: [f.tgt.x, f.tgt.y, f.tgt.z, f.noise_threshold],
             ink: f.ink,
             fogs: f.fogs,
-            proj: [0.0; 4],
+            proj: projection_uniform(f.proj, f.fov),
         };
         let mut u = u;
         if let Some((e0, g0, dur)) = f.mb {
@@ -1222,6 +1235,16 @@ mod tests {
         assert!(crypto_hash("e").is_finite() && crypto_hash("e") != 0.0);
         // only the requested ones
         assert_eq!(aov_images(&raw, 2, 1, &["depth".to_string()], [5.0, 25.0], &[], &[]).len(), 1);
+    }
+
+    #[test]
+    fn camera_projection_uses_half_angles_in_radians() {
+        use crate::scene::Proj;
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+        assert_eq!(projection_uniform(Proj::Persp, Some(90.0)), [0.0; 4]);
+        assert_eq!(projection_uniform(Proj::Equirect, None), [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(projection_uniform(Proj::Fisheye, None), [2.0, FRAC_PI_2, 0.0, 0.0]);
+        assert_eq!(projection_uniform(Proj::Fisheye, Some(90.0)), [2.0, FRAC_PI_4, 0.0, 0.0]);
     }
 
     #[test]

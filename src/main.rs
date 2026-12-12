@@ -77,6 +77,11 @@ mod uv_bake;
 mod video;
 mod voxel;
 mod world;
+mod align;
+mod camera_match;
+mod geometry_script;
+mod geonodes_extra;
+mod silhouette;
 #[cfg(feature = "gui")]
 mod ui;
 
@@ -135,10 +140,14 @@ usage:
                       --target adds per-target budgets (triangles per object and maximum texture side);
                       --rules checks IDS-style rules (class, material, props, size, headroom) with failures and coverage
   lampiao compare <a.png|jpg> <b.png|jpg> [--diff out.png]
+  lampiao compare <ref.png> <render.png|scene.json> --silhouette [--registered] [--bands 10] [--mask-a m.png] [--mask-b f0001.object.png]
+                  [--m-per-px S --ground-row R [--axis-col C] [--view front|back|right|left|deg] [--objects a,b] [--frames f.jsonl] [--frame N]] [--diff out.png]
+                      outline match against a reference: IoU, width per height band, aspect, edge offsets, plain hints
                       compares two images pixel by pixel: PSNR, maximum difference and differing pixels (--diff writes
                       an image marking the differing ones in red); two meshes (.glb/.obj/.ply/.stl/.usd, a GeoFunc .py
                       or a scene) give Chamfer, F-score@tau, Hausdorff and voxel IoU after normalizing both to a unit
-                      longest side ([--samples 8192] [--tau 0.02] [--res 64, 0 = no IoU] [--absolute] [--seed 0])
+                      longest side ([--samples 8192] [--tau 0.02] [--res 64, 0 = no IoU] [--absolute] [--seed 0]), plus
+                      normal_consistency and edge_bend; --align first fits a onto b (ICP + Umeyama: turn, offset, scale)
   lampiao measure <scene.json> [frames.jsonl] --action bounds|distance|overlaps [--objects a,b] [--frame N]
                       measures bounding boxes, distances between surfaces and overlaps in world space
   lampiao import <file.ifc|.ifczip|.step|.stp|.iges|.igs|.brep> --out <folder> [--engine auto|native|ifcconvert] [--spaces]
@@ -186,6 +195,9 @@ usage:
                       headless hot-reload: re-renders a contact sheet whenever the scene changes on disk
   lampiao export-shader <scene.json> --material <name> --out <mat.wgsl|mat.html>
                       exports one material as a standalone WGSL shader or a WebGPU HTML preview
+  lampiao export-geonodes <scene.json> --object NAME [--modifier K] [--tree \"Name\"] --out tree.py
+                      writes an object's nodes modifier as a Geometry Script program (Blender 5.2+ extension) that
+                      builds the same graph as real Blender nodes; warnings name the approximations
   lampiao batch <a.json> [b.json ...] [--out-dir batch_out] [--out-fmt glb] [--jobs 4] [--quantize]
                       exports many scenes in parallel (multi-core)
   lampiao sfx <whoosh|swish|impact|thud|boom|pop|click|ding|riser|rumble|footstep|blip|list> --out <x.wav> [--seed N] [--pitch P] [--volume V]
@@ -199,6 +211,9 @@ usage:
   lampiao beats <audio.wav> --out <beats.json> [--fps F] [--start S] [--min-gap 0.1] [--sensitivity 1]
                       onsets (spectral flux), tempo and beat grid of a soundtrack as markers b1.., o1.. in video
                       seconds; a scene reads them with \"markers_from\" and keys on them (\"@b4\", \"@o12-2\")
+  lampiao camera-match <points.json> [--image photo.jpg] [--lens mm] [--out cam.jsonl] [--frame 1]
+                      the camera of a photo from 4+ marked points with known world positions (pose and lens, no
+                      roll): cam pos/target/lens, per-point reprojection error and hints; --out writes a frames line
   lampiao note <scene.json> --text \"..\" [--frame N] [--object name] [--at x,y,z]
                       pins a note to a moment and an object in review.json (lampiao ui shows it; in the UI, select
                       an object and press C)
@@ -249,6 +264,8 @@ fn main() {
         Some("sfx") => sfx::run_cli(&a),
         Some("lipsync") => lipsync::run_cli(&a),
         Some("beats") => beats::run_cli(&a),
+        Some("camera-match") => camera_match::run_cli(&a),
+        Some("export-geonodes") => geometry_script::run_export_cli(&a),
         Some("note") => review::run_note_cli(&a),
         Some("version") | Some("--version") => {
             // BRIDGE: version of the bridge ↔ binary contract (segments, --hash receipt, bridge particles, LAMPIAO_POST/COMPOSITOR)

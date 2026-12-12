@@ -21,6 +21,7 @@ struct NCtx {
     ray_depth: f32,  // bounce depth
     t_dir: vec3f,    // surface tangent (world space)
     b_dir: vec3f,    // surface bitangent (world space)
+    curv: f32,       // mean normal curvature across the surface (1/m, + convex; 0 on flat-shaded faces)
 };
 struct NR { a: vec4f, b: vec4f };
 struct NOut {
@@ -450,4 +451,117 @@ fn nl_normal_map(strength: f32, col: vec3f, c: NCtx) -> vec3f {
 fn nl_ao(col: vec3f, dist: f32, c: NCtx) -> NR {
     let a = n_ao(c, max(dist, 1e-4));
     return nr3(col * a, a);
+}
+
+// ---- cartoon / painting nodes (ideas from ArmorPaint's node set; own code)
+// Quantize (posterize): `steps` levels per channel, 0 and 1 kept
+fn nl_quantize(c: vec3f, steps: f32) -> vec3f {
+    let s = max(floor(steps), 2.0) - 1.0;
+    return floor(c * s + 0.5) / s;
+}
+// Tilesheet (flipbook): the UV of the tile shown at time t; tiles read row by row from the top-left, in whole frames.
+// mode 0 loop, 1 once (holds the last tile), 2 pingpong. a.xyz = UV, a.w = tile index.
+fn nl_tilesheet(uv: vec3f, cols: f32, rows: f32, fps: f32, start: f32, count: f32, frame: f32, mode: u32, t: f32) -> NR {
+    let cx = max(floor(cols), 1.0);
+    let ry = max(floor(rows), 1.0);
+    let total = cx * ry;
+    let n = select(total, clamp(floor(count), 1.0, total), count >= 1.0);
+    var k = floor(t * fps + frame + 1e-4);
+    if (mode == 1u) {
+        k = clamp(k, 0.0, n - 1.0);
+    } else if (mode == 2u) {
+        let p = max(2.0 * n - 2.0, 1.0);
+        k = k - p * floor(k / p);
+        k = select(k, p - k, k >= n);
+    } else {
+        k = k - n * floor(k / n);
+    }
+    var idx = clamp(floor(start), 0.0, total - 1.0) + k;
+    idx = idx - total * floor(idx / total);
+    let col = idx - cx * floor(idx / cx);
+    let row = floor(idx / cx);
+    let f = fract(uv.xy);
+    return NR(vec4f((f.x + col) / cx, (f.y + row) / ry, 0.0, idx), vec4f(0.0));
+}
+// Rodrigues rotation of v about a unit axis
+fn nl_axis_rot(v: vec3f, axis: vec3f, a: f32) -> vec3f {
+    let k = normalize(axis + vec3f(0.0, 0.0, 1e-12));
+    let c = cos(a); let s = sin(a);
+    return v * c + cross(k, v) * s + k * dot(k, v) * (1.0 - c);
+}
+// Vector Rotate like Blender's: kind 0 axis_angle, 1 x, 2 y, 3 z, 4 euler_xyz
+fn nl_vrotate(v: vec3f, center: vec3f, axis: vec3f, angle: f32, rot: vec3f, kind: u32, inv: bool) -> vec3f {
+    let p = v - center;
+    let sg = select(1.0, -1.0, inv);
+    switch kind {
+        case 1u: { return nl_axis_rot(p, vec3f(1.0, 0.0, 0.0), angle * sg) + center; }
+        case 2u: { return nl_axis_rot(p, vec3f(0.0, 1.0, 0.0), angle * sg) + center; }
+        case 3u: { return nl_axis_rot(p, vec3f(0.0, 0.0, 1.0), angle * sg) + center; }
+        case 4u: {
+            let cx = cos(rot.x); let sx = sin(rot.x);
+            let cy = cos(rot.y); let sy = sin(rot.y);
+            let cz = cos(rot.z); let sz = sin(rot.z);
+            let rx = mat3x3f(1.0, 0.0, 0.0, 0.0, cx, sx, 0.0, -sx, cx);
+            let ry = mat3x3f(cy, 0.0, -sy, 0.0, 1.0, 0.0, sy, 0.0, cy);
+            let rz = mat3x3f(cz, sz, 0.0, -sz, cz, 0.0, 0.0, 0.0, 1.0);
+            let r = rz * ry * rx;
+            if (inv) { return transpose(r) * p + center; }
+            return r * p + center;
+        }
+        default: {
+            if (dot(axis, axis) < 1e-12) { return v; }
+            return nl_axis_rot(p, axis, angle * sg) + center;
+        }
+    }
+}
+// Sparse Gabor noise: random impulses per cell, each a Gaussian (Hann-windowed, radius 1) times a complex sinusoid of
+// `freq` along `dir`; `aniso` 1 keeps every impulse on `dir`, 0 gives each a random direction.
+// a.x value (0.5 centred), a.y phase (0..1), a.z intensity (0..1).
+fn nl_gabor(p0: vec3f, scale: f32, freq: f32, aniso: f32, angle: f32, dir3: vec3f, three: bool) -> NR {
+    var p = p0 * scale;
+    var dir = vec3f(cos(angle), sin(angle), 0.0);
+    if (three) { dir = normalize(dir3 + vec3f(1e-9, 0.0, 0.0)); } else { p.z = 0.0; }
+    let an = clamp(aniso, 0.0, 1.0);
+    let base = nl_cell(p);
+    var sum = vec2f(0.0);
+    let zr = select(0, 1, three);
+    let imp = select(8u, 4u, three);
+    for (var dz = -zr; dz <= zr; dz++) {
+        for (var dy = -1; dy <= 1; dy++) {
+            for (var dx = -1; dx <= 1; dx++) {
+                let cell = base + bitcast<vec3u>(vec3i(dx, dy, dz));
+                let corner = floor(p) + vec3f(f32(dx), f32(dy), f32(dz));
+                for (var i = 0u; i < imp; i++) {
+                    let h = nl_h01(cell + vec3u(i * 7919u, i * 104729u + 17u, i * 1299709u + 31u));
+                    let h2 = nl_h01(cell + vec3u(i * 15485863u + 7u, i * 32452843u + 3u, i * 49979687u + 11u));
+                    var q = corner + h;
+                    if (!three) { q.z = 0.0; }
+                    let d = p - q;
+                    let r2 = dot(d, d);
+                    if (r2 >= 1.0) { continue; }
+                    var rd = vec3f(cos(h2.y * 6.2831853), sin(h2.y * 6.2831853), 0.0);
+                    if (three) {
+                        let z = h2.z * 2.0 - 1.0;
+                        let s = sqrt(max(1.0 - z * z, 0.0));
+                        rd = vec3f(rd.xy * s, z);
+                    }
+                    let kd = normalize(mix(rd, dir, an) + vec3f(1e-9, 0.0, 0.0));
+                    let g = exp(-3.14159265 * r2) * (0.5 + 0.5 * cos(3.14159265 * r2));
+                    let ph = 6.2831853 * freq * dot(d, kd);
+                    let w = select(-1.0, 1.0, h2.x >= 0.5);
+                    sum += w * g * vec2f(cos(ph), sin(ph));
+                }
+            }
+        }
+    }
+    let sigma = select(1.294, 0.717, three);
+    let v = clamp(0.5 + sum.y / (6.0 * sigma), 0.0, 1.0);
+    let ph = (atan2(sum.y, sum.x) + 3.14159265) / 6.2831853;
+    let it = clamp(length(sum) / (3.0 * sigma), 0.0, 1.0);
+    return NR(vec4f(v, ph, it, 0.0), vec4f(0.0));
+}
+// Curvature at the shaded point (c.curv, 1/m, + convex): fac 0.5 on flat surfaces, saturating at 1/radius
+fn nl_curvature(radius: f32, c: NCtx) -> NR {
+    let s = c.curv * max(radius, 1e-6);
+    return NR(vec4f(clamp(0.5 + 0.5 * s, 0.0, 1.0), clamp(s, 0.0, 1.0), clamp(-s, 0.0, 1.0), c.curv), vec4f(0.0));
 }

@@ -55,72 +55,410 @@ const fn f(x: f32) -> Def { Def::F(x) }
 const fn v(x: f32) -> Def { Def::V([x, x, x]) }
 
 const SPECS: &[Spec] = &[
-    Spec { ty: "coord", ins: &[], params: &[], outs: &[
-        ("generated", T::V, "c.gen"), ("object", T::V, "c.obj"), ("uv", T::V, "vec3f(c.uv, 0.0)"), ("position", T::V, "c.wpos"),
-        ("normal", T::V, "c.n"), ("incoming", T::V, "c.v"), ("reflection", T::V, "reflect(-c.v, c.n)"),
-    ] },
-    Spec { ty: "time", ins: &[], params: &[], outs: &[("value", T::F, "c.t")] },
-    Spec { ty: "value", ins: &[("value", T::F, f(0.5))], params: &[], outs: &[("value", T::F, "$")] },
-    Spec { ty: "rgb", ins: &[("color", T::C, v(0.8))], params: &[], outs: &[("color", T::C, "$")] },
-    Spec { ty: "noise", ins: &[("vector", T::V, GEN), ("scale", T::F, f(5.0)), ("detail", T::F, f(2.0)), ("roughness", T::F, f(0.5)), ("distortion", T::F, f(0.0)), ("lacunarity", T::F, f(2.0))],
-        params: &[], outs: &[("fac", T::F, "$.a.w"), ("color", T::C, "$.a.xyz")] },
-    Spec { ty: "white_noise", ins: &[("vector", T::V, GEN)], params: &[], outs: &[("value", T::F, "$.a.w"), ("color", T::C, "$.a.xyz")] },
-    Spec { ty: "voronoi", ins: &[("vector", T::V, GEN), ("scale", T::F, f(5.0)), ("randomness", T::F, f(1.0))], params: &["metric", "feature"],
-        outs: &[("distance", T::F, "$.a.w"), ("color", T::C, "$.a.xyz"), ("position", T::V, "$.b.xyz")] },
-    Spec { ty: "wave", ins: &[("vector", T::V, GEN), ("scale", T::F, f(5.0)), ("distortion", T::F, f(0.0)), ("detail", T::F, f(2.0)), ("detail_scale", T::F, f(1.0)), ("detail_roughness", T::F, f(0.5)), ("phase", T::F, f(0.0))],
-        params: &["wave", "direction", "profile"], outs: &[("color", T::C, "$.a.xyz"), ("fac", T::F, "$.a.w")] },
-    Spec { ty: "checker", ins: &[("vector", T::V, GEN), ("color1", T::C, v(0.8)), ("color2", T::C, v(0.2)), ("scale", T::F, f(5.0))],
-        params: &[], outs: &[("color", T::C, "$.a.xyz"), ("fac", T::F, "$.a.w")] },
-    Spec { ty: "gradient", ins: &[("vector", T::V, GEN)], params: &["kind"], outs: &[("color", T::C, "$.a.xyz"), ("fac", T::F, "$.a.w")] },
-    Spec { ty: "brick", ins: &[("vector", T::V, GEN), ("color1", T::C, v(0.8)), ("color2", T::C, v(0.2)), ("mortar", T::C, v(0.0)), ("scale", T::F, f(5.0)),
-            ("mortar_size", T::F, f(0.02)), ("mortar_smooth", T::F, f(0.1)), ("bias", T::F, f(0.0)), ("brick_width", T::F, f(0.5)), ("row_height", T::F, f(0.25)),
-            ("offset", T::F, f(0.5)), ("offset_frequency", T::F, f(2.0)), ("squash", T::F, f(1.0)), ("squash_frequency", T::F, f(2.0))],
-        params: &[], outs: &[("color", T::C, "$.a.xyz"), ("fac", T::F, "$.a.w")] },
-    Spec { ty: "image", ins: &[("vector", T::V, UV)], params: &["tex"], outs: &[("color", T::C, "$.a.xyz"), ("alpha", T::F, "$.a.w")] },
-    Spec { ty: "ramp", ins: &[("fac", T::F, f(0.5))], params: &["stops", "interp"], outs: &[("color", T::C, "$.a.xyz"), ("alpha", T::F, "$.a.w")] },
-    Spec { ty: "math", ins: &[("a", T::F, f(0.5)), ("b", T::F, f(0.5)), ("c", T::F, f(0.5))], params: &["op", "clamp"], outs: &[("value", T::F, "$")] },
-    Spec { ty: "vmath", ins: &[("a", T::V, v(0.0)), ("b", T::V, v(0.0)), ("c", T::V, v(0.0)), ("scale", T::F, f(1.0))], params: &["op"],
-        outs: &[("vector", T::V, "$.a.xyz"), ("value", T::F, "$.a.w")] },
-    Spec { ty: "mix", ins: &[("fac", T::F, f(0.5)), ("a", T::C, v(0.5)), ("b", T::C, v(0.5))], params: &["mode", "clamp"], outs: &[("color", T::C, "$")] },
-    Spec { ty: "hsv", ins: &[("hue", T::F, f(0.5)), ("saturation", T::F, f(1.0)), ("value", T::F, f(1.0)), ("fac", T::F, f(1.0)), ("color", T::C, v(0.8))],
-        params: &[], outs: &[("color", T::C, "$")] },
-    Spec { ty: "invert", ins: &[("fac", T::F, f(1.0)), ("color", T::C, v(0.0))], params: &[], outs: &[("color", T::C, "$")] },
-    Spec { ty: "bright_contrast", ins: &[("color", T::C, v(1.0)), ("bright", T::F, f(0.0)), ("contrast", T::F, f(0.0))], params: &[], outs: &[("color", T::C, "$")] },
-    Spec { ty: "gamma", ins: &[("color", T::C, v(1.0)), ("gamma", T::F, f(1.0))], params: &[], outs: &[("color", T::C, "$")] },
-    Spec { ty: "rgb_to_bw", ins: &[("color", T::C, v(0.5))], params: &[], outs: &[("value", T::F, "$")] },
-    Spec { ty: "separate", ins: &[("vector", T::V, v(0.0))], params: &[], outs: &[
-        ("x", T::F, "$.x"), ("y", T::F, "$.y"), ("z", T::F, "$.z"), ("r", T::F, "$.x"), ("g", T::F, "$.y"), ("b", T::F, "$.z"),
-    ] },
-    Spec { ty: "combine", ins: &[("x", T::F, f(0.0)), ("y", T::F, f(0.0)), ("z", T::F, f(0.0))], params: &[], outs: &[("vector", T::V, "$"), ("color", T::C, "$")] },
-    Spec { ty: "mapping", ins: &[("vector", T::V, GEN), ("location", T::V, v(0.0)), ("rotation", T::V, v(0.0)), ("scale", T::V, v(1.0))], params: &["kind"],
-        outs: &[("vector", T::V, "$")] },
-    Spec { ty: "map_range", ins: &[("value", T::F, f(1.0)), ("from_min", T::F, f(0.0)), ("from_max", T::F, f(1.0)), ("to_min", T::F, f(0.0)), ("to_max", T::F, f(1.0)), ("steps", T::F, f(4.0))],
-        params: &["interp", "clamp"], outs: &[("result", T::F, "$")] },
-    Spec { ty: "clamp", ins: &[("value", T::F, f(1.0)), ("min", T::F, f(0.0)), ("max", T::F, f(1.0))], params: &["kind"], outs: &[("result", T::F, "$")] },
-    Spec { ty: "fresnel", ins: &[("ior", T::F, f(1.45))], params: &[], outs: &[("fac", T::F, "$")] },
-    Spec { ty: "layer_weight", ins: &[("blend", T::F, f(0.5))], params: &[], outs: &[("fresnel", T::F, "$.a.x"), ("facing", T::F, "$.a.y")] },
-    Spec { ty: "object_info", ins: &[], params: &[], outs: &[
-        ("location", T::V, "c.obj_loc"), ("object_index", T::F, "c.obj_id"), ("material_index", T::F, "f32(c.mi)"), ("random", T::F, "nl_obj_rand(c.obj_id)"),
-    ] },
-    Spec { ty: "geometry", ins: &[], params: &[], outs: &[
-        ("position", T::V, "c.wpos"), ("normal", T::V, "c.n"), ("true_normal", T::V, "c.ng"), ("incoming", T::V, "c.v"),
-        ("backfacing", T::F, "c.backfacing"), ("parametric", T::V, "vec3f(c.uv, 0.0)"),
-    ] },
-    Spec { ty: "light_path", ins: &[], params: &[], outs: &[
-        ("is_camera_ray", T::F, "f32((c.ray_flags & 1u) != 0u)"),
-        ("is_shadow_ray", T::F, "f32((c.ray_flags & 2u) != 0u)"),
-        ("is_diffuse_ray", T::F, "f32((c.ray_flags & 4u) != 0u)"),
-        ("is_glossy_ray", T::F, "f32((c.ray_flags & 8u) != 0u)"),
-        ("is_singular_ray", T::F, "f32((c.ray_flags & 16u) != 0u)"),
-        ("ray_length", T::F, "c.ray_len"),
-        ("ray_depth", T::F, "c.ray_depth"),
-    ] },
-    Spec { ty: "magic", ins: &[("vector", T::V, GEN), ("scale", T::F, f(5.0)), ("distortion", T::F, f(1.0))], params: &["depth"],
-        outs: &[("color", T::C, "$.a.xyz"), ("fac", T::F, "$.a.w")] },
-    Spec { ty: "normal_map", ins: &[("strength", T::F, f(1.0)), ("color", T::C, Def::V([0.5, 0.5, 1.0]))], params: &[],
-        outs: &[("normal", T::V, "$")] },
-    Spec { ty: "ao", ins: &[("color", T::C, v(1.0)), ("distance", T::F, f(1.0))], params: &[],
-        outs: &[("color", T::C, "$.a.xyz"), ("ao", T::F, "$.a.w")] },
+    Spec {
+        ty: "coord",
+        ins: &[],
+        params: &[],
+        outs: &[
+            ("generated", T::V, "c.gen"),
+            ("object", T::V, "c.obj"),
+            ("uv", T::V, "vec3f(c.uv, 0.0)"),
+            ("position", T::V, "c.wpos"),
+            ("normal", T::V, "c.n"),
+            ("incoming", T::V, "c.v"),
+            ("reflection", T::V, "reflect(-c.v, c.n)"),
+        ],
+    },
+    Spec {
+        ty: "time",
+        ins: &[],
+        params: &[],
+        outs: &[("value", T::F, "c.t")],
+    },
+    Spec {
+        ty: "value",
+        ins: &[("value", T::F, f(0.5))],
+        params: &[],
+        outs: &[("value", T::F, "$")],
+    },
+    Spec {
+        ty: "rgb",
+        ins: &[("color", T::C, v(0.8))],
+        params: &[],
+        outs: &[("color", T::C, "$")],
+    },
+    Spec {
+        ty: "noise",
+        ins: &[
+            ("vector", T::V, GEN),
+            ("scale", T::F, f(5.0)),
+            ("detail", T::F, f(2.0)),
+            ("roughness", T::F, f(0.5)),
+            ("distortion", T::F, f(0.0)),
+            ("lacunarity", T::F, f(2.0)),
+        ],
+        params: &[],
+        outs: &[("fac", T::F, "$.a.w"), ("color", T::C, "$.a.xyz")],
+    },
+    Spec {
+        ty: "white_noise",
+        ins: &[("vector", T::V, GEN)],
+        params: &[],
+        outs: &[("value", T::F, "$.a.w"), ("color", T::C, "$.a.xyz")],
+    },
+    Spec {
+        ty: "voronoi",
+        ins: &[
+            ("vector", T::V, GEN),
+            ("scale", T::F, f(5.0)),
+            ("randomness", T::F, f(1.0)),
+        ],
+        params: &["metric", "feature"],
+        outs: &[
+            ("distance", T::F, "$.a.w"),
+            ("color", T::C, "$.a.xyz"),
+            ("position", T::V, "$.b.xyz"),
+        ],
+    },
+    Spec {
+        ty: "wave",
+        ins: &[
+            ("vector", T::V, GEN),
+            ("scale", T::F, f(5.0)),
+            ("distortion", T::F, f(0.0)),
+            ("detail", T::F, f(2.0)),
+            ("detail_scale", T::F, f(1.0)),
+            ("detail_roughness", T::F, f(0.5)),
+            ("phase", T::F, f(0.0)),
+        ],
+        params: &["wave", "direction", "profile"],
+        outs: &[("color", T::C, "$.a.xyz"), ("fac", T::F, "$.a.w")],
+    },
+    Spec {
+        ty: "checker",
+        ins: &[
+            ("vector", T::V, GEN),
+            ("color1", T::C, v(0.8)),
+            ("color2", T::C, v(0.2)),
+            ("scale", T::F, f(5.0)),
+        ],
+        params: &[],
+        outs: &[("color", T::C, "$.a.xyz"), ("fac", T::F, "$.a.w")],
+    },
+    Spec {
+        ty: "gradient",
+        ins: &[("vector", T::V, GEN)],
+        params: &["kind"],
+        outs: &[("color", T::C, "$.a.xyz"), ("fac", T::F, "$.a.w")],
+    },
+    Spec {
+        ty: "brick",
+        ins: &[
+            ("vector", T::V, GEN),
+            ("color1", T::C, v(0.8)),
+            ("color2", T::C, v(0.2)),
+            ("mortar", T::C, v(0.0)),
+            ("scale", T::F, f(5.0)),
+            ("mortar_size", T::F, f(0.02)),
+            ("mortar_smooth", T::F, f(0.1)),
+            ("bias", T::F, f(0.0)),
+            ("brick_width", T::F, f(0.5)),
+            ("row_height", T::F, f(0.25)),
+            ("offset", T::F, f(0.5)),
+            ("offset_frequency", T::F, f(2.0)),
+            ("squash", T::F, f(1.0)),
+            ("squash_frequency", T::F, f(2.0)),
+        ],
+        params: &[],
+        outs: &[("color", T::C, "$.a.xyz"), ("fac", T::F, "$.a.w")],
+    },
+    Spec {
+        ty: "image",
+        ins: &[("vector", T::V, UV)],
+        params: &["tex"],
+        outs: &[("color", T::C, "$.a.xyz"), ("alpha", T::F, "$.a.w")],
+    },
+    Spec {
+        ty: "ramp",
+        ins: &[("fac", T::F, f(0.5))],
+        params: &["stops", "interp"],
+        outs: &[("color", T::C, "$.a.xyz"), ("alpha", T::F, "$.a.w")],
+    },
+    Spec {
+        ty: "math",
+        ins: &[
+            ("a", T::F, f(0.5)),
+            ("b", T::F, f(0.5)),
+            ("c", T::F, f(0.5)),
+        ],
+        params: &["op", "clamp"],
+        outs: &[("value", T::F, "$")],
+    },
+    Spec {
+        ty: "vmath",
+        ins: &[
+            ("a", T::V, v(0.0)),
+            ("b", T::V, v(0.0)),
+            ("c", T::V, v(0.0)),
+            ("scale", T::F, f(1.0)),
+        ],
+        params: &["op"],
+        outs: &[("vector", T::V, "$.a.xyz"), ("value", T::F, "$.a.w")],
+    },
+    Spec {
+        ty: "mix",
+        ins: &[
+            ("fac", T::F, f(0.5)),
+            ("a", T::C, v(0.5)),
+            ("b", T::C, v(0.5)),
+        ],
+        params: &["mode", "clamp"],
+        outs: &[("color", T::C, "$")],
+    },
+    Spec {
+        ty: "hsv",
+        ins: &[
+            ("hue", T::F, f(0.5)),
+            ("saturation", T::F, f(1.0)),
+            ("value", T::F, f(1.0)),
+            ("fac", T::F, f(1.0)),
+            ("color", T::C, v(0.8)),
+        ],
+        params: &[],
+        outs: &[("color", T::C, "$")],
+    },
+    Spec {
+        ty: "invert",
+        ins: &[("fac", T::F, f(1.0)), ("color", T::C, v(0.0))],
+        params: &[],
+        outs: &[("color", T::C, "$")],
+    },
+    Spec {
+        ty: "bright_contrast",
+        ins: &[
+            ("color", T::C, v(1.0)),
+            ("bright", T::F, f(0.0)),
+            ("contrast", T::F, f(0.0)),
+        ],
+        params: &[],
+        outs: &[("color", T::C, "$")],
+    },
+    Spec {
+        ty: "gamma",
+        ins: &[("color", T::C, v(1.0)), ("gamma", T::F, f(1.0))],
+        params: &[],
+        outs: &[("color", T::C, "$")],
+    },
+    Spec {
+        ty: "rgb_to_bw",
+        ins: &[("color", T::C, v(0.5))],
+        params: &[],
+        outs: &[("value", T::F, "$")],
+    },
+    Spec {
+        ty: "separate",
+        ins: &[("vector", T::V, v(0.0))],
+        params: &[],
+        outs: &[
+            ("x", T::F, "$.x"),
+            ("y", T::F, "$.y"),
+            ("z", T::F, "$.z"),
+            ("r", T::F, "$.x"),
+            ("g", T::F, "$.y"),
+            ("b", T::F, "$.z"),
+        ],
+    },
+    Spec {
+        ty: "combine",
+        ins: &[
+            ("x", T::F, f(0.0)),
+            ("y", T::F, f(0.0)),
+            ("z", T::F, f(0.0)),
+        ],
+        params: &[],
+        outs: &[("vector", T::V, "$"), ("color", T::C, "$")],
+    },
+    Spec {
+        ty: "mapping",
+        ins: &[
+            ("vector", T::V, GEN),
+            ("location", T::V, v(0.0)),
+            ("rotation", T::V, v(0.0)),
+            ("scale", T::V, v(1.0)),
+        ],
+        params: &["kind"],
+        outs: &[("vector", T::V, "$")],
+    },
+    Spec {
+        ty: "map_range",
+        ins: &[
+            ("value", T::F, f(1.0)),
+            ("from_min", T::F, f(0.0)),
+            ("from_max", T::F, f(1.0)),
+            ("to_min", T::F, f(0.0)),
+            ("to_max", T::F, f(1.0)),
+            ("steps", T::F, f(4.0)),
+        ],
+        params: &["interp", "clamp"],
+        outs: &[("result", T::F, "$")],
+    },
+    Spec {
+        ty: "clamp",
+        ins: &[
+            ("value", T::F, f(1.0)),
+            ("min", T::F, f(0.0)),
+            ("max", T::F, f(1.0)),
+        ],
+        params: &["kind"],
+        outs: &[("result", T::F, "$")],
+    },
+    Spec {
+        ty: "fresnel",
+        ins: &[("ior", T::F, f(1.45))],
+        params: &[],
+        outs: &[("fac", T::F, "$")],
+    },
+    Spec {
+        ty: "layer_weight",
+        ins: &[("blend", T::F, f(0.5))],
+        params: &[],
+        outs: &[("fresnel", T::F, "$.a.x"), ("facing", T::F, "$.a.y")],
+    },
+    Spec {
+        ty: "object_info",
+        ins: &[],
+        params: &[],
+        outs: &[
+            ("location", T::V, "c.obj_loc"),
+            ("object_index", T::F, "c.obj_id"),
+            ("material_index", T::F, "f32(c.mi)"),
+            ("random", T::F, "nl_obj_rand(c.obj_id)"),
+        ],
+    },
+    Spec {
+        ty: "geometry",
+        ins: &[],
+        params: &[],
+        outs: &[
+            ("position", T::V, "c.wpos"),
+            ("normal", T::V, "c.n"),
+            ("true_normal", T::V, "c.ng"),
+            ("incoming", T::V, "c.v"),
+            ("backfacing", T::F, "c.backfacing"),
+            ("parametric", T::V, "vec3f(c.uv, 0.0)"),
+        ],
+    },
+    Spec {
+        ty: "light_path",
+        ins: &[],
+        params: &[],
+        outs: &[
+            ("is_camera_ray", T::F, "f32((c.ray_flags & 1u) != 0u)"),
+            ("is_shadow_ray", T::F, "f32((c.ray_flags & 2u) != 0u)"),
+            ("is_diffuse_ray", T::F, "f32((c.ray_flags & 4u) != 0u)"),
+            ("is_glossy_ray", T::F, "f32((c.ray_flags & 8u) != 0u)"),
+            ("is_singular_ray", T::F, "f32((c.ray_flags & 16u) != 0u)"),
+            ("ray_length", T::F, "c.ray_len"),
+            ("ray_depth", T::F, "c.ray_depth"),
+        ],
+    },
+    Spec {
+        ty: "magic",
+        ins: &[
+            ("vector", T::V, GEN),
+            ("scale", T::F, f(5.0)),
+            ("distortion", T::F, f(1.0)),
+        ],
+        params: &["depth"],
+        outs: &[("color", T::C, "$.a.xyz"), ("fac", T::F, "$.a.w")],
+    },
+    Spec {
+        ty: "normal_map",
+        ins: &[
+            ("strength", T::F, f(1.0)),
+            ("color", T::C, Def::V([0.5, 0.5, 1.0])),
+        ],
+        params: &[],
+        outs: &[("normal", T::V, "$")],
+    },
+    Spec {
+        ty: "ao",
+        ins: &[("color", T::C, v(1.0)), ("distance", T::F, f(1.0))],
+        params: &[],
+        outs: &[("color", T::C, "$.a.xyz"), ("ao", T::F, "$.a.w")],
+    },
+    Spec {
+        ty: "quantize",
+        ins: &[("color", T::C, v(0.5)), ("steps", T::F, f(4.0))],
+        params: &[],
+        outs: &[("color", T::C, "$")],
+    },
+    Spec {
+        ty: "tilesheet",
+        ins: &[
+            ("vector", T::V, UV),
+            ("columns", T::F, f(4.0)),
+            ("rows", T::F, f(4.0)),
+            ("fps", T::F, f(12.0)),
+            ("start", T::F, f(0.0)),
+            ("count", T::F, f(0.0)),
+            ("frame", T::F, f(0.0)),
+        ],
+        params: &["mode"],
+        outs: &[("vector", T::V, "$.a.xyz"), ("index", T::F, "$.a.w")],
+    },
+    Spec {
+        ty: "float_curve",
+        ins: &[("fac", T::F, f(1.0)), ("value", T::F, f(0.5))],
+        params: &["points", "interp"],
+        outs: &[("value", T::F, "$")],
+    },
+    Spec {
+        ty: "rgb_curves",
+        ins: &[("fac", T::F, f(1.0)), ("color", T::C, v(0.5))],
+        params: &["c", "r", "g", "b", "interp"],
+        outs: &[("color", T::C, "$")],
+    },
+    Spec {
+        ty: "vector_rotate",
+        ins: &[
+            ("vector", T::V, GEN),
+            ("center", T::V, v(0.0)),
+            ("axis", T::V, Def::V([0.0, 0.0, 1.0])),
+            ("angle", T::F, f(0.0)),
+            ("rotation", T::V, v(0.0)),
+        ],
+        params: &["kind", "invert"],
+        outs: &[("vector", T::V, "$")],
+    },
+    Spec {
+        ty: "gabor",
+        ins: &[
+            ("vector", T::V, GEN),
+            ("scale", T::F, f(5.0)),
+            ("frequency", T::F, f(2.0)),
+            ("anisotropy", T::F, f(1.0)),
+            ("orientation", T::F, f(0.785_398_2)),
+            ("direction", T::V, Def::V([0.707_106_8, 0.707_106_8, 0.0])),
+        ],
+        params: &["dims"],
+        outs: &[
+            ("value", T::F, "$.a.x"),
+            ("phase", T::F, "$.a.y"),
+            ("intensity", T::F, "$.a.z"),
+        ],
+    },
+    Spec {
+        ty: "curvature",
+        ins: &[("radius", T::F, f(0.05))],
+        params: &[],
+        outs: &[
+            ("fac", T::F, "$.a.x"),
+            ("convex", T::F, "$.a.y"),
+            ("concave", T::F, "$.a.z"),
+            ("curvature", T::F, "$.a.w"),
+        ],
+    },
 ];
 
 /// Input aliases (combine accepts r/g/b).
@@ -484,10 +822,188 @@ impl<'a> Ctx<'a> {
             }
             "normal_map" => format!("nl_normal_map({}, {}, c)", a[0], a[1]),
             "ao" => format!("nl_ao({}, {}, c)", a[0], a[1]),
+            "quantize" => format!("nl_quantize({}, {})", a[0], a[1]),
+            "tilesheet" => {
+                let m = self.enm(
+                    n,
+                    "mode",
+                    &["loop", "once", "pingpong"],
+                    &[("ping_pong", "pingpong")],
+                    0,
+                )?;
+                format!(
+                    "nl_tilesheet({}, {}, {}, {}, {}, {}, {}, {m}u, c.t)",
+                    a[0], a[1], a[2], a[3], a[4], a[5], a[6]
+                )
+            }
+            "float_curve" => {
+                let smooth = self.enm(n, "interp", &["smooth", "linear"], &[], 0)? == 0;
+                let fname = format!("nc_{}_{k}", self.id);
+                let pts = n.obj.get("points").ok_or_else(|| {
+                    anyhow!(
+                        "node \"{}\": float_curve needs \"points\": [[x, y], …]",
+                        n.name
+                    )
+                })?;
+                aux.push_str(
+                    &curve_fn(&fname, pts, smooth)
+                        .with_context(|| format!("node \"{}\"", n.name))?,
+                );
+                format!("mix({1}, {fname}({1}), clamp({0}, 0.0, 1.0))", a[0], a[1])
+            }
+            "rgb_curves" => {
+                let smooth = self.enm(n, "interp", &["smooth", "linear"], &[], 0)? == 0;
+                let mut f = Vec::new();
+                for ch in ["c", "r", "g", "b"] {
+                    match n.obj.get(ch) {
+                        Some(pts) => {
+                            let fname = format!("nc_{}_{k}_{ch}", self.id);
+                            aux.push_str(
+                                &curve_fn(&fname, pts, smooth).with_context(|| {
+                                    format!("node \"{}\", curve \"{ch}\"", n.name)
+                                })?,
+                            );
+                            f.push(Some(fname));
+                        }
+                        None => f.push(None),
+                    }
+                }
+                anyhow::ensure!(f.iter().any(|x| x.is_some()), "node \"{}\": rgb_curves needs at least one of \"c\", \"r\", \"g\", \"b\" ([[x, y], …])", n.name);
+                let ap = |name: &Option<String>, e: String| match name {
+                    Some(fname) => format!("{fname}({e})"),
+                    None => e,
+                };
+                let col = format!("rc{k}");
+                let comp = |i: usize, ax: &str| ap(&f[i + 1], ap(&f[0], format!("{col}.{ax}")));
+                let fname = format!("nrc_{}_{k}", self.id);
+                aux.push_str(&format!(
+                    "fn {fname}({col}: vec3f) -> vec3f {{\n    return vec3f({}, {}, {});\n}}\n",
+                    comp(0, "x"),
+                    comp(1, "y"),
+                    comp(2, "z")
+                ));
+                format!("mix({1}, {fname}({1}), clamp({0}, 0.0, 1.0))", a[0], a[1])
+            }
+            "vector_rotate" => {
+                let t = self.enm(
+                    n,
+                    "kind",
+                    &["axis_angle", "x", "y", "z", "euler_xyz"],
+                    &[
+                        ("axis", "axis_angle"),
+                        ("euler", "euler_xyz"),
+                        ("x_axis", "x"),
+                        ("y_axis", "y"),
+                        ("z_axis", "z"),
+                    ],
+                    0,
+                )?;
+                let inv = self.flag(n, "invert", false)?;
+                format!(
+                    "nl_vrotate({}, {}, {}, {}, {}, {t}u, {inv})",
+                    a[0], a[1], a[2], a[3], a[4]
+                )
+            }
+            "gabor" => {
+                let d = self.enm(n, "dims", &["2d", "3d"], &[], 0)?;
+                format!(
+                    "nl_gabor({}, {}, {}, {}, {}, {}, {})",
+                    a[0],
+                    a[1],
+                    a[2],
+                    a[3],
+                    a[4],
+                    a[5],
+                    d == 1
+                )
+            }
+            "curvature" => format!("nl_curvature({}, c)", a[0]),
             t => bail!("node type without code: {t}"),
         };
         Ok(Some(format!("    let n{k} = {e};\n")))
     }
+}
+
+/// WGSL function of a curve through `points` [[x, y], …] (sorted by x; flat beyond the ends): monotone cubic
+/// (Fritsch–Carlson, no overshoot between points) or straight segments.
+fn curve_fn(name: &str, points: &Value, smooth: bool) -> anyhow::Result<String> {
+    let arr = points
+        .as_array()
+        .ok_or_else(|| anyhow!("curve points: [[x, y], …]"))?;
+    anyhow::ensure!(!arr.is_empty(), "curve without points");
+    let mut p: Vec<(f64, f64)> = Vec::new();
+    for q in arr {
+        let xy = q
+            .as_array()
+            .filter(|a| a.len() == 2)
+            .ok_or_else(|| anyhow!("curve point: [x, y]"))?;
+        let x = xy[0]
+            .as_f64()
+            .ok_or_else(|| anyhow!("curve point x must be a number"))?;
+        let y = xy[1]
+            .as_f64()
+            .ok_or_else(|| anyhow!("curve point y must be a number"))?;
+        anyhow::ensure!(
+            x.is_finite() && y.is_finite(),
+            "curve point with an invalid number"
+        );
+        p.push((x, y));
+    }
+    p.sort_by(|a, b| a.0.total_cmp(&b.0));
+    p.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-9);
+    let n = p.len();
+    let mut s = format!(
+        "fn {name}(x: f32) -> f32 {{\n    if (x <= {:?}) {{ return {:?}; }}\n",
+        p[0].0 as f32, p[0].1 as f32
+    );
+    if n > 1 {
+        let d: Vec<f64> = p
+            .windows(2)
+            .map(|w| (w[1].1 - w[0].1) / (w[1].0 - w[0].0))
+            .collect();
+        let mut m = vec![0.0; n];
+        m[0] = d[0];
+        m[n - 1] = d[n - 2];
+        for i in 1..n - 1 {
+            m[i] = if d[i - 1] * d[i] <= 0.0 {
+                0.0
+            } else {
+                (d[i - 1] + d[i]) / 2.0
+            };
+        }
+        for i in 0..n - 1 {
+            if d[i] == 0.0 {
+                m[i] = 0.0;
+                m[i + 1] = 0.0;
+                continue;
+            }
+            let (al, be) = (m[i] / d[i], m[i + 1] / d[i]);
+            let r = al * al + be * be;
+            if r > 9.0 {
+                let t = 3.0 / r.sqrt();
+                m[i] = t * al * d[i];
+                m[i + 1] = t * be * d[i];
+            }
+        }
+        for i in 0..n - 1 {
+            let ((x0, y0), (x1, y1)) = (p[i], p[i + 1]);
+            let h = x1 - x0;
+            let body = if smooth {
+                format!(
+                    "let t = (x - {:?}) / {:?}; let t2 = t * t; let t3 = t2 * t; return (2.0 * t3 - 3.0 * t2 + 1.0) * {:?} + (t3 - 2.0 * t2 + t) * {:?} + (-2.0 * t3 + 3.0 * t2) * {:?} + (t3 - t2) * {:?};",
+                    x0 as f32, h as f32, y0 as f32, (h * m[i]) as f32, y1 as f32, (h * m[i + 1]) as f32
+                )
+            } else {
+                format!(
+                    "return mix({:?}, {:?}, (x - {:?}) / {:?});",
+                    y0 as f32, y1 as f32, x0 as f32, h as f32
+                )
+            };
+            let _ = writeln!(s, "    if (x <= {:?}) {{ {body} }}", x1 as f32);
+        }
+    }
+    let _ = writeln!(s, "    return {:?};\n}}", p[n - 1].1 as f32);
+    Ok(s)
 }
 
 /// WGSL function of the color ramp: stops [[pos, [r,g,b]], [pos, [r,g,b,a]], …], interpolation 0 linear, 1 constant, 2 smooth.
@@ -657,6 +1173,42 @@ mod tests {
         assert!(err("n", "metric").contains("is not an animatable input"));
         assert_eq!(input_dim(&m, "c", "color").unwrap(), 3);
         assert_eq!(input_dim(&m, "n", "detail").unwrap(), 1);
+    }
+
+    #[test]
+    fn painting_nodes_compile() {
+        let m = mat(r#"{"albedo_tex": "a.png", "nodes": {
+            "ts": {"type": "tilesheet", "columns": 4, "rows": 2, "fps": 8, "mode": "pingpong"},
+            "im": {"type": "image", "vector": "ts"},
+            "q": {"type": "quantize", "color": "im", "steps": 3},
+            "fc": {"type": "float_curve", "value": "cu", "points": [[0, 0], [0.4, 0.1], [0.6, 0.9], [1, 1]]},
+            "fl": {"type": "float_curve", "value": "cu.convex", "points": [[0.2, 1]], "interp": "linear"},
+            "rc": {"type": "rgb_curves", "color": "q", "c": [[0, 0.1], [1, 0.9]], "r": [[0, 0], [0.5, 0.7], [1, 1]], "interp": "linear"},
+            "vr": {"type": "vector_rotate", "kind": "euler", "rotation": [0.1, 0.2, 0.3], "invert": true},
+            "va": {"type": "vector_rotate", "vector": "vr", "axis": [1, 1, 0], "angle": 0.5},
+            "g2": {"type": "gabor", "vector": "va", "frequency": 3, "anisotropy": 0.5},
+            "g3": {"type": "gabor", "dims": "3d", "direction": [0, 0, 1]},
+            "cu": {"type": "curvature", "radius": 0.02}
+        }, "out": {"base": "rc", "rough": "fc", "metal": "g2.phase", "height": "g3", "alpha": "fl"}}"#);
+        let name = "m".to_string();
+        let c = compile(&[(&name, &m)], &Anim::new()).unwrap();
+        validate(&c.wgsl);
+        assert!(c.wgsl.contains("nl_tilesheet(") && c.wgsl.contains("2u, c.t)"));
+        let bad = mat(r#"{"nodes": {"r": {"type": "rgb_curves"}}, "out": {"base": "r"}}"#);
+        assert!(format!(
+            "{:#}",
+            compile(&[(&name, &bad)], &Anim::new()).err().unwrap()
+        )
+        .contains("at least one of"));
+    }
+
+    #[test]
+    fn monotone_curve_does_not_overshoot() {
+        let f = curve_fn("k", &serde_json::json!([[0, 0], [0.5, 1], [1, 1]]), true).unwrap();
+        // a flat segment after a rise: the cubic's tangents are zero at the plateau
+        assert!(f.contains("if (x <= 0.0) { return 0.0; }"), "{f}");
+        assert!(f.contains("return 1.0;\n}"), "{f}");
+        assert!(curve_fn("k", &serde_json::json!([[0, "a"]]), true).is_err());
     }
 
     #[test]

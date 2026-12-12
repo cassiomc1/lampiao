@@ -575,6 +575,38 @@ fn tools() -> Value {
             }
         },
         {
+            "name": "export_geonodes",
+            "description": "Writes an object's Lampião nodes modifier as a Geometry Script program (the Blender 5.2+ extension that turns Python into Geometry Nodes), so the graph opens in Blender as real, editable nodes. Curves Lampião computes (catenary, fillet, Hobby) become poly curve objects read with Object Info; nodes without a Blender counterpart pass their input through. Returns warnings naming each approximation. The other way, a scene mesh {\"prim\": \"geometry_script\", \"path\": \"tree.py\", \"tree\": name, \"params\": {input: value}} runs a Geometry Script program in Blender into a cached GLB.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scene": {"type": "string", "description": "scene.json (absolute path)"},
+                    "object": {"type": "string", "description": "object with a nodes modifier"},
+                    "modifier": {"type": "integer", "minimum": 0, "description": "which nodes modifier of the object (0)"},
+                    "tree": {"type": "string", "description": "name of the Blender node tree (\"<object> nodes\")"},
+                    "out": {"type": "string", "description": "the .py program to write"}
+                },
+                "required": ["scene", "object", "out"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "camera_match",
+            "description": "The camera that took a photo, from points marked on it whose world positions are known (table corners, a door frame...), so a model renders into the photo: fits position, target and lens (36 mm sensor, image up = world +Z, no roll) by least squares on the reprojection error from many starting views. points is a JSON file {width, height, points: [{name, px: [x, y] from the top-left, world: [x, y, z]}]}; 4+ points spread over the picture, 6+ off one plane to pin the lens too. Returns cam {pos, target, lens} (a frames.jsonl cam), rms_px, per-point error_px and hints (a swapped point, tilted horizon, lens distortion); out writes {f, cam, width, height} as a frames line.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "points": {"type": "string", "description": "points.json (absolute path)"},
+                    "image": {"type": "string", "description": "the photo, to read its size instead of width/height"},
+                    "lens": {"type": "number", "exclusiveMinimum": 0, "description": "known focal length in mm (36 mm sensor); otherwise fitted"},
+                    "out": {"type": "string", "description": "frames.jsonl line to write with the camera"},
+                    "frame": {"type": "integer", "description": "frame number of that line (1)"}
+                },
+                "required": ["points"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "lipsync",
             "description": "Speech performance as frames.jsonl morph tracks, English or Portuguese: mouth shape keys (jaw_open + visemes aa/ih/ou/ee/oh) from a voice WAV and its transcript, plus optional seeded blinks and a held expression. The audio gives the speech islands (the mouth shuts in pauses and breaths), loudness and hissing consonants; the text gives the syllables (lips close on m/b/p), aligned clause by clause (neighbouring stretches of speech grouped when the counts differ). Text alone is timed at an average speaking rate (previs); audio alone takes its vowel colour from the spectrum. lines = several clips (lines of dialogue, several characters) in one call. names: autorig (auto-rig facial keys, default), vrm or jaw; map renames or drops keys (aa=Mouth_A,jaw=-). perform adds a small seeded head motion (nods on stressed words, slow sway; on the object's rot, or on head_bone), brow_raise on stressed words and, with blink, blinks in the pauses. With scene, the result warns about shape keys the target GLB lacks. Frame first (1) is video time 0, so start matches the audio track's start.",
             "inputSchema": {
@@ -712,7 +744,7 @@ fn tools() -> Value {
         },
         {
             "name": "compare",
-            "description": "Compares two images (PNG/JPEG) pixel by pixel: PSNR in dB, maximum per-channel difference and differing pixel count; with diff, writes an image marking the differing pixels in red. Two meshes (.glb/.obj/.ply/.stl/.usd, a GeoFunc .py, or a scene/.ifc/.step) instead give the shape distance after normalizing both to a unit longest side: chamfer, precision/recall/fscore at tau, hausdorff, voxel iou and success (chamfer < 0.02); b is the reference.",
+            "description": "Compares two images (PNG/JPEG) pixel by pixel: PSNR in dB, maximum per-channel difference and differing pixel count; with diff, writes an image marking the differing pixels in red. Two meshes (.glb/.obj/.ply/.stl/.usd, a GeoFunc .py, or a scene/.ifc/.step) instead give the shape distance after normalizing both to a unit longest side: chamfer, precision/recall/fscore at tau, hausdorff, voxel iou and success (chamfer < 0.02), normal_consistency and each mesh's edge_bend (smoothness); align fits a onto b first and reports the motion; b is the reference. silhouette instead compares outlines against a reference picture (see its fields).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -722,7 +754,20 @@ fn tools() -> Value {
                     "samples": {"type": "integer", "minimum": 1, "description": "meshes: surface samples per mesh (default 8192)"},
                     "tau": {"type": "number", "exclusiveMinimum": 0, "description": "meshes: F-score distance threshold (default 0.02)"},
                     "res": {"type": "integer", "minimum": 0, "maximum": 512, "description": "meshes: IoU grid resolution (default 64; 0 = no IoU)"},
-                    "absolute": {"type": "boolean", "description": "meshes: keep scene units instead of normalizing (export round trips, LOD error in meters)"}
+                    "absolute": {"type": "boolean", "description": "meshes: keep scene units instead of normalizing (export round trips, LOD error in meters)"},
+                    "align": {"type": "boolean", "description": "meshes: first fit a onto b (rotation, uniform scale and offset; Umeyama + ICP from the 24 cube turns and the principal axes), so a turned or scaled copy still scores; reports the fitted transform"},
+                    "silhouette": {"type": "boolean", "description": "outline match instead: a is the reference picture, b a render (or a scene, projected orthographically onto a's pixels with m_per_px/axis_col/ground_row/view): iou, ref_only_pct/model_only_pct, aspect, the outline width in bands top to bottom and plain hints (\"band 2 of 10: the model is 8% of the height too wide\")"},
+                    "registered": {"type": "boolean", "description": "silhouette: compare pixel for pixel (same size, nothing aligned), adding edge offsets in px (and m with m_per_px); a scene is always registered"},
+                    "bands": {"type": "integer", "minimum": 1, "description": "silhouette: horizontal bands for the width profile (10)"},
+                    "mask_a": {"type": "string", "description": "silhouette: mask picture for a (alpha, a 16-bit object AOV, or a plain background)"},
+                    "mask_b": {"type": "string", "description": "silhouette: mask picture for b (e.g. the render's fNNNN.object.png)"},
+                    "m_per_px": {"type": "number", "description": "silhouette: metres per reference pixel (needed for a scene b)"},
+                    "axis_col": {"type": "number", "description": "silhouette, scene b: reference column of the vertical world axis (default: the middle)"},
+                    "ground_row": {"type": "number", "description": "silhouette, scene b: reference row of z = 0"},
+                    "view": {"type": "string", "description": "silhouette, scene b: front (default), back, right, left or an azimuth in degrees"},
+                    "objects": {"type": "array", "items": {"type": "string"}, "description": "silhouette: only these objects (of a scene b, or of a 16-bit object AOV mask, through its aov_ids.json)"},
+                    "frames": {"type": "string", "description": "silhouette, scene b: frames.jsonl"},
+                    "frame": {"type": "integer", "description": "silhouette, scene b: frame to evaluate"}
                 },
                 "required": ["a", "b"],
                 "additionalProperties": false
@@ -1328,7 +1373,38 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
                 let t = t.as_f64().ok_or_else(|| "tau must be a number".to_string())?;
                 v.extend(["--tau".into(), t.to_string()]);
             }
-            if bool_arg(a, "absolute", false)? { v.push("--absolute".into()); }
+            if bool_arg(a, "absolute", false)? {
+                v.push("--absolute".into());
+            }
+            if bool_arg(a, "align", false)? {
+                v.push("--align".into());
+            }
+            if bool_arg(a, "silhouette", false)? {
+                v.push("--silhouette".into());
+            }
+            if bool_arg(a, "registered", false)? {
+                v.push("--registered".into());
+            }
+            if let Some(n) = int_arg(a, "bands")? {
+                v.extend(["--bands".into(), n.to_string()]);
+            }
+            for k in ["mask_a", "mask_b", "view", "frames"] {
+                if let Some(s) = str_arg(a, k)? {
+                    v.extend([format!("--{}", k.replace('_', "-")), s]);
+                }
+            }
+            for k in ["m_per_px", "axis_col", "ground_row"] {
+                if let Some(x) = a.get(k).filter(|x| !x.is_null()) {
+                    let x = x.as_f64().ok_or_else(|| format!("{k} must be a number"))?;
+                    v.extend([format!("--{}", k.replace('_', "-")), x.to_string()]);
+                }
+            }
+            if let Some(n) = i64_arg(a, "frame")? {
+                v.extend(["--frame".into(), n.to_string()]);
+            }
+            if let Some(o) = csv_arg(a, "objects")? {
+                v.extend(["--objects".into(), o]);
+            }
         }
         "plan" => {
             v.extend(["plan".into(), need(a, "plan")?]);
@@ -1427,6 +1503,40 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             if let Some(n) = int_arg(a, "seed")? { v.extend(["--seed".into(), n.to_string()]); }
             for k in ["pitch", "volume"] {
                 if let Some(x) = a.get(k).and_then(|x| x.as_f64()) { v.extend([format!("--{k}"), x.to_string()]); }
+            }
+        }
+        "export_geonodes" => {
+            v.extend([
+                "export-geonodes".into(),
+                need(a, "scene")?,
+                "--object".into(),
+                need(a, "object")?,
+                "--out".into(),
+                need(a, "out")?,
+            ]);
+            if let Some(n) = i64_arg(a, "modifier")? {
+                v.extend(["--modifier".into(), n.to_string()]);
+            }
+            if let Some(t) = str_arg(a, "tree")? {
+                v.extend(["--tree".into(), t]);
+            }
+        }
+        "camera_match" => {
+            v.extend(["camera-match".into(), need(a, "points")?]);
+            if let Some(s) = str_arg(a, "image")? {
+                v.extend(["--image".into(), s]);
+            }
+            if let Some(o) = str_arg(a, "out")? {
+                v.extend(["--out".into(), o]);
+            }
+            if let Some(x) = a.get("lens").filter(|x| !x.is_null()) {
+                let x = x
+                    .as_f64()
+                    .ok_or_else(|| "lens must be a number".to_string())?;
+                v.extend(["--lens".into(), x.to_string()]);
+            }
+            if let Some(n) = i64_arg(a, "frame")? {
+                v.extend(["--frame".into(), n.to_string()]);
             }
         }
         "beats" => {
@@ -1584,8 +1694,31 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
 fn tool_keys(name: &str) -> &'static [&'static str] {
     match name {
         "inspect" => &["scene", "frames", "frame", "object"],
-        "check" => &["scene", "frames", "frame", "profile", "max_tris", "objects", "anim", "target", "rules"],
-        "compare" => &["a", "b", "diff", "samples", "tau", "res", "absolute"],
+        "check" => &[
+            "scene", "frames", "frame", "profile", "max_tris", "objects", "anim", "target", "rules",
+        ],
+        "compare" => &[
+            "a",
+            "b",
+            "diff",
+            "samples",
+            "tau",
+            "res",
+            "absolute",
+            "align",
+            "silhouette",
+            "registered",
+            "bands",
+            "mask_a",
+            "mask_b",
+            "m_per_px",
+            "axis_col",
+            "ground_row",
+            "view",
+            "objects",
+            "frames",
+            "frame",
+        ],
         "measure" => &["scene", "frames", "frame", "action", "objects"],
         "look" => &["scene", "frames", "frame", "frames_list", "sheet", "out", "views", "objects", "size", "max_side", "quality", "strict", "lens"],
         "stage" => &["scene", "out", "frames_out", "view", "preset", "objects"],
@@ -1604,8 +1737,42 @@ fn tool_keys(name: &str) -> &'static [&'static str] {
         "shot" => &["shots", "out", "into"],
         "sfx" => &["preset", "out", "seed", "pitch", "volume"],
         "beats" => &["audio", "out", "fps", "start", "min_gap", "sensitivity"],
-        "lipsync" => &["out", "audio", "text", "lang", "object", "scene", "start", "fps", "first", "names", "map", "blink", "seed", "perform", "head_bone", "expr", "lines", "into", "timeline", "markers"],
-        "tween" => &["frames", "out", "ease", "favor", "step", "library", "fps", "max_angle", "model", "epochs"],
+        "camera_match" => &["points", "image", "lens", "out", "frame"],
+        "export_geonodes" => &["scene", "object", "modifier", "tree", "out"],
+        "lipsync" => &[
+            "out",
+            "audio",
+            "text",
+            "lang",
+            "object",
+            "scene",
+            "start",
+            "fps",
+            "first",
+            "names",
+            "map",
+            "blink",
+            "seed",
+            "perform",
+            "head_bone",
+            "expr",
+            "lines",
+            "into",
+            "timeline",
+            "markers",
+        ],
+        "tween" => &[
+            "frames",
+            "out",
+            "ease",
+            "favor",
+            "step",
+            "library",
+            "fps",
+            "max_angle",
+            "model",
+            "epochs",
+        ],
         "bake_sim" => &["scene", "frames", "out"],
         "edit" => &["spec", "out", "otio"],
         "edit_scene" => &["scene", "patch", "out", "dry_run", "confirm", "identity", "auto_tx", "expected_sync", "check", "look_out", "export_out", "views", "lens", "strict", "quantize"],
@@ -1880,10 +2047,37 @@ fn call_tool(name: &str, args: &Map<String, Value>, read_only: bool) -> Value {
                 Err(e) => text(e, true),
             }
         }
-        "check" | "compare" | "plan" | "qto" | "diff" | "clash" | "import" | "measure" | "stage" | "bake" | "bake_sim" | "edit" | "tween" | "shot" | "sfx" | "lipsync" | "beats"
-        | "draw" | "trace" | "condition" | "check_level"
-        | "voxel_init" | "voxel_info" | "voxel_equip" | "voxel_add_cube" | "voxel_add_accessory"
-        | "voxel_paint" | "voxel_export" | "voxel_import_bbmodel" => match command_args(name, args) {
+        "check"
+        | "compare"
+        | "plan"
+        | "qto"
+        | "diff"
+        | "clash"
+        | "import"
+        | "measure"
+        | "stage"
+        | "bake"
+        | "bake_sim"
+        | "edit"
+        | "tween"
+        | "shot"
+        | "sfx"
+        | "lipsync"
+        | "beats"
+        | "camera_match"
+        | "export_geonodes"
+        | "draw"
+        | "trace"
+        | "condition"
+        | "check_level"
+        | "voxel_init"
+        | "voxel_info"
+        | "voxel_equip"
+        | "voxel_add_cube"
+        | "voxel_add_accessory"
+        | "voxel_paint"
+        | "voxel_export"
+        | "voxel_import_bbmodel" => match command_args(name, args) {
             Ok(a) => run_self(&a),
             Err(e) => text(e, true),
         },
@@ -2091,7 +2285,17 @@ fn run_stream(input: impl BufRead, output: impl Write + Send, read_only: bool, c
 }
 
 pub fn run_opts(read_only: bool, compact: bool) -> anyhow::Result<()> {
-    run_stream(std::io::stdin().lock(), std::io::stdout(), read_only, compact)
+    if read_only {
+        // scenes the read-only tools load may not run programs (a `geometry_script` prim runs Python in Blender);
+        // the subprocesses inherit this
+        std::env::set_var("LAMPIAO_READ_ONLY", "1");
+    }
+    run_stream(
+        std::io::stdin().lock(),
+        std::io::stdout(),
+        read_only,
+        compact,
+    )
 }
 
 #[cfg(test)]

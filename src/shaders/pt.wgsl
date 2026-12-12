@@ -396,8 +396,11 @@ fn graph_bump(n: vec3f, h: Hit, a: Att, c0: NCtx, gid: u32, hk: f32, e1: vec3f, 
     let s1 = clamp(0.0005 / max(length(e1), 1e-6), 1e-5, 0.25);
     let s2 = clamp(0.0005 / max(length(e2), 1e-6), 1e-5, 0.25);
     let h0 = node_height(gid, c0);
-    let g1 = (node_height(gid, nctx(a, h.b1 + s1, h.b2, c0.wpos + e1 * s1, c0.n, c0.ng, c0.v, c0.mi, c0.backfacing, c0.ray_len, c0.t_dir, c0.b_dir)) - h0) / s1 * hk;
-    let g2 = (node_height(gid, nctx(a, h.b1, h.b2 + s2, c0.wpos + e2 * s2, c0.n, c0.ng, c0.v, c0.mi, c0.backfacing, c0.ray_len, c0.t_dir, c0.b_dir)) - h0) / s2 * hk;
+    var c1 = nctx(a, h.b1 + s1, h.b2, c0.wpos + e1 * s1, c0.n, c0.ng, c0.v, c0.mi, c0.backfacing, c0.ray_len, c0.t_dir, c0.b_dir);
+    var c2 = nctx(a, h.b1, h.b2 + s2, c0.wpos + e2 * s2, c0.n, c0.ng, c0.v, c0.mi, c0.backfacing, c0.ray_len, c0.t_dir, c0.b_dir);
+    c1.curv = c0.curv; c2.curv = c0.curv;
+    let g1 = (node_height(gid, c1) - h0) / s1 * hk;
+    let g2 = (node_height(gid, c2) - h0) / s2 * hk;
     let a11 = dot(e1, e1); let a12 = dot(e1, e2); let a22 = dot(e2, e2);
     let det = a11 * a22 - a12 * a12;
     if (abs(det) < 1e-20) { return n; }
@@ -505,6 +508,9 @@ fn surface(h: Hit, ro: vec3f, rd: vec3f, shade: bool) -> Surf {
             td = fr_t[0]; bd = fr_t[1];
         }
         cx = nctx(a, h.b1, h.b2, s.p, n, ng, -rd, mi, select(1.0, 0.0, s.front), h.t, td, bd);
+        // curvature from how the vertex normals turn along the triangle's edges (sign from the side seen)
+        let kf = select(-1.0, 1.0, s.front);
+        cx.curv = kf * 0.5 * (dot(a.n1.xyz - a.n0.xyz, e1) / max(dot(e1, e1), 1e-20) + dot(a.n2.xyz - a.n0.xyz, e2) / max(dot(e2, e2), 1e-20));
         let go = node_graph(gid, cx, NOut(s.albedo, s.alpha, s.rough, s.metal, vec3f(0.0), 0.0, s.transm, n, 0u));
         s.albedo = go.base; s.alpha = go.alpha; s.rough = go.rough; s.metal = go.metal; s.transm = go.transm;
         gf = go.flags; gemit = go.emit;

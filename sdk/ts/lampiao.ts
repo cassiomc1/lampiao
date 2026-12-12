@@ -198,6 +198,22 @@ export class LampiaoClient {
     return this.exec(args);
   }
 
+  /** A photo's camera (pos, target, lens) from 4+ marked points; `out` writes it as a frames.jsonl line. */
+  cameraMatch(pointsPath: string, image?: string, lens?: number, out?: string, frame = 1): string {
+    const args = ["camera-match", pointsPath];
+    if (image) args.push("--image", image);
+    if (lens) args.push("--lens", String(lens));
+    if (out) args.push("--out", out, "--frame", String(frame));
+    return this.exec(args);
+  }
+
+  /** Writes an object's nodes modifier as a Geometry Script program (JSON with the warnings). */
+  exportGeonodes(scenePath: string, object: string, out: string, modifier = 0, tree?: string): string {
+    const args = ["export-geonodes", scenePath, "--object", object, "--out", out, "--modifier", String(modifier)];
+    if (tree) args.push("--tree", tree);
+    return this.exec(args);
+  }
+
   /** Pins a review note to a moment and an object in review.json next to the scene. */
   note(scenePath: string, text: string, frame?: number, object?: string): string {
     const args = ["note", scenePath, "--text", text];

@@ -187,6 +187,10 @@ pub fn resolve_in(v: &mut Value, base: &Path) -> Result<()> {
 fn resolve_with(v: &mut Value, base: &Path, rt: &str) -> Result<()> {
     match v {
         Value::Object(o) => {
+            if o.get("prim").and_then(Value::as_str) == Some("geometry_script") {
+                *v = crate::geometry_script::resolve_obj(o, base)?;
+                return Ok(());
+            }
             if o.get("prim").and_then(Value::as_str) == Some("geofunc") {
                 let path = o.get("path").and_then(Value::as_str).context("prim geofunc: missing \"path\" (the program, .py)")?;
                 let p = base.join(path);

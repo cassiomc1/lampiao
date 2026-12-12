@@ -184,7 +184,7 @@ pub fn apply(doc: &mut Value) -> Result<()> {
 
 /// Whether a scene document needs `prepare` (a `params` block or a GeoFunc primitive); otherwise it is read as is.
 pub fn needed(txt: &str) -> bool {
-    txt.contains("\"params\"") || txt.contains("\"geofunc\"")
+    txt.contains("\"params\"") || txt.contains("\"geofunc\"") || txt.contains("\"geometry_script\"")
 }
 
 /// Everything a scene document needs before it is deserialized: parameters, then (with the scene folder) the

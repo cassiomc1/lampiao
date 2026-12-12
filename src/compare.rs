@@ -90,9 +90,19 @@ pub fn run_cli(args: &[String]) -> Result<()> {
     let a = args.get(2).filter(|x| !x.starts_with("--"));
     let b = args.get(3).filter(|x| !x.starts_with("--"));
     let (Some(a), Some(b)) = (a, b) else {
-        bail!("usage: lampiao compare <a.png|jpg> <b.png|jpg> [--diff out.png]  |  lampiao compare <a> <b> (meshes: .glb/.obj/.ply/.stl/.usd/.py/scene) [--samples 8192] [--tau 0.02] [--res 64] [--absolute] [--seed 0]");
+        bail!("usage: lampiao compare <a.png|jpg> <b.png|jpg> [--diff out.png]  |  lampiao compare <a> <b> (meshes: .glb/.obj/.ply/.stl/.usd/.py/scene) [--samples 8192] [--tau 0.02] [--res 64] [--absolute] [--align] [--seed 0]  |  lampiao compare <ref.png> <render.png|scene> --silhouette [...]");
     };
-    let (ia, ib) = (crate::mesh_compare::is_image(a), crate::mesh_compare::is_image(b));
+    let (ia, ib) = (
+        crate::mesh_compare::is_image(a),
+        crate::mesh_compare::is_image(b),
+    );
+    if args.iter().any(|x| x == "--silhouette") {
+        anyhow::ensure!(
+            ia,
+            "compare --silhouette: the first input is the reference picture ({a})"
+        );
+        return crate::silhouette::run_cli(args, a, b);
+    }
     if !ia && !ib {
         return crate::mesh_compare::run_cli(args, a, b);
     }

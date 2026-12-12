@@ -15,6 +15,14 @@
 //!   voxelized and every cell not reachable from outside is filled, like `trimesh`'s `voxelized().fill()`;
 //! - `success`: Chamfer (rounded to 6 decimals) below 0.02, CAS-Bench's main metric (`null` with `--absolute`).
 //!
+//! - `--align` first fits `a` onto `b` (`align.rs`: rotation, offset and, when normalized, uniform scale; ICP from
+//!   24 cube turns and the principal axes), so a turned or rescaled copy scores as the same shape; the fitted motion is reported in the
+//!   inputs' units;
+//! - `normal_consistency`: the mean |cos| between each sample's face normal and the normal of the nearest face of
+//!   the other mesh, both ways (1 = the surfaces face the same way everywhere);
+//! - `edge_bend_a` / `edge_bend_b`: each mesh's mean (1 − cos) across shared edges (PyTorch3D's
+//!   `mesh_normal_consistency`), a smoothness figure: lower is smoother.
+//!
 //! Inputs: `.glb`/`.gltf`/USD, `.obj`/`.ply`/`.stl`/`.fbx` (each with its importer's up axis), a GeoFunc program
 //! (`.py`, built through `geofunc.rs`), and anything that opens as a scene (`scene.json`, `.ifc`, `.step`, `.blend`:
 //! every object at the first frame).
@@ -55,7 +63,13 @@ impl Tris {
         (lo, hi)
     }
 
-    fn corners(&self, t: usize) -> [DVec3; 3] {
+    /// Unit normal of triangle `t` (zero for a degenerate one).
+    pub fn normal(&self, t: usize) -> DVec3 {
+        let [a, b, c] = self.corners(t);
+        (b - a).cross(c - a).normalize_or_zero()
+    }
+
+    pub fn corners(&self, t: usize) -> [DVec3; 3] {
         let [a, b, c] = self.tri[t];
         [self.pos[a as usize], self.pos[b as usize], self.pos[c as usize]]
     }
@@ -96,6 +110,14 @@ impl Rng {
 
 /// `n` area-weighted uniform samples of the surface.
 pub fn sample_surface(m: &Tris, n: usize, seed: u64) -> Vec<DVec3> {
+    sample_surface_tri(m, n, seed)
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect()
+}
+
+/// Like `sample_surface`, with the triangle each sample lies on.
+pub fn sample_surface_tri(m: &Tris, n: usize, seed: u64) -> Vec<(DVec3, usize)> {
     let mut cdf = Vec::with_capacity(m.tri.len());
     let mut acc = 0.0;
     for t in 0..m.tri.len() {
@@ -104,7 +126,13 @@ pub fn sample_surface(m: &Tris, n: usize, seed: u64) -> Vec<DVec3> {
     }
     if acc <= 0.0 {
         // no area (lines, points): the vertices themselves
-        return (0..n).filter_map(|k| m.tri.get(k % m.tri.len().max(1)).map(|t| m.pos[t[0] as usize])).collect();
+        return (0..n)
+            .filter_map(|k| {
+                m.tri
+                    .get(k % m.tri.len().max(1))
+                    .map(|t| (m.pos[t[0] as usize], k % m.tri.len()))
+            })
+            .collect();
     }
     let mut rng = Rng(seed);
     (0..n)
@@ -117,7 +145,7 @@ pub fn sample_surface(m: &Tris, n: usize, seed: u64) -> Vec<DVec3> {
                 u = 1.0 - u;
                 v = 1.0 - v;
             }
-            a + (b - a) * u + (c - a) * v
+            (a + (b - a) * u + (c - a) * v, t)
         })
         .collect()
 }
@@ -224,15 +252,22 @@ impl<'a> SurfaceBvh<'a> {
     }
 
     /// Distance from `p` to the closest point of the surface.
+    #[cfg(test)]
     pub fn distance(&self, p: DVec3) -> f64 {
+        self.closest(p).map_or(f64::INFINITY, |(_, _, d)| d)
+    }
+
+    /// The closest point of the surface to `p`: (point, triangle, distance).
+    pub fn closest(&self, p: DVec3) -> Option<(DVec3, usize, f64)> {
         if self.nodes.is_empty() || self.m.tri.is_empty() {
-            return f64::INFINITY;
+            return None;
         }
         let box_d2 = |n: &Node| {
             let q = p.clamp(n.lo, n.hi);
             q.distance_squared(p)
         };
         let mut best = f64::INFINITY;
+        let mut hit = (p, 0usize);
         let mut stack = vec![0usize];
         while let Some(i) = stack.pop() {
             let n = &self.nodes[i];
@@ -242,7 +277,12 @@ impl<'a> SurfaceBvh<'a> {
             if n.count > 0 {
                 for &t in &self.order[n.first as usize..(n.first + n.count) as usize] {
                     let [a, b, c] = self.m.corners(t as usize);
-                    best = best.min(closest_on_tri(p, a, b, c).distance_squared(p));
+                    let q = closest_on_tri(p, a, b, c);
+                    let d2 = q.distance_squared(p);
+                    if d2 < best {
+                        best = d2;
+                        hit = (q, t as usize);
+                    }
                 }
             } else {
                 let (l, r) = (n.left as usize, n.first as usize);
@@ -257,7 +297,7 @@ impl<'a> SurfaceBvh<'a> {
                 }
             }
         }
-        best.sqrt()
+        Some((hit.0, hit.1, best.sqrt()))
     }
 }
 
@@ -341,12 +381,75 @@ pub struct Opts {
     pub res: usize,
     pub absolute: bool,
     pub seed: u64,
+    /// fit `a` onto `b` first (rotation, offset and, when normalized, uniform scale)
+    pub align: bool,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { samples: SAMPLES, tau: TAU, res: IOU_RES, absolute: false, seed: 0 }
+        Opts {
+            samples: SAMPLES,
+            tau: TAU,
+            res: IOU_RES,
+            absolute: false,
+            seed: 0,
+            align: false,
+        }
     }
+}
+
+/// Centre and scale factor of `Tris::normalized`.
+fn norm_of(m: &Tris) -> (DVec3, f64) {
+    let (lo, hi) = m.bounds();
+    let s = (hi - lo).max_element();
+    ((lo + hi) * 0.5, if s > 1e-9 { 1.0 / s } else { 1.0 })
+}
+
+/// Mean of (1 − cos) between the normals of faces that share an edge (PyTorch3D's `mesh_normal_consistency`):
+/// 0 for a flat sheet, larger for a more faceted or crumpled surface; `None` without shared edges. Coincident
+/// vertices are welded first, so split normals and UV seams do not hide an edge.
+pub fn edge_bend(m: &Tris) -> Option<f64> {
+    use std::collections::HashMap;
+    let (lo, hi) = m.bounds();
+    let q = ((hi - lo).max_element() * 1e-7).max(1e-12);
+    let mut ids: HashMap<[i64; 3], u32> = HashMap::new();
+    let weld: Vec<u32> = m
+        .pos
+        .iter()
+        .map(|p| {
+            let k = [
+                (p.x / q).round() as i64,
+                (p.y / q).round() as i64,
+                (p.z / q).round() as i64,
+            ];
+            let n = ids.len() as u32;
+            *ids.entry(k).or_insert(n)
+        })
+        .collect();
+    let mut edges: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+    for (t, tri) in m.tri.iter().enumerate() {
+        let w = tri.map(|k| weld[k as usize]);
+        if w[0] == w[1] || w[1] == w[2] || w[0] == w[2] {
+            continue;
+        }
+        for (x, y) in [(w[0], w[1]), (w[1], w[2]), (w[2], w[0])] {
+            edges.entry((x.min(y), x.max(y))).or_default().push(t);
+        }
+    }
+    let (mut sum, mut n) = (0.0, 0usize);
+    for faces in edges.values() {
+        for i in 0..faces.len() {
+            for j in i + 1..faces.len() {
+                let (a, b) = (m.normal(faces[i]), m.normal(faces[j]));
+                if a == DVec3::ZERO || b == DVec3::ZERO {
+                    continue;
+                }
+                sum += 1.0 - a.dot(b);
+                n += 1;
+            }
+        }
+    }
+    (n > 0).then(|| sum / n as f64)
 }
 
 fn round(x: f64, d: i32) -> f64 {
@@ -360,12 +463,66 @@ pub fn compare(a: &Tris, b: &Tris, o: Opts) -> Result<Value> {
     ensure!(!b.tri.is_empty(), "compare: the second mesh has no triangles");
     ensure!(o.samples > 0, "compare: --samples must be at least 1");
     let (sa, sb) = (a.bounds(), b.bounds());
-    let (na, nb) = if o.absolute { (a.clone(), b.clone()) } else { (a.normalized(), b.normalized()) };
+    let (mut na, nb) = if o.absolute {
+        (a.clone(), b.clone())
+    } else {
+        (a.normalized(), b.normalized())
+    };
+    let mut aligned = Value::Null;
+    if o.align {
+        let sim = crate::align::fit(&na, &nb, !o.absolute, o.seed);
+        na.pos.iter_mut().for_each(|p| *p = sim.apply(*p));
+        // the same motion in the inputs' own units: x_b = s' R x_a + t'
+        let (ca, sa_) = if o.absolute {
+            (DVec3::ZERO, 1.0)
+        } else {
+            norm_of(a)
+        };
+        let (cb, sb_) = if o.absolute {
+            (DVec3::ZERO, 1.0)
+        } else {
+            norm_of(b)
+        };
+        let scale = sim.s * sa_ / sb_;
+        let t = (sim.t - sim.r * ca * (sim.s * sa_)) / sb_ + cb;
+        let (deg, axis) = sim.angle_axis();
+        let r = sim.r.to_cols_array_2d();
+        aligned = json!({
+            "rotation_deg": round(deg, 3),
+            "axis": [round(axis.x, 4), round(axis.y, 4), round(axis.z, 4)],
+            "scale": round(scale, 6),
+            "translation": [round(t.x, 6), round(t.y, 6), round(t.z, 6)],
+            // column-major 4x4 (glTF / glam order), from a's units to b's
+            "matrix": [r[0][0] * scale, r[0][1] * scale, r[0][2] * scale, 0.0, r[1][0] * scale, r[1][1] * scale, r[1][2] * scale, 0.0,
+                       r[2][0] * scale, r[2][1] * scale, r[2][2] * scale, 0.0, t.x, t.y, t.z, 1.0],
+        });
+    }
     let (bva, bvb) = (SurfaceBvh::new(&na), SurfaceBvh::new(&nb));
-    let pa = sample_surface(&na, o.samples, o.seed.wrapping_mul(4));
-    let pb = sample_surface(&nb, o.samples, o.seed.wrapping_mul(4) + 1);
-    let d_ab: Vec<f64> = pa.iter().map(|p| bvb.distance(*p)).collect();
-    let d_ba: Vec<f64> = pb.iter().map(|p| bva.distance(*p)).collect();
+    let sa_t = sample_surface_tri(&na, o.samples, o.seed.wrapping_mul(4));
+    let sb_t = sample_surface_tri(&nb, o.samples, o.seed.wrapping_mul(4) + 1);
+    let pa: Vec<DVec3> = sa_t.iter().map(|x| x.0).collect();
+    let pb: Vec<DVec3> = sb_t.iter().map(|x| x.0).collect();
+    // nearest surface point both ways, with the normals there (normal consistency: |cos| of the two faces' normals)
+    let near_ab: Vec<Option<(DVec3, usize, f64)>> = pa.iter().map(|p| bvb.closest(*p)).collect();
+    let near_ba: Vec<Option<(DVec3, usize, f64)>> = pb.iter().map(|p| bva.closest(*p)).collect();
+    let d_ab: Vec<f64> = near_ab
+        .iter()
+        .map(|x| x.map_or(f64::INFINITY, |h| h.2))
+        .collect();
+    let d_ba: Vec<f64> = near_ba
+        .iter()
+        .map(|x| x.map_or(f64::INFINITY, |h| h.2))
+        .collect();
+    let cos_ab = sa_t
+        .iter()
+        .zip(&near_ab)
+        .filter_map(|((_, ta), h)| h.map(|(_, tb, _)| na.normal(*ta).dot(nb.normal(tb)).abs()));
+    let cos_ba = sb_t
+        .iter()
+        .zip(&near_ba)
+        .filter_map(|((_, tb), h)| h.map(|(_, ta, _)| nb.normal(*tb).dot(na.normal(ta)).abs()));
+    let cos: Vec<f64> = cos_ab.chain(cos_ba).collect();
+    let normal_consistency = cos.iter().sum::<f64>() / cos.len().max(1) as f64;
     let mean = |d: &[f64]| d.iter().sum::<f64>() / d.len().max(1) as f64;
     let within = |d: &[f64]| d.iter().filter(|x| **x < o.tau).count() as f64 / d.len().max(1) as f64;
     let (m_ab, m_ba) = (mean(&d_ab), mean(&d_ba));
@@ -406,6 +563,10 @@ pub fn compare(a: &Tris, b: &Tris, o: Opts) -> Result<Value> {
         "fscore": round(fscore, 5),
         "iou": iou_v,
         "iou_res": o.res,
+        "normal_consistency": round(normal_consistency, 5),
+        "edge_bend_a": edge_bend(a).map(|x| round(x, 6)),
+        "edge_bend_b": edge_bend(b).map(|x| round(x, 6)),
+        "aligned": aligned,
         // CAS-Bench's threshold is in normalized units; in scene units it would mean nothing
         "success": if o.absolute { Value::Null } else { Value::Bool(chamfer < SUCCESS) },
     }))
@@ -492,7 +653,11 @@ pub fn run_cli(args: &[String], a: &str, b: &str) -> Result<()> {
         o.seed = s.parse().with_context(|| format!("--seed {s}: expected an integer"))?;
     }
     o.absolute = args.iter().any(|x| x == "--absolute");
-    ensure!(super::arg(args, "--diff").is_none(), "compare: --diff is for images; meshes report numbers only");
+    o.align = args.iter().any(|x| x == "--align");
+    ensure!(
+        super::arg(args, "--diff").is_none(),
+        "compare: --diff is for images; meshes report numbers only"
+    );
     let (ma, mb) = (load(a)?, load(b)?);
     let mut report = compare(&ma, &mb, o)?;
     report["a"] = json!(a);
@@ -510,6 +675,70 @@ mod tests {
         let mut t = Tris::default();
         t.push_meshdata(md);
         t
+    }
+
+    #[test]
+    fn align_makes_a_turned_copy_score_as_the_same_shape() {
+        let mut a = Tris::default();
+        a.push_meshdata(&geom::make_box([1.0, 0.3, 0.2]));
+        a.push_meshdata(
+            &geom::make_box([0.3, 0.6, 0.2])
+                .transformed(&glam::Mat4::from_translation(Vec3::new(0.35, 0.45, 0.0))),
+        );
+        let m = glam::Mat4::from_scale_rotation_translation(
+            Vec3::splat(2.5),
+            glam::Quat::from_euler(glam::EulerRot::XYZ, 0.3, 0.9, -2.0),
+            Vec3::new(4.0, 1.0, 0.0),
+        );
+        let b = Tris {
+            pos: a
+                .pos
+                .iter()
+                .map(|p| m.transform_point3(p.as_vec3()).as_dvec3())
+                .collect(),
+            tri: a.tri.clone(),
+        };
+        let plain = compare(
+            &a,
+            &b,
+            Opts {
+                samples: 2000,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(plain["chamfer"].as_f64().unwrap() > 0.03, "{plain}");
+        let r = compare(
+            &a,
+            &b,
+            Opts {
+                samples: 2000,
+                align: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(r["chamfer"].as_f64().unwrap() < 1e-3, "{r}");
+        assert!(r["normal_consistency"].as_f64().unwrap() > 0.99, "{r}");
+        assert!(
+            (r["aligned"]["scale"].as_f64().unwrap() - 2.5).abs() < 1e-2,
+            "{}",
+            r["aligned"]
+        );
+        // the reported matrix maps a's vertices onto b's
+        let mx: Vec<f64> = r["aligned"]["matrix"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_f64().unwrap())
+            .collect();
+        let mm = glam::DMat4::from_cols_slice(&mx);
+        assert!(
+            (mm.transform_point3(a.pos[0]) - b.pos[0]).length() < 0.02,
+            "{mm:?}"
+        );
+        // flat box faces: no bend inside the faces, only at the 90° edges
+        assert!(r["edge_bend_a"].as_f64().unwrap() > 0.0);
     }
 
     #[test]

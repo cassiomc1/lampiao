@@ -80,10 +80,7 @@ impl Tris {
 
     /// The same mesh centered on its box midpoint and scaled to a unit longest side.
     pub fn normalized(&self) -> Tris {
-        let (lo, hi) = self.bounds();
-        let c = (lo + hi) * 0.5;
-        let s = (hi - lo).max_element();
-        let s = if s > 1e-9 { 1.0 / s } else { 1.0 };
+        let (c, s) = norm_of(self);
         Tris { pos: self.pos.iter().map(|p| (*p - c) * s).collect(), tri: self.tri.clone() }
     }
 }
@@ -531,8 +528,12 @@ pub fn compare(a: &Tris, b: &Tris, o: Opts) -> Result<Value> {
     let fscore = if prec + rec > 0.0 { 2.0 * prec * rec / (prec + rec) } else { 0.0 };
     let hausdorff = d_ab.iter().chain(&d_ba).fold(0.0f64, |m, x| m.max(*x));
     let iou_v = if o.res > 0 {
-        let grid = if o.absolute {
-            let (lo, hi) = ((sa.0).min(sb.0), (sa.1).max(sb.1));
+        let grid = if o.absolute || o.align {
+            // Fit the grid to the surfaces being scored. A pre-fit offset can otherwise
+            // collapse both meshes to a single voxel, and a rotation can exceed the unit box.
+            let (a_lo, a_hi) = if o.align { na.bounds() } else { sa };
+            let (b_lo, b_hi) = if o.absolute { sb } else { nb.bounds() };
+            let (lo, hi) = (a_lo.min(b_lo), a_hi.max(b_hi));
             let side = (hi - lo).max_element().max(1e-9);
             Grid { lo: (lo + hi) * 0.5 - DVec3::splat(side * 0.5), h: side / o.res as f64, res: o.res }
         } else {
@@ -643,7 +644,7 @@ pub fn run_cli(args: &[String], a: &str, b: &str) -> Result<()> {
     }
     if let Some(s) = get("--tau") {
         o.tau = s.parse().with_context(|| format!("--tau {s}: expected a number"))?;
-        ensure!(o.tau > 0.0, "--tau must be positive");
+        ensure!(o.tau.is_finite() && o.tau > 0.0, "--tau must be finite and positive");
     }
     if let Some(s) = get("--res") {
         o.res = s.parse().with_context(|| format!("--res {s}: expected an integer (0 = no IoU)"))?;
@@ -739,6 +740,30 @@ mod tests {
         );
         // flat box faces: no bend inside the faces, only at the 90° edges
         assert!(r["edge_bend_a"].as_f64().unwrap() > 0.0);
+    }
+
+    #[test]
+    fn aligned_iou_is_independent_of_the_initial_offset() {
+        let a = tris(&geom::make_box([1.0, 1.0, 0.5]));
+        let b = tris(&geom::make_box([1.0, 0.7, 0.5]));
+        let mut moved = a.clone();
+        for p in &mut moved.pos {
+            p.x += 1000.0;
+        }
+        let opts = Opts { absolute: true, align: true, res: 32, samples: 500, ..Default::default() };
+        let score = |m| compare(m, &b, opts).unwrap()["iou"].as_f64().unwrap();
+        let expected = score(&a);
+        assert!(expected < 0.9);
+        assert!((score(&moved) - expected).abs() < 0.01);
+    }
+
+    #[test]
+    fn alignment_keeps_an_identical_symmetric_mesh_in_place() {
+        let a = tris(&geom::make_box([1.0, 1.0, 0.5]));
+        let r = compare(&a, &a, Opts { align: true, res: 32, ..Default::default() }).unwrap();
+        assert_eq!(r["aligned"]["rotation_deg"], 0.0);
+        assert_eq!(r["iou"], 1.0);
+        assert_eq!(r["hausdorff"], 0.0);
     }
 
     #[test]

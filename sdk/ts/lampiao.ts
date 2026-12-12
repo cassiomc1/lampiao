@@ -144,8 +144,9 @@ export class SceneBuilder {
     return this;
   }
 
-  frame(f: number, camPos: Vec3, camTarget: Vec3, lens = 50): this {
-    this.frames.push({ f, cam: { pos: camPos, target: camTarget, lens } });
+  frame(f: number, camPos: Vec3, camTarget: Vec3, lens = 50,
+        options: { projection?: "persp" | "equirect" | "fisheye"; fov?: number } = {}): this {
+    this.frames.push({ f, cam: { pos: camPos, target: camTarget, lens, ...options } });
     return this;
   }
 
@@ -163,7 +164,11 @@ export class SceneBuilder {
 }
 
 export class LampiaoClient {
-  constructor(public binary = "lampiao") {}
+  public binary: string;
+
+  constructor(binary = "lampiao") {
+    this.binary = binary;
+  }
 
   exec(args: string[]): string {
     return execFileSync(this.binary, args, { encoding: "utf8" });
@@ -202,7 +207,7 @@ export class LampiaoClient {
   cameraMatch(pointsPath: string, image?: string, lens?: number, out?: string, frame = 1): string {
     const args = ["camera-match", pointsPath];
     if (image) args.push("--image", image);
-    if (lens) args.push("--lens", String(lens));
+    if (lens !== undefined) args.push("--lens", String(lens));
     if (out) args.push("--out", out, "--frame", String(frame));
     return this.exec(args);
   }

@@ -305,7 +305,8 @@ fn points_of(spec: &Value, name: &str) -> Result<Vec<Vec3>> {
 
 struct Gen<'a> {
     nodes: &'a BTreeMap<String, Value>,
-    done: HashSet<String>,
+    emitted: BTreeMap<String, String>,
+    used: HashSet<String>,
     visiting: HashSet<String>,
     body: String,
     curves: String,
@@ -318,13 +319,12 @@ impl Gen<'_> {
             .get(key)
             .and_then(Value::as_str)
             .with_context(|| format!("node \"{name}\": missing input \"{key}\""))?;
-        self.emit(l)?;
-        Ok(ident(l))
+        self.emit(l)
     }
 
-    fn emit(&mut self, name: &str) -> Result<()> {
-        if self.done.contains(name) {
-            return Ok(());
+    fn emit(&mut self, name: &str) -> Result<String> {
+        if let Some(id) = self.emitted.get(name) {
+            return Ok(id.clone());
         }
         ensure!(
             self.visiting.insert(name.to_string()),
@@ -341,6 +341,14 @@ impl Gen<'_> {
             .with_context(|| format!("geonodes: node \"{name}\" has no \"type\""))?
             .to_string();
         let w = |s: String| self_warn(name, s);
+        // Distinct JSON keys can map to the same Python name, even after suffixing.
+        let base = ident(name);
+        let mut id = base.clone();
+        let mut suffix = 2;
+        while !self.used.insert(id.clone()) {
+            id = format!("{base}_{suffix}");
+            suffix += 1;
+        }
         let e = match ty.as_str() {
             "input" => "geometry".to_string(),
             "cube" => format!("cube(size={}).mesh", v3(vec(&spec, "size", [1.0; 3]))),
@@ -393,8 +401,7 @@ impl Gen<'_> {
                 let mut parts = Vec::new();
                 for it in arr {
                     let l = it.as_str().with_context(|| format!("node \"{name}\": geometries items are node names"))?;
-                    self.emit(l)?;
-                    parts.push(ident(l));
+                    parts.push(self.emit(l)?);
                 }
                 format!("join_geometry(geometry=[{}]).geometry", parts.join(", "))
             }
@@ -554,12 +561,14 @@ impl Gen<'_> {
                         let raw = points_of(&spec, name)?;
                         let cyc = flag(&spec, "cyclic", false);
                         let cp = if ty == "curve_fillet" { crate::geonodes_extra::fillet(&raw, num(&spec, "radius", 0.2), cyc)? } else { crate::geonodes_extra::hobby(&raw, cyc)? };
-                        let pc = crate::pathcurve::PathCurve::from_input(&cp, cyc, int(&spec, "resolution", 16).clamp(2, 256))?;
-                        let n = (cp.len() as u32 * int(&spec, "resolution", 16)).clamp(8, 4096);
-                        (0..=n).map(|i| pc.sample_factor(i as f32 / n as f32).pos).collect()
+                        let resolution = int(&spec, "resolution", 16).clamp(2, 256);
+                        let pc = crate::pathcurve::PathCurve::from_input(&cp, cyc, resolution)?;
+                        let n = (cp.len() as u32).saturating_mul(resolution).clamp(8, 4096);
+                        // Blender closes cyclic splines itself. A repeated first point adds a zero-length edge.
+                        (0..n + u32::from(!cyc)).map(|i| pc.sample_factor(i as f32 / n as f32).pos).collect()
                     }
                 };
-                let obj = format!("_curve_{}", ident(name));
+                let obj = format!("_curve_{id}");
                 let list = pts.iter().map(|p| v3(*p)).collect::<Vec<_>>().join(", ");
                 let cyclic = ty != "curve_catenary" && flag(&spec, "cyclic", false);
                 let _ = writeln!(self.curves, "{obj} = _poly_curve({}, [{list}], {})", serde_json::to_string(&format!("lampiao_{name}"))?, if cyclic { "True" } else { "False" });
@@ -567,10 +576,10 @@ impl Gen<'_> {
             }
             other => bail!("export-geonodes: node \"{name}\": type \"{other}\" has no Geometry Script mapping"),
         };
-        let _ = writeln!(self.body, "    {} = {e}", ident(name));
+        let _ = writeln!(self.body, "    {id} = {e}");
         self.visiting.remove(name);
-        self.done.insert(name.to_string());
-        Ok(())
+        self.emitted.insert(name.to_string(), id.clone());
+        Ok(id)
     }
 }
 
@@ -586,16 +595,15 @@ pub fn to_script(
 ) -> Result<(String, Vec<String>)> {
     let mut g = Gen {
         nodes,
-        done: HashSet::new(),
+        emitted: BTreeMap::new(),
+        used: HashSet::new(),
         visiting: HashSet::new(),
         body: String::new(),
         curves: String::new(),
         warns: Vec::new(),
     };
-    g.emit(out)?;
-    let uses_input = nodes
-        .values()
-        .any(|v| v.get("type").and_then(Value::as_str) == Some("input"));
+    let result = g.emit(out)?;
+    let uses_input = g.emitted.keys().any(|name| nodes[name]["type"] == "input");
     let mut s = String::new();
     let _ = writeln!(s, "# Geometry Script program written by `lampiao export-geonodes` from a Lampião nodes modifier.");
     let _ = writeln!(
@@ -613,14 +621,16 @@ pub fn to_script(
         s.push('\n');
     }
     let _ = writeln!(s, "@tree({})", serde_json::to_string(tree)?);
-    let fname = ident(tree).trim_start_matches("n_").to_string();
+    // The decorator preserves the display name. Prefix the function to avoid Python
+    // keywords and imported Geometry Script functions such as cube and grid.
+    let fname = format!("build_{}", &ident(tree)[2..]);
     let _ = writeln!(
         s,
         "def {fname}({}):",
         if uses_input { "geometry: Geometry" } else { "" }
     );
     s.push_str(&g.body);
-    let _ = writeln!(s, "    return {}", ident(out));
+    let _ = writeln!(s, "    return {result}");
     Ok((s, g.warns))
 }
 
@@ -695,6 +705,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn python_names_are_unique_and_only_reachable_inputs_are_exported() {
+        let nodes = serde_json::from_value(json!({
+            "unused": {"type":"input"},
+            "A-B": {"type":"cube"},
+            "a b": {"type":"grid"},
+            "a_b_2": {"type":"cube"},
+            "result": {"type":"join", "geometries":["A-B", "a b", "a_b_2", "A-B"]}
+        }))
+        .unwrap();
+        let (py, _) = to_script(&nodes, "result", "class").unwrap();
+        assert!(py.contains("def build_class():"));
+        assert!(py.contains("geometry=[n_a_b, n_a_b_2, n_a_b_2_2, n_a_b]"));
+        assert_eq!(py.matches("n_a_b = ").count(), 1);
+    }
+
+    #[test]
     fn graph_becomes_a_geometry_script_program() {
         let nodes: BTreeMap<String, Value> = serde_json::from_str(
             r#"{
@@ -713,7 +739,7 @@ mod tests {
         .unwrap();
         let (py, warns) = to_script(&nodes, "all", "My Tree").unwrap();
         assert!(
-            py.contains("@tree(\"My Tree\")\ndef my_tree(geometry: Geometry):"),
+            py.contains("@tree(\"My Tree\")\ndef build_my_tree(geometry: Geometry):"),
             "{py}"
         );
         assert!(

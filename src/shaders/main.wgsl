@@ -106,6 +106,9 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
     var n = normalize(i.nrm);
     if (!ff) { n = -n; }
     let v = normalize(fr.cam_pos.xyz - i.wpos);
+    // curvature from how the normal turns across the pixel (uniform control flow, used by the curvature node)
+    let dnx = dpdx(n); let dny = dpdy(n);
+    let curv = 0.5 * (dot(dnx, dpx) / max(dot(dpx, dpx), 1e-20) + dot(dny, dpy) / max(dot(dpy, dpy), 1e-20));
 
     var albedo = m.base.rgb;
     var alpha = m.base.a;
@@ -154,6 +157,7 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
         let tb_inv = inverseSqrt(max(max(dot(t_raw, t_raw), dot(b_raw, b_raw)), 1e-12));
         cx.t_dir = t_raw * tb_inv;
         cx.b_dir = -b_raw * tb_inv;
+        cx.curv = curv;
         let go = node_graph(gid, cx, NOut(albedo, alpha, rough, metal, vec3f(0.0), 0.0, transm, n, 0u));
         albedo = go.base; alpha = go.alpha; rough = go.rough; metal = go.metal; transm = go.transm;
         gf = go.flags; gemit = go.emit; gh = go.height;

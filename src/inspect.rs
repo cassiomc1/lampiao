@@ -190,6 +190,40 @@ impl MeshAnalysis {
 }
 
 /// Analyzes a list of vertices + triangles in world space (pure Rust, no external dependencies).
+/// Support needs for FDM printing with `up` as the print direction (positions in metres): the area of triangles
+/// facing down more than `limit_deg` from vertical, leaving out those lying on the build plate (within 0.2 mm of
+/// `floor` along `up`; `None`: the lowest point of these triangles), the total surface area and the steepest such
+/// face (degrees from vertical; 90 = facing straight down).
+pub(crate) fn overhang(
+    pos: &[Vec3],
+    tris: &[[u32; 3]],
+    up: Vec3,
+    limit_deg: f32,
+    floor: Option<f32>,
+) -> (f64, f64, f32) {
+    let up = up.normalize_or_zero();
+    let floor =
+        floor.unwrap_or_else(|| pos.iter().map(|p| p.dot(up)).fold(f32::INFINITY, f32::min));
+    let lim = limit_deg.to_radians().sin();
+    let (mut over, mut total, mut steepest) = (0.0f64, 0.0f64, 0.0f32);
+    for t in tris {
+        let [a, b, c] = t.map(|i| pos[i as usize]);
+        let cr = (b - a).cross(c - a);
+        let area = 0.5 * cr.length();
+        if area <= 1e-14 {
+            continue;
+        }
+        total += f64::from(area);
+        let down = -cr.normalize().dot(up); // sin of the angle from vertical, for a face looking down
+        let on_plate = [a, b, c].iter().all(|p| p.dot(up) - floor < 2e-4);
+        if down > lim && !on_plate {
+            over += f64::from(area);
+            steepest = steepest.max(down.clamp(-1.0, 1.0).asin().to_degrees());
+        }
+    }
+    (over, total, steepest)
+}
+
 pub fn analyze_triangles(pos: &[Vec3], uv: Option<&[[f32; 2]]>, tris: &[[u32; 3]]) -> MeshAnalysis {
     let mut a = MeshAnalysis { verts: pos.len(), tris: tris.len(), ..Default::default() };
     if pos.is_empty() || tris.is_empty() {
@@ -377,6 +411,32 @@ pub fn run_check(
     let print = profile == "print";
     let budget = max_tris.or(if game { Some(100_000) } else { None });
 
+    // print: the build plate is the lowest point of everything checked, per candidate print direction (metres)
+    let print_ups = [
+        (Vec3::Z, "+Z"),
+        (Vec3::NEG_Z, "-Z"),
+        (Vec3::X, "+X"),
+        (Vec3::NEG_X, "-X"),
+        (Vec3::Y, "+Y"),
+        (Vec3::NEG_Y, "-Y"),
+    ];
+    let us = ctx.scene.unit_scale();
+    let plates: Vec<f32> = if print {
+        let world: Vec<Vec<Vec3>> = selected.iter().map(|o| collect_world_tris(o).0).collect();
+        print_ups
+            .iter()
+            .map(|(u, _)| {
+                world
+                    .iter()
+                    .flatten()
+                    .map(|p| (*p * us).dot(*u))
+                    .fold(f32::INFINITY, f32::min)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     let mut total_tris = 0usize;
     let mut total_errors = 0usize;
     let mut total_warnings = 0usize;
@@ -445,14 +505,43 @@ pub fn run_check(
             if s.shells > 1 {
                 warns.push(format!("{} separate shells (slicers may treat them as loose parts)", s.shells));
             }
+            // print sizes are in millimetres whatever the scene's `units`
             infos.push(format!(
                 "dimensions {:.1} x {:.1} x {:.1} mm",
-                s.size[0] * 1000.0,
-                s.size[1] * 1000.0,
-                s.size[2] * 1000.0
+                s.size[0] * f64::from(us) * 1000.0,
+                s.size[1] * f64::from(us) * 1000.0,
+                s.size[2] * f64::from(us) * 1000.0
             ));
             if s.watertight() {
-                infos.push(format!("volume {:.2} cm³", s.volume.abs() * 1e6));
+                infos.push(format!(
+                    "volume {:.2} cm³",
+                    s.volume.abs() * f64::from(us).powi(3) * 1e6
+                ));
+            }
+            // overhangs past 45° need supports; also say which axis-aligned print direction needs the fewest
+            let pos: Vec<Vec3> = pos.iter().map(|p| *p * us).collect();
+            let (over, total, steepest) = overhang(&pos, &tris, Vec3::Z, 45.0, Some(plates[0]));
+            if total > 0.0 && over / total > 0.001 {
+                let (best, best_area) = print_ups
+                    .iter()
+                    .zip(&plates)
+                    .map(|((u, n), plate)| (*n, overhang(&pos, &tris, *u, 45.0, Some(*plate)).0))
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .unwrap_or(("+Z", over));
+                let mut msg = format!(
+                    "{:.2} cm² ({:.1}% of the surface) faces down more than 45° from vertical (steepest {steepest:.0}°): needs supports",
+                    over * 1e4,
+                    over / total * 100.0
+                );
+                if best != "+Z" && best_area < over * 0.7 {
+                    msg.push_str(&format!(
+                        "; printed with {best} up it would be {:.2} cm²",
+                        best_area * 1e4
+                    ));
+                }
+                warns.push(msg);
+            } else if total > 0.0 {
+                infos.push("no overhang past 45° (prints without supports, +Z up)".into());
             }
         }
 
@@ -1195,6 +1284,39 @@ pub fn diff_scene_json(before: &Value, after: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn overhang_counts_faces_looking_down_but_not_the_plate() {
+        // a unit cube resting on z = 0: the bottom lies on the plate, nothing else faces down
+        let pos: Vec<Vec3> = (0..8)
+            .map(|i| Vec3::new((i & 1) as f32, ((i >> 1) & 1) as f32, ((i >> 2) & 1) as f32))
+            .collect();
+        let quads = [
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ];
+        let tris: Vec<[u32; 3]> = quads
+            .iter()
+            .flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]])
+            .collect();
+        let (over, total, _) = overhang(&pos, &tris, Vec3::Z, 45.0, None);
+        assert!(over < 1e-9 && (total - 6.0).abs() < 1e-5, "{over} {total}");
+        // lifted off the plate (a bridge), the bottom face needs support: 1 m² at 90°
+        let lifted: Vec<Vec3> = pos.iter().map(|p| *p + Vec3::Z).collect();
+        let mut both = pos.clone();
+        both.extend(lifted.iter().map(|p| *p + Vec3::new(3.0, 0.0, 0.0)));
+        let mut t2 = tris.clone();
+        t2.extend(tris.iter().map(|t| t.map(|i| i + 8)));
+        let (over, _, steep) = overhang(&both, &t2, Vec3::Z, 45.0, None);
+        assert!(
+            (over - 1.0).abs() < 1e-5 && (steep - 90.0).abs() < 0.1,
+            "{over} {steep}"
+        );
+    }
     use super::*;
 
     fn unit_cube() -> (Vec<Vec3>, Vec<[u32; 3]>) {

@@ -1525,6 +1525,7 @@ pub struct Opts {
 pub fn run(plan_path: &str, out_dir: &str, o: &Opts) -> Result<Value> {
     let text = std::fs::read_to_string(plan_path).with_context(|| format!("reading {plan_path}"))?;
     let plan: Plan = serde_json::from_str(&text).map_err(|e| anyhow::anyhow!("{plan_path}: {e} (see `lampiao spec --topic plan`)"))?;
+    let base = std::path::Path::new(plan_path).parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
     let plan = expand_levels(plan);
     let out = std::path::Path::new(out_dir);
     std::fs::create_dir_all(out.join("meshes"))?;
@@ -1540,7 +1541,7 @@ pub fn run(plan_path: &str, out_dir: &str, o: &Opts) -> Result<Value> {
     }
     let mut materials = Map::new();
     for (k, f) in &cx.finishes {
-        write_textures(f, &out.join("textures"))?;
+        write_textures(f, &out.join("textures"), base)?;
         materials.insert(k.clone(), f.mat.clone());
     }
     for (k, v) in &plan.materials {
@@ -1584,7 +1585,10 @@ pub fn run(plan_path: &str, out_dir: &str, o: &Opts) -> Result<Value> {
     for x in &plan.objects {
         objects.push(x.clone());
     }
-    objects.push(json!({"name": "Sun", "kind": "light", "type": "SUN", "energy": 4.0, "rot": [0.8, 0.0, 0.6], "size": 0.02}));
+    // a default sun, unless the plan brings its own (objects named "Sun")
+    if !plan.objects.iter().any(|o| o["name"] == "Sun") {
+        objects.push(json!({"name": "Sun", "kind": "light", "type": "SUN", "energy": 4.0, "rot": [0.8, 0.0, 0.6], "size": 0.02}));
+    }
     let mut scene = json!({"width": 1280, "height": 720, "units": "m", "world": {"sky": {"sun_elevation": 0.8, "sun_rotation": 0.6}},
                            "materials": materials, "objects": objects});
     for (k, v) in &plan.scene {

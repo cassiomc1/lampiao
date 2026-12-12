@@ -38,11 +38,15 @@ pub enum Tex {
     Marble([f64; 3]),
     Grass([f64; 3]),
     Noise([f64; 3], f64),
+    /// a texture image given by the plan (path relative to plan.json); its luminance becomes the height map
+    Image(String),
 }
 
 const NAMED: &[(&str, [u8; 3])] = &[
     ("white", [242, 240, 235]),
     ("offwhite", [232, 226, 214]),
+    ("charcoal", [48, 50, 54]),
+    ("graphite", [70, 72, 76]),
     ("ivory", [238, 232, 212]),
     ("beige", [214, 199, 172]),
     ("sand", [204, 186, 150]),
@@ -156,6 +160,25 @@ fn plain(key: String, label: &str, mat: Value, density: Option<f64>) -> Finish {
 /// Resolves a finish spec. Unknown names are an error that lists the known ones.
 pub fn finish(spec: &str) -> Result<Finish> {
     let raw = spec.trim();
+    // image:<file>[@tile_m]: a texture image (a photo, or one made by an image model), tiled every tile_m meters
+    if raw.len() > 6 && raw[..6].eq_ignore_ascii_case("image:") {
+        let rest = raw[6..].trim();
+        let (path, tile) = match rest.rsplit_once('@') {
+            Some((p, t)) => (p.trim(), t.trim().parse::<f64>().map_err(|_| anyhow::anyhow!("finish \"{raw}\": the tile size after @ must be meters, e.g. image:marble.jpg@1.5"))?),
+            None => (rest, 1.0),
+        };
+        if path.is_empty() || !(tile > 0.0) {
+            bail!("finish \"{raw}\": write image:<file>[@tile_m]");
+        }
+        let stem = std::path::Path::new(path).file_stem().and_then(|x| x.to_str()).unwrap_or("image");
+        let stem: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in format!("{path}@{tile}").bytes() {
+            h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+        }
+        let key = format!("img_{stem}_{:06x}", h & 0xffffff);
+        return Ok(textured(key, stem.as_str(), Tex::Image(path.to_string()), [tile, tile], 0.6, 0.15, None));
+    }
     let lower = raw.to_ascii_lowercase();
     let mut parts = lower.splitn(3, ':');
     let head0 = parts.next().unwrap_or("").replace([' ', '-'], "_");
@@ -421,15 +444,33 @@ fn sample(t: &Tex, u: f64, v: f64) -> ([f64; 3], f64) {
             let g = hash((u * 512.0) as i64, (v * 512.0) as i64, 79);
             (shade(*c, 1.0 + (n - 0.5) * amount * 2.0 + (g - 0.5) * amount), n)
         }
+        Tex::Image(_) => ([0.5; 3], 0.5),
     }
 }
 
 /// Writes `<key>.png` (and `<key>_h.png` when the finish bumps) into `dir`, unless they exist.
-pub fn write_textures(f: &Finish, dir: &std::path::Path) -> Result<()> {
+pub fn write_textures(f: &Finish, dir: &std::path::Path, base: &std::path::Path) -> Result<()> {
     let Some(t) = &f.tex else { return Ok(()) };
     let col = dir.join(format!("{}.png", f.key));
     let h = dir.join(format!("{}_h.png", f.key));
     let need_h = f.mat.get("bump_tex").is_some();
+    if let Tex::Image(src) = t {
+        let sp = base.join(src);
+        let img = image::open(&sp).map_err(|e| anyhow::anyhow!("finish image:{src}: cannot read {}: {e}", sp.display()))?;
+        let img = if img.width().max(img.height()) > 2048 { img.resize(2048, 2048, image::imageops::FilterType::Lanczos3) } else { img };
+        std::fs::create_dir_all(dir)?;
+        let rgb = img.to_rgb8();
+        rgb.save(&col)?;
+        if need_h {
+            // height from luminance, stretched to the full range
+            let l = img.to_luma8();
+            let (lo, hi) = l.pixels().fold((255u8, 0u8), |(a, b), p| (a.min(p.0[0]), b.max(p.0[0])));
+            let span = (hi.saturating_sub(lo)).max(1) as f32;
+            let hh: Vec<u8> = l.pixels().map(|p| (((p.0[0] - lo) as f32 / span) * 255.0).round() as u8).collect();
+            image::save_buffer(&h, &hh, l.width(), l.height(), image::ExtendedColorType::L8)?;
+        }
+        return Ok(());
+    }
     if col.exists() && (!need_h || h.exists()) {
         return Ok(());
     }
@@ -481,5 +522,24 @@ mod tests {
             }
             assert!(diff / (N as f64) < 0.08, "{t:?} seam {}", diff / N as f64);
         }
+    }
+    #[test]
+    fn image_finish_keeps_the_path_and_tile_and_derives_a_height_map() {
+        let f = finish("image:tex/My Marble.JPG@2.4").unwrap();
+        assert!(matches!(&f.tex, Some(Tex::Image(p)) if p == "tex/My Marble.JPG"));
+        assert_eq!(f.tile_m, [2.4, 2.4]);
+        assert!(f.key.starts_with("img_my_marble_"));
+        assert!(finish("image:x.png@big").is_err());
+        let dir = std::env::temp_dir().join(format!("lampiao_imgfin_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("tex")).unwrap();
+        let px: Vec<u8> = (0..16u32 * 16).flat_map(|i| [(i % 256) as u8, 40, 200]).collect();
+        image::save_buffer(dir.join("tex/My Marble.JPG.png"), &px, 16, 16, image::ExtendedColorType::Rgb8).unwrap();
+        let f = finish("image:tex/My Marble.JPG.png").unwrap();
+        write_textures(&f, &dir.join("out"), &dir).unwrap();
+        let h = image::open(dir.join(format!("out/{}_h.png", f.key))).unwrap().to_luma8();
+        assert_eq!(h.dimensions(), (16, 16));
+        assert!(h.pixels().any(|p| p.0[0] == 0) && h.pixels().any(|p| p.0[0] == 255), "height is stretched to the full range");
+        assert!(write_textures(&finish("image:missing.png").unwrap(), &dir.join("out"), &dir).is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

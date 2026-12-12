@@ -872,8 +872,12 @@ changes one thing, rewrites plan.json and rebuilds. The report (stdout) lists ro
 - **Finishes**: `concrete`, `polished_concrete`, `wood[:oak|walnut|pine|teak|ipe|#hex]`, `wood_solid`,
   `paint[:color|#hex]`, `plaster`, `tile[:color[:size_m]]`, `pool_tile[:color]`, `brick`, `stone`, `marble`, `grass`,
   `gravel`, `sand`, `glass`, `frosted_glass`, `water[:color]`, `steel`, `aluminum`, `metal[:color]`, `ceramic`,
-  `preset:<name>` (any `lampiao presets` name). Textures are plain PNG `albedo_tex` + `bump_tex`, so they survive
+  `preset:<name>` (any `lampiao presets` name), or `image:<file>[@tile_m]` for your own texture (a photo, or one made
+  by an image model; path relative to plan.json, repeated every `tile_m` meters, default 1; its luminance becomes the
+  height map). Colors take names (`white`, `offwhite`, `charcoal`, `graphite`, `sage`, `navy`, …) or `#rrggbb`. Textures are plain PNG `albedo_tex` + `bump_tex`, so they survive
   GLB export.
+- **Sun and extras**: `objects` and `materials` are copied into the scene as they are (trees, furniture, lights); an
+  object named `Sun` replaces the default sun, and `scene` overrides top-level scene keys (`width`, `post`, `world`).
 - **Arch vs game** (`target`): every object carries `props` (`ifc_class`, `guid` stable from its id, `storey`,
   `material`, `density`, base quantities), so `qto`, `draw --sheet` and `export --out x.ifc` work on the
   result. With `"target": "game"` objects also get `game.collider`

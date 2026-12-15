@@ -559,7 +559,7 @@ like Blender's modifier stack. Parameters and defaults are Blender's; angles in 
 | `decimate` | `ratio` (0.5, 0.01..1) — Garland-Heckbert QEM edge-collapse decimation preserving open boundaries |
 | `boolean` | `op` (`"difference"`, `"union"`, `"intersect"`), `mesh` (primitive), `loc`, `rot`, `scale` — f64 BSP CSG |
 | `screw` | `angle` (2π), `steps` (16), `screw_offset` (0), `axis` (`"x"`/`"y"`/`"z"`) — lathe / helical revolution |
-| `remesh` | `voxel_size` (0.1 m), `smooth` (true) — Surface Nets voxel remesh over signed distance field |
+| `remesh` | `voxel_size` (0.1 m), `smooth` (true), `target_faces` (optional: about this many faces; the voxel size comes from the surface area, then one pass corrects it — within ~10 % from 1000 faces, coarser grids step in ~20 % jumps; the grid stops at 64 cells per axis) — Surface Nets voxel remesh over signed distance field |
 | `shrinkwrap` | `mesh` (primitive), `loc`, `rot`, `scale`, `offset` (0) — project vertices onto closest target surface |
 | `lattice` | `res` (`[2,2,2]`), `offsets` (list of `[dx,dy,dz]` control displacements) — trilinear FFD deformation |
 | `curve` | `points` (Bezier/polyline points), `cyclic` (false), `axis` (`"x"`/`"y"`/`"z"`) — deform mesh along curve |

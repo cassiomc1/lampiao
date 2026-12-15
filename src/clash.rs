@@ -8,6 +8,13 @@
 //! Results are grouped by the pair of group keys (`--group-by ifc_class|material|<prop>|object`), written as
 //! JSON, merged into `review.json` as 3D pins (which `lampiao ui` shows) and optionally exported as a BCF 2.1
 //! archive (`--bcf clashes.bcfzip`) whose topics carry the IFC GUIDs of the two objects.
+//!
+//! `--camera` instead walks the take (every `--every N` frames, default 12, and the last one) and reports the
+//! frames where the camera sits inside a closed object. From inside, the depth AOV only sees the inner walls at
+//! an ordinary distance, so the `--strict` render oracle passes such a frame. An object that also holds the
+//! camera target and is at least 1.5 m across in every direction (a room, a sky dome) is the set the shot plays
+//! in and is not reported; a smaller one (a lens pushed into a head) is. Adapted from the Imaginaí studio's
+//! posed-mesh QA.
 
 use crate::export::ExpObj;
 use crate::inspect::{collect_world_tris, eval_scene, nearest_surface, Aabb};
@@ -106,10 +113,20 @@ pub fn tri_cross(a: &[Vec3; 3], b: &[Vec3; 3], tol: f32) -> Option<f32> {
 
 /// Ray-parity point-in-mesh test (+X ray, with a small skew to dodge edges).
 pub fn inside(p: Vec3, body: &Body) -> bool {
+    parity(p, body, Vec3::new(1.0, 1.3e-3, 0.7e-3).normalize())
+}
+
+/// Point-in-mesh by majority over three skewed rays: one ray grazing an edge or leaving through a small hole
+/// does not decide alone, and a point next to an open sheet (a floor) is outside.
+pub fn inside_votes(p: Vec3, body: &Body) -> bool {
+    let dirs = [Vec3::new(1.0, 1.3e-3, 0.7e-3), Vec3::new(0.9e-3, 1.0, 1.1e-3), Vec3::new(0.31, 0.47, 0.83)];
+    dirs.iter().filter(|d| parity(p, body, d.normalize())).count() >= 2
+}
+
+fn parity(p: Vec3, body: &Body, d: Vec3) -> bool {
     if !overlap(&body.bb, &Aabb { min: p, max: p }, 0.0) {
         return false;
     }
-    let d = Vec3::new(1.0, 1.3e-3, 0.7e-3).normalize();
     let mut hits = 0;
     for t in 0..body.tris.len() {
         let [a, b, c] = body.tri(t);
@@ -423,10 +440,69 @@ pub fn bodies(ctx: &crate::inspect::EvalCtx) -> Vec<Body> {
         .collect()
 }
 
+/// Smallest extent (m) of an object that holds both the camera and its target and still counts as the set.
+pub const SET_EXTENT: f32 = 1.5;
+
+/// The smallest object that holds the camera, unless it is the set the shot plays inside (see the module notes).
+pub fn camera_inside<'a>(bodies: &'a [Body], cam: Vec3, target: Vec3) -> Option<&'a Body> {
+    bodies
+        .iter()
+        .filter(|b| inside_votes(cam, b) && !(inside_votes(target, b) && b.bb.size().min_element() >= SET_EXTENT))
+        .min_by(|a, b| a.bb.size().element_product().total_cmp(&b.bb.size().element_product()))
+}
+
+/// `clash --camera`: posed objects at every `every` frames (and the last), camera from frames.jsonl.
+pub fn camera_run(scene_path: &str, frames_path: Option<&str>, every: usize) -> Result<Value> {
+    let (resolved, auto_frames) = crate::cad::resolve(scene_path)?;
+    let scene_path = resolved.as_str();
+    let frames_path = frames_path.or(auto_frames.as_deref());
+    let sc: crate::scene::Scene = crate::scene::read(scene_path)?;
+    let mut frames = match frames_path {
+        Some(fp) => crate::scene::load_frames(fp)?,
+        None => anyhow::bail!("clash --camera: needs frames.jsonl (the camera lives there)"),
+    };
+    anyhow::ensure!(!frames.is_empty(), "frames.jsonl has no frames");
+    crate::curves::apply(&sc, &mut frames)?;
+    let base = std::path::Path::new(scene_path).parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
+    let mut w = crate::world::World::load_opts(sc.clone(), &frames, &base, true)?;
+    let (mut cam, mut hits, mut checked) = (None, Vec::new(), 0usize);
+    let last = frames.len() - 1;
+    for (k, f) in frames.iter().enumerate() {
+        w.frame(f, false);
+        if let Some(c) = &f.cam {
+            cam = Some(c.clone());
+        }
+        let Some(c) = cam.as_ref().filter(|_| k % every.max(1) == 0 || k == last) else { continue };
+        let (exp, warns) = w.export(f.t.unwrap_or(f.f as f32 / sc.fps))?;
+        let ctx = crate::inspect::EvalCtx { scene: sc.clone(), frame_num: f.f, exp, warns };
+        checked += 1;
+        if let Some(b) = camera_inside(&bodies(&ctx), Vec3::from(c.pos), Vec3::from(c.target)) {
+            hits.push(json!({"frame": f.f, "object": b.name, "cam": c.pos}));
+        }
+    }
+    let mut runs: Vec<Value> = Vec::new();
+    for h in &hits {
+        match runs.last_mut() {
+            Some(r) if r["object"] == h["object"] => r["last"] = h["frame"].clone(),
+            _ => runs.push(json!({"object": h["object"], "first": h["frame"], "last": h["frame"]})),
+        }
+    }
+    Ok(json!({"ok": hits.is_empty(), "checked_frames": checked, "every": every.max(1), "inside": runs, "frames": hits}))
+}
+
 pub fn run_cli(a: &[String]) -> Result<()> {
     let get = |k: &str| a.iter().position(|x| x == k).and_then(|i| a.get(i + 1).cloned());
     let sp = a.get(2).filter(|x| !x.starts_with("--")).context("clash: missing scene.json")?;
     let fp = a.get(3).filter(|x| !x.starts_with("--")).map(|s| s.as_str());
+    if a.iter().any(|x| x == "--camera") {
+        let every = get("--every").map(|s| s.parse::<usize>().context("--every")).transpose()?.unwrap_or(12);
+        let rep = camera_run(sp, fp, every)?;
+        if let Some(out) = get("--out") {
+            std::fs::write(out, serde_json::to_string_pretty(&rep)?)?;
+        }
+        println!("{}", serde_json::to_string_pretty(&rep)?);
+        return Ok(());
+    }
     let frame = get("--frame").map(|s| s.parse::<i64>().context("--frame")).transpose()?;
     let ctx = eval_scene(sp, fp, frame)?;
     let o = Opts {
@@ -474,6 +550,18 @@ mod tests {
             bb.expand(*p);
         }
         Body { name: name.into(), props: json!({"ifc_class": name}), material: String::new(), pos, tris, bb }
+    }
+
+    #[test]
+    fn camera_inside_a_prop_but_not_inside_the_room() {
+        let room = boxb("room", Vec3::ZERO, Vec3::splat(20.0));
+        let prop = boxb("prop", Vec3::new(2.0, 0.0, 0.0), Vec3::ONE);
+        let bodies = [room, prop];
+        let target = Vec3::new(0.0, 5.0, 0.0);
+        assert_eq!(camera_inside(&bodies, Vec3::new(2.1, 0.1, 0.0), target).map(|b| b.name.as_str()), Some("prop"));
+        assert!(camera_inside(&bodies, Vec3::new(-3.0, 0.0, 0.0), target).is_none());
+        // a lens pushed into the prop, looking at a point inside it, is still inside the prop
+        assert_eq!(camera_inside(&bodies, Vec3::new(2.1, 0.1, 0.0), Vec3::new(2.2, 0.0, 0.0)).map(|b| b.name.as_str()), Some("prop"));
     }
 
     fn opts(clear: f32) -> Opts {

@@ -362,6 +362,9 @@ pub struct GlbMat {
     pub base_tex: Option<usize>,
     pub normal_tex: Option<usize>,
     pub mr_tex: Option<usize>,
+    /// glTF occlusionTexture (R channel) and its strength; it darkens only the indirect light (raster engine)
+    pub occ_tex: Option<usize>,
+    pub occ_strength: f32,
     pub alpha_blend: bool,
     /// alphaMode MASK: cutout (Lampião alpha_test, cutoff 0.5)
     pub alpha_mask: bool,
@@ -375,6 +378,22 @@ pub struct Glb {
     pub images: Vec<GlbImage>,
     /// skeleton/animations (only if the file has them)
     pub rig: Option<crate::anim::Rig>,
+}
+
+/// Packs a glTF occlusion map into the red channel of the metal/roughness map (the ORM layout), so the
+/// shader reads both from one texture: G and B come from `mr` (white without one), R from `occ` (nearest
+/// sample when the two sizes differ).
+pub fn orm_image(mr: Option<&GlbImage>, occ: &GlbImage) -> GlbImage {
+    let (w, h) = mr.map(|m| (m.w, m.h)).unwrap_or((occ.w, occ.h));
+    let mut rgba = mr.map(|m| m.rgba.clone()).unwrap_or_else(|| vec![255u8; (w * h) as usize * 4]);
+    for y in 0..h {
+        let sy = ((y as u64 * occ.h as u64) / h.max(1) as u64) as u32;
+        for x in 0..w {
+            let sx = ((x as u64 * occ.w as u64) / w.max(1) as u64) as u32;
+            rgba[((y * w + x) * 4) as usize] = occ.rgba[((sy * occ.w + sx) * 4) as usize];
+        }
+    }
+    GlbImage { w, h, rgba }
 }
 
 /// glTF Y-up → Blender Z-up: (x, y, z) → (x, -z, y)
@@ -435,6 +454,9 @@ pub fn load_glb(path: &str) -> anyhow::Result<Glb> {
                 base_tex: p.base_color_texture().map(|t| t.texture().source().index()),
                 normal_tex: m.normal_texture().map(|t| t.texture().source().index()),
                 mr_tex: p.metallic_roughness_texture().map(|t| t.texture().source().index()),
+                // only on the first UV set, the one the loader reads
+                occ_tex: m.occlusion_texture().filter(|t| t.tex_coord() == 0).map(|t| t.texture().source().index()),
+                occ_strength: m.occlusion_texture().filter(|t| t.tex_coord() == 0).map(|t| t.strength().clamp(0.0, 1.0)).unwrap_or(0.0),
                 alpha_blend: m.alpha_mode() == gltf::material::AlphaMode::Blend,
                 alpha_mask: m.alpha_mode() == gltf::material::AlphaMode::Mask,
                 nearest: p.base_color_texture().is_some_and(|t| t.texture().sampler().mag_filter() == Some(gltf::texture::MagFilter::Nearest)),
@@ -716,5 +738,17 @@ mod tests {
             }
         }
         assert!(deg.iter().all(|&d| d <= 6), "max degree {}", deg.iter().max().unwrap());
+    }
+
+    #[test]
+    fn orm_image_packs_occlusion_into_red() {
+        let mr = GlbImage { w: 2, h: 1, rgba: vec![9, 100, 50, 255, 9, 200, 60, 255] };
+        let occ = GlbImage { w: 1, h: 1, rgba: vec![40, 0, 0, 255] };
+        let orm = orm_image(Some(&mr), &occ);
+        assert_eq!((orm.w, orm.h), (2, 1));
+        assert_eq!(orm.rgba, vec![40, 100, 50, 255, 40, 200, 60, 255]);
+        // without a metal/roughness map, G and B stay white so the material factors are untouched
+        let alone = orm_image(None, &occ);
+        assert_eq!(alone.rgba, vec![40, 255, 255, 255]);
     }
 }

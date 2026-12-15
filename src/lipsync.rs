@@ -811,6 +811,36 @@ pub struct Seg {
     pub head: bool,
 }
 
+/// Places the syllables of each word from its known start: a word lasts until the next word starts, the end of
+/// the speech island it starts in, or a ceiling of 0.35 s per syllable + 0.1 s, whichever comes first, so the
+/// mouth closes in a pause instead of stretching a word across it. `counts` is the syllables per word.
+pub fn align_words(syls: &[Syl], counts: &[usize], starts: &[f32], islands: &[(f32, f32)]) -> Vec<Seg> {
+    let mut segs = Vec::new();
+    let mut at = 0usize;
+    for (k, (&n, &t0)) in counts.iter().zip(starts).enumerate() {
+        if n == 0 {
+            continue;
+        }
+        let mut t1 = t0 + 0.35 * n as f32 + 0.1;
+        if let Some(&next) = starts[k + 1..].iter().zip(&counts[k + 1..]).find(|(_, &c)| c > 0).map(|(t, _)| t) {
+            t1 = t1.min(next);
+        }
+        if let Some(&(_, b)) = islands.iter().find(|(a, b)| *a <= t0 + 1e-3 && t0 < *b) {
+            t1 = t1.min(b);
+        }
+        let t1 = t1.max(t0 + 0.04 * n as f32);
+        let w: f32 = syls[at..at + n].iter().map(|s| s.weight).sum::<f32>().max(1e-6);
+        let mut t = t0;
+        for (j, s) in syls[at..at + n].iter().enumerate() {
+            let d = (t1 - t0) * s.weight / w;
+            segs.push(Seg { t0: t, t1: t + d, syl: at + j, head: true });
+            t += d;
+        }
+        at += n;
+    }
+    segs
+}
+
 /// Places the syllables of `clauses` inside `islands` (see the module notes). Returns the segments and the method.
 pub fn align(clauses: &[Vec<Syl>], islands: &[(f32, f32)]) -> (Vec<Seg>, &'static str) {
     let flat: Vec<&Syl> = clauses.iter().flatten().collect();
@@ -1034,6 +1064,10 @@ pub struct Clip {
     /// held expression: morph key → weight
     #[serde(default)]
     pub expr: BTreeMap<String, f32>,
+    /// known start of every word, in seconds of the line's audio (one per word of the text, digits spelled out),
+    /// e.g. the word boundaries a TTS engine reports. They replace the estimate from speech islands.
+    #[serde(default)]
+    pub words: Option<Vec<f32>>,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -1267,7 +1301,22 @@ pub fn run_clip(c: &Clip, obj: String, fps: f32, first: i64, names: &Names, base
             (None, isl, t, true)
         }
     };
-    let (segs, method) = align(&cl, &islands);
+    let (segs, method) = match &c.words {
+        Some(starts) => {
+            let counts: Vec<usize> = word_list(&text, lang).iter().map(|(_, n)| *n).collect();
+            ensure!(
+                starts.len() == counts.len(),
+                "lipsync: \"words\" has {} start times, the text has {} words (one per word, digits spelled out)",
+                starts.len(),
+                counts.len()
+            );
+            ensure!(starts.iter().all(|t| t.is_finite() && *t >= 0.0), "lipsync: word start times must be numbers >= 0");
+            ensure!(starts.windows(2).all(|p| p[1] >= p[0]), "lipsync: word start times must not go back in time");
+            ensure!(counts.iter().sum::<usize>() == syls.len(), "lipsync: the word split does not match the syllables");
+            (align_words(&syls, &counts, starts, &islands), "words")
+        }
+        None => align(&cl, &islands),
+    };
     let track = Track { syls, segs, audio, synth };
     let mut frames: BTreeMap<i64, BTreeMap<String, f32>> = BTreeMap::new();
     let f0 = first + (c.start * fps).floor() as i64;
@@ -1742,6 +1791,21 @@ fn read_jsonl(path: &str) -> Result<Vec<Value>> {
         .collect()
 }
 
+/// `--words`: a JSON array inline or in a file, of numbers or of objects with `t` (the `--markers` output works).
+fn parse_words(s: &str) -> Result<Vec<f32>> {
+    let src = if s.trim_start().starts_with('[') { s.to_string() } else { std::fs::read_to_string(s).with_context(|| s.to_string())? };
+    let v: Value = serde_json::from_str(&src).context("--words: JSON array of start times")?;
+    let items = match &v {
+        Value::Array(a) => a.clone(),
+        Value::Object(o) => o.get("words").and_then(|w| w.as_array()).cloned().context("--words: expected an array")?,
+        _ => anyhow::bail!("--words: expected an array"),
+    };
+    items
+        .iter()
+        .map(|x| x.as_f64().or_else(|| x.get("t").and_then(|t| t.as_f64())).map(|t| t as f32).context("--words: each item is a number or {\"t\": seconds}"))
+        .collect()
+}
+
 fn parse_expr(s: &str) -> Result<BTreeMap<String, f32>> {
     let mut m = BTreeMap::new();
     for kv in s.split(',').map(str::trim).filter(|x| !x.is_empty()) {
@@ -1776,6 +1840,7 @@ pub fn run_cli(a: &[String]) -> Result<()> {
             lang: None,
             start: get("--start").map(|s| s.parse().with_context(|| format!("--start {s}"))).transpose()?.unwrap_or(0.0),
             expr: get("--expr").map(|s| parse_expr(&s)).transpose()?.unwrap_or_default(),
+            words: get("--words").map(|w| parse_words(&w)).transpose()?,
         };
         let spec = Spec {
             fps: get("--fps").map(|s| s.parse().with_context(|| format!("--fps {s}"))).transpose()?,
@@ -2030,7 +2095,7 @@ mod tests {
             seed: 3,
             perform: false,
             head_bone: None,
-            lines: vec![Clip { object: json!(2), audio: Some("v.wav".into()), text: Some("Hello there. How are you?".into()), lang: None, start: 1.0, expr: BTreeMap::from([("mouth_smile".into(), 0.4)]) }],
+            lines: vec![Clip { object: json!(2), audio: Some("v.wav".into()), text: Some("Hello there. How are you?".into()), lang: None, start: 1.0, expr: BTreeMap::from([("mouth_smile".into(), 0.4)]), words: None }],
         };
         let (lines, report) = run_spec(&spec, &dir).unwrap();
         assert_eq!(report["lines"][0]["lang"], "en");
@@ -2200,5 +2265,36 @@ mod tests {
         assert_eq!(resolve_object(&json!("lia"), Some(&scene)).unwrap(), "1");
         assert!(resolve_object(&json!("kai"), Some(&scene)).unwrap_err().to_string().contains("lia"));
         assert!(resolve_object(&json!("lia"), None).is_err());
+    }
+
+    #[test]
+    fn known_word_starts_place_each_word() {
+        let text = "Bom dia, Maria. Pode entrar.";
+        let lang = Lang::Pt;
+        let cl = clauses(text, lang);
+        let syls: Vec<Syl> = cl.iter().flatten().cloned().collect();
+        let counts: Vec<usize> = word_list(text, lang).iter().map(|(_, n)| *n).collect();
+        assert_eq!(counts.len(), 5);
+        let starts = [0.20, 0.52, 1.00, 2.40, 2.75];
+        let islands = [(0.15, 1.60), (2.35, 3.40)];
+        let segs = align_words(&syls, &counts, &starts, &islands);
+        assert_eq!(segs.len(), syls.len());
+        // every word opens on its own start time
+        let mut at = 0;
+        for (n, t) in counts.iter().zip(starts) {
+            assert!((segs.iter().find(|s| s.syl == at).unwrap().t0 - t).abs() < 1e-6);
+            at += n;
+        }
+        // "Maria" stops at the end of its island: the mouth rests in the pause before "Pode"
+        let maria_end = segs.iter().filter(|s| s.syl < counts[..3].iter().sum::<usize>()).map(|s| s.t1).fold(0.0f32, f32::max);
+        assert!(maria_end <= 1.60 + 1e-6, "{maria_end}");
+    }
+
+    #[test]
+    fn word_starts_must_match_the_text() {
+        let clip = Clip { object: json!("face"), text: Some("Hello there".into()), words: Some(vec![0.1]), ..Default::default() };
+        let err = run_clip(&clip, "face".into(), 24.0, 1, &Names::preset("autorig").unwrap(), Path::new(".")).err().expect("mismatch must fail");
+        assert!(err.to_string().contains("1 start times"), "{err}");
+        assert_eq!(parse_words("[0.1, {\"t\": 0.5}]").unwrap(), vec![0.1, 0.5]);
     }
 }

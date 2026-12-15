@@ -262,7 +262,7 @@ fn obj(text: &str, dir: &Path) -> Result<Imported> {
 }
 
 fn mtl_default() -> GlbMat {
-    GlbMat { base: [0.8, 0.8, 0.8, 1.0], rough: 1.0, metal: 0.0, emit: [0.0; 3], base_tex: None, normal_tex: None, mr_tex: None, alpha_blend: false, alpha_mask: false, nearest: false }
+    GlbMat { base: [0.8, 0.8, 0.8, 1.0], rough: 1.0, metal: 0.0, emit: [0.0; 3], base_tex: None, normal_tex: None, mr_tex: None, occ_tex: None, occ_strength: 0.0, alpha_blend: false, alpha_mask: false, nearest: false }
 }
 
 /// Reads an MTL: name → (material, map_Kd, normal map).
@@ -327,6 +327,8 @@ fn mtl(text: &str, dir: &Path, lib: &mut HashMap<String, (GlbMat, Option<String>
             base_tex: None,
             normal_tex: None,
             mr_tex: None,
+            occ_tex: None,
+            occ_strength: 0.0,
             alpha_blend: r.d < 1.0,
             alpha_mask: false,
             nearest: false,

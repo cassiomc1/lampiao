@@ -165,6 +165,9 @@ usage:
   lampiao clash <scene.json> [frames.jsonl] [--a <selector>] [--b <selector>] [--clearance M] [--tolerance M] [--group-by ifc_class|material|<prop>] [--pins] [--review review.json] [--bcf x.bcfzip] [--out clash.json] [--frame N]
                       clash detection: hard (crossing or contained) and clearance clashes between two groups (name
                       patterns or prop=value), grouped by class; writes review.json pins and BCF 2.1 topics
+  lampiao clash <scene.json> <frames.jsonl> --camera [--every N] [--out camera.json]
+                      frames where the camera sits inside a closed object (a room or dome that also holds the target
+                      does not count); posed objects every N frames (default 12) and the last
   lampiao diff <a.json> <b.json> [--out diff.json] [--no-measure]
                       compares two scene versions by a stable key per object (props.guid, else name): added, removed,
                       changed fields and area/volume/position deltas
@@ -203,7 +206,7 @@ usage:
   lampiao sfx <whoosh|swish|impact|thud|boom|pop|click|ding|riser|rumble|footstep|blip|list> --out <x.wav> [--seed N] [--pitch P] [--volume V]
                       synthesized sound effect as a 48 kHz WAV (no sample files; same inputs, same samples);
                       audio tracks also take sfx (a preset name), seed and pitch
-  lampiao lipsync [voice.wav] --object <index|name> --out <frames.jsonl> [--text <transcript>|--text-file t.txt] [--lang auto|pt|en] [--scene scene.json] [--start S] [--fps F] [--names autorig|vrm|jaw] [--map aa=Mouth_A,jaw=-] [--blink] [--seed N] [--perform [--head-bone B]] [--expr mouth_smile=0.4] [--into frames.jsonl] [--timeline t.json] [--markers words.json]
+  lampiao lipsync [voice.wav] --object <index|name> --out <frames.jsonl> [--text <transcript>|--text-file t.txt] [--lang auto|pt|en] [--scene scene.json] [--start S] [--fps F] [--names autorig|vrm|jaw] [--map aa=Mouth_A,jaw=-] [--blink] [--seed N] [--perform [--head-bone B]] [--expr mouth_smile=0.4] [--into frames.jsonl] [--timeline t.json] [--markers words.json] [--words starts.json]
                       mouth shape keys from a voice WAV and its text (English or Portuguese) as set.<obj>.morph tracks:
                       speech islands from the audio, syllables from the text, blinks and a held expression; --perform adds
                       head nods/sway (object rot or --head-bone), brow_raise and blinks in pauses; warns about shape keys

@@ -205,9 +205,11 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
         rough = mix(0.04, rough, w);
         albedo = mix(albedo, vec3f(0.02), (1.0 - w) * 0.55);
     }
+    var occ = 1.0;   // glTF occlusion (R of an ORM texture): indirect light only
     if (m.f.w > 0.5) {
         let mr = textureSampleGrad(t_extra, s_rep, uv, duvx, duvy);
         rough *= mr.g; metal *= mr.b;
+        if (m.f.w > 1.0) { occ = mix(1.0, mr.r, m.f.w - 1.0); }
     }
     if ((gf & NF_HEIGHT) != 0u) { height = gh; has_h = true; hk = m.x.y; }
     let dhx = dpdx(height); let dhy = dpdy(height);   // uniform flow
@@ -301,8 +303,10 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
         }
     }
     // sky + approximate indirect
-    let svis = sky_vis(i.wpos, n);
-    col += dif * vdf / PI * (sky_irr(n) * svis + bnc);
+    // glTF occlusion scales the sky and bounce light; select keeps every other material's arithmetic unchanged
+    let svis = select(sky_vis(i.wpos, n) * occ, sky_vis(i.wpos, n), occ >= 1.0);
+    let bnc_o = select(bnc * occ, bnc, occ >= 1.0);
+    col += dif * vdf / PI * (sky_irr(n) * svis + bnc_o);
     let r = reflect(-v, n);
     let fres = f0 + (1.0 - f0) * pow(1.0 - max(dot(n, v), 0.0), 5.0);
     let spec_env = mix(sky(r), sky_irr(r) / PI, clamp(rough * 1.3, 0.0, 1.0));

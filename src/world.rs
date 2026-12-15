@@ -533,6 +533,7 @@ impl World {
         let mut bvh_cache: HashMap<String, Rc<crate::anim::Rig>> = HashMap::new();
         let mut glb_mats: HashMap<(String, bool), Vec<usize>> = HashMap::new();
         let mut glb_tex: HashMap<(String, usize, bool), Rc<tex::Tex>> = HashMap::new();
+        let mut orm_tex: HashMap<(String, Option<usize>, usize), Rc<tex::Tex>> = HashMap::new();
         let mut glb_cpu: HashMap<(String, usize, bool), Rc<crate::pt::Img>> = HashMap::new();
         // file materials (GLB, MTL) → scene materials; textures shared by (file, image, sRGB)
         let mut reg_mats = |src: &[geom::GlbMat], images: &[geom::GlbImage], p: &str, flame: Option<[f32; 4]>, label: &dyn Fn(usize) -> String,
@@ -554,7 +555,24 @@ impl World {
                 };
                 let a = get(gm.base_tex, true, &white);
                 let b = get(gm.normal_tex, false, &flat);
-                let c = get(gm.mr_tex, false, &white);
+                // occlusion: packed into R of the metal/roughness texture (already there when the file is ORM)
+                let occ = gm.occ_tex.filter(|k| *k < images.len() && gm.occ_strength > 0.0);
+                let c = match occ {
+                    Some(o) if gm.mr_tex != Some(o) => orm_tex
+                        .entry((p.to_string(), gm.mr_tex.filter(|k| *k < images.len()), o))
+                        .or_insert_with(|| {
+                            let im = geom::orm_image(gm.mr_tex.and_then(|k| images.get(k)), &images[o]);
+                            Rc::new(tex::upload_rgba(&gpu.dev, &gpu.q, im.w, im.h, im.rgba, false, "glb_orm"))
+                        })
+                        .clone(),
+                    _ => get(gm.mr_tex, false, &white),
+                };
+                // f.w: 0 = no metal/roughness texture, 1 = G/B only, 1 + s = R also holds occlusion of strength s
+                let mr_flag = match occ {
+                    Some(_) => 1.0 + gm.occ_strength,
+                    None if gm.mr_tex.is_some() => 1.0,
+                    None => 0.0,
+                };
                 let mut u = MatU {
                     base: [1.0, 1.0, 1.0, gm.base[3]],
                     emit: [gm.emit[0], gm.emit[1], gm.emit[2], 1.0],
@@ -562,7 +580,7 @@ impl World {
                     p1: [1.0, 0.0, 0.0, 0.0],
                     tint: [gm.base[0], gm.base[1], gm.base[2], if gm.base_tex.is_some() { 1.0 } else { 0.0 }],
                     plaster: [0.0; 4],
-                    f: [if gm.normal_tex.is_some() { 1.0 } else { 0.0 }, 1.0, 0.0, if gm.mr_tex.is_some() { 1.0 } else { 0.0 }],
+                    f: [if gm.normal_tex.is_some() { 1.0 } else { 0.0 }, 1.0, 0.0, mr_flag],
                     flame: flame.unwrap_or([0.0; 4]),
                     g: [if gm.alpha_mask { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
                     x: [0.0; 4],

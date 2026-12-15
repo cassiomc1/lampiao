@@ -628,7 +628,8 @@ fn tools() -> Value {
                     "perform": {"type": "boolean", "description": "head nods and sway, brow raises on stressed words, blinks in pauses (with blink)"},
                     "head_bone": {"type": "string", "description": "with perform: rotate this bone instead of the whole object (whose rot must be numeric in scene)"},
                     "expr": {"type": "object", "additionalProperties": {"type": "number"}, "description": "held expression, morph key -> weight, eased in and out"},
-                    "lines": {"type": "array", "description": "several clips instead of audio/text/object/start/lang/expr: each {object, audio?, text?, lang?, start?, expr?}", "items": {"type": "object"}},
+                    "words": {"type": "array", "items": {"type": "number"}, "description": "known start of every word in s of the audio (e.g. TTS word boundaries), one per word; replaces the estimate"},
+                    "lines": {"type": "array", "description": "several clips instead of audio/text/object/start/lang/expr: each {object, audio?, text?, lang?, start?, expr?, words?}", "items": {"type": "object"}},
                     "into": {"type": "string", "description": "existing frames.jsonl to merge the morph keys (and perform's rot/bones) into; other keys kept, an already animated rot or bone is refused"},
                     "timeline": {"type": "string", "description": "also write the islands and timed syllables as JSON"},
                     "markers": {"type": "string", "description": "also write one marker per spoken word ({\"markers\": {\"w1_hello\": s}}) for scene markers_from, so anim keys can land on a word (\"@w1_hello\")"}
@@ -840,7 +841,9 @@ fn tools() -> Value {
                     "pins": {"type": "boolean", "description": "merge clash pins into review.json next to the scene"},
                     "review": {"type": "string", "description": "path of the review.json to write pins to"},
                     "bcf": {"type": "string", "description": "path of a .bcfzip (BCF 2.1) to write"},
-                    "out": {"type": "string", "description": "optional clash.json to write"}
+                    "out": {"type": "string", "description": "optional clash.json to write"},
+                    "camera": {"type": "boolean", "description": "instead: frames where the camera is inside a closed object (needs frames)"},
+                    "every": {"type": "integer", "description": "with camera: check every N frames (default 12)"}
                 },
                 "required": ["scene"],
                 "additionalProperties": false
@@ -1449,6 +1452,8 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
                 }
             }
             if bool_arg(a, "pins", false)? { v.push("--pins".into()); }
+            if bool_arg(a, "camera", false)? { v.push("--camera".into()); }
+            if let Some(n) = i64_arg(a, "every")? { v.extend(["--every".into(), n.to_string()]); }
         }
         "import" => {
             v.extend(["import".into(), need(a, "file")?, "--out".into(), need(a, "out")?]);
@@ -1556,7 +1561,7 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
         "lipsync" => {
             v.push("lipsync".into());
             if let Some(lines) = a.get("lines") {
-                for k in ["audio", "text", "object", "start", "expr"] {
+                for k in ["audio", "text", "object", "start", "expr", "words"] {
                     if a.contains_key(k) {
                         return Err(format!("lipsync: \"{k}\" goes inside each entry of lines"));
                     }
@@ -1578,6 +1583,10 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
                 if let Some(t) = str_arg(a, "text")? { v.extend(["--text".into(), t]); }
                 if let Some(l) = str_arg(a, "lang")? { v.extend(["--lang".into(), l]); }
                 if let Some(x) = a.get("start").and_then(|x| x.as_f64()) { v.extend(["--start".into(), x.to_string()]); }
+                if let Some(w) = a.get("words") {
+                    if !w.is_array() { return Err("lipsync: \"words\" must be an array of start times".into()); }
+                    v.extend(["--words".into(), w.to_string()]);
+                }
                 if let Some(e) = a.get("expr").and_then(|x| x.as_object()) {
                     let kv: Vec<String> = e.iter().filter_map(|(k, w)| w.as_f64().map(|w| format!("{k}={w}"))).collect();
                     v.extend(["--expr".into(), kv.join(",")]);
@@ -1765,6 +1774,7 @@ fn tool_keys(name: &str) -> &'static [&'static str] {
             "perform",
             "head_bone",
             "expr",
+            "words",
             "lines",
             "into",
             "timeline",

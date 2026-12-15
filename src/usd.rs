@@ -876,7 +876,7 @@ impl Mats<'_> {
             self.ids.insert(path.to_string(), 0);
             return 0;
         };
-        let mut gm = GlbMat { base: [0.18, 0.18, 0.18, 1.0], rough: 0.5, metal: 0.0, emit: [0.0; 3], base_tex: None, normal_tex: None, mr_tex: None, alpha_blend: false, alpha_mask: false, nearest: false };
+        let mut gm = GlbMat { base: [0.18, 0.18, 0.18, 1.0], rough: 0.5, metal: 0.0, emit: [0.0; 3], base_tex: None, normal_tex: None, mr_tex: None, occ_tex: None, occ_strength: 0.0, alpha_blend: false, alpha_mask: false, nearest: false };
         match self.surface(mat) {
             Some(s) => {
                 if let Some(c) = color(s.prop("inputs:diffuseColor")) {

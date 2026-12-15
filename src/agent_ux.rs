@@ -84,7 +84,7 @@ const SPEC_MODIFIERS: &str = r#"# Lampião Topic: modifiers
 - `subdivision` (Catmull-Clark, `levels`, `creases`), `bevel` (`width`, `segments`, `selector`: top|bottom|sides|vertical|top_rim|bottom_rim|outer_rim),
 - `crease` (`selector`, `weight`), `mirror`, `array`, `solidify`, `weld`, `triangulate`, `smooth_by_angle`,
 - `displace` (height/node-graph + `adaptive_levels`), `decimate` (QEM `ratio`), `boolean` (f64 BSP CSG: `union|difference|intersect`),
-- `remesh` (Surface Nets SDF), `screw`, `shrinkwrap` (target: primitive or mesh file), `lattice` (FFD), `curve`, `skin`,
+- `remesh` (Surface Nets SDF; `target_faces` sizes it by a face count instead of `voxel_size`), `screw`, `shrinkwrap` (target: primitive or mesh file), `lattice` (FFD), `curve`, `skin`,
 - `tube_graph` (fused watertight branching tubes from edges or inline `points`/`edges`, per-vertex `radii`, `blend`; `method: "rings"` for flow-aligned quad rings with `sides` and hull junctions),
 - `uv_unwrap` (`method`: `planar` default | `lscm` angle-preserving charts),
 - `nodes` (Geometry Nodes CPU DAG: `rock`, `set_position`, `extrude`, `inset`, `delete`, `subdivide`, `boolean`, `volume_remesh`, `distribute_points_on_faces`, `instance_on_points`, `curve_to_mesh`, `repeat`),

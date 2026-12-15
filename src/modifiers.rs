@@ -226,6 +226,9 @@ pub enum Modifier {
         voxel_size: f32,
         #[serde(default = "d_true")]
         smooth: bool,
+        /// about this many faces instead of `voxel_size` (the voxel size then comes from the surface area)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_faces: Option<u32>,
     },
     /// projects vertices onto the surface of a target primitive (`offset` along the normal)
     Shrinkwrap {
@@ -512,8 +515,11 @@ pub fn apply_with(m: &mut Mesh, mods: &[Modifier], height: Option<HeightFn>) -> 
                 *m = crate::mesh_ops::screw(m, *angle, *steps, *screw_offset, axis);
                 Ok(())
             }
-            Modifier::Remesh { voxel_size, smooth } => {
-                *m = crate::mesh_ops::remesh_voxel(m, *voxel_size, *smooth);
+            Modifier::Remesh { voxel_size, smooth, target_faces } => {
+                *m = match target_faces {
+                    Some(n) => crate::mesh_ops::remesh_target(m, *n, *smooth).0,
+                    None => crate::mesh_ops::remesh_voxel(m, *voxel_size, *smooth),
+                };
                 Ok(())
             }
             Modifier::Shrinkwrap { mesh, loc, rot, scale, offset } => {

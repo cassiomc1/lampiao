@@ -722,6 +722,37 @@ pub fn curve_deform(m: &Mesh, curve: &PathCurve, axis: &str) -> Mesh {
     out
 }
 
+/// Remesh to about `target` faces: the voxel size comes from the surface area (Surface Nets makes about one quad
+/// per voxel face the surface crosses, so `faces ≈ area / size²`), then one correction pass rescales it by the
+/// count it got. Returns the mesh and the voxel size used. The grid stops at 64 cells per axis, so a target
+/// finer than that gets the finest mesh the grid allows. Sizing by a face count instead of a length follows
+/// AutoRemesher (MIT, Jeremy Hu).
+pub fn remesh_target(m: &Mesh, target: u32, smooth: bool) -> (Mesh, f32) {
+    let mut area = 0.0f32;
+    for f in &m.faces {
+        let s = f.start as usize;
+        let p0 = m.pos[m.corner_vert[s] as usize];
+        for k in 1..(f.len as usize).saturating_sub(1) {
+            let (p1, p2) = (m.pos[m.corner_vert[s + k] as usize], m.pos[m.corner_vert[s + k + 1] as usize]);
+            area += 0.5 * (p1 - p0).cross(p2 - p0).length();
+        }
+    }
+    let target = target.max(6) as f32;
+    if !(area > 0.0) {
+        return (m.clone(), 0.1);
+    }
+    let first = (area / target).sqrt();
+    let a = remesh_voxel(m, first, smooth);
+    let got = a.faces.len() as f32;
+    if got <= 0.0 {
+        return (a, first);
+    }
+    let second = first * (got / target).sqrt();
+    let b = remesh_voxel(m, second, smooth);
+    let miss = |mesh: &Mesh| (mesh.faces.len() as f32 / target).ln().abs();
+    if miss(&b) < miss(&a) { (b, second) } else { (a, first) }
+}
+
 pub fn remesh_voxel(m: &Mesh, voxel_size: f32, smooth: bool) -> Mesh {
     let vs = voxel_size.max(1e-3);
     let mut tris = Vec::new();
@@ -1068,6 +1099,22 @@ mod tests {
         assert!(diff.faces.len() >= 10, "diff faces={}", diff.faces.len());
         assert!(uni.faces.len() >= 10, "uni faces={}", uni.faces.len());
         assert!(inter.faces.len() >= 6, "inter faces={}", inter.faces.len());
+    }
+
+    #[test]
+    fn remesh_hits_a_face_count() {
+        let sphere = Mesh::from_meshdata(&geom::make_sphere(1.0, 32));
+        for target in [300u32, 1200, 3000] {
+            let (rm, size) = remesh_target(&sphere, target, true);
+            let got = rm.faces.len() as f32;
+            // a coarse grid moves in big steps (one cell fewer per axis is ~20 % fewer faces)
+            let tolerance = if target >= 1000 { 0.1 } else { 0.25 };
+            assert!((got / target as f32 - 1.0).abs() < tolerance, "target {target}: {got} faces at voxel {size}");
+        }
+        let bx = Mesh::from_meshdata(&geom::make_box([0.5, 2.0, 0.5]));
+        let (rm, _) = remesh_target(&bx, 800, false);
+        let got = rm.faces.len() as f32;
+        assert!((got / 800.0 - 1.0).abs() < 0.2, "box: {got} faces");
     }
 
     #[test]

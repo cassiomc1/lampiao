@@ -13,8 +13,7 @@
 //! frames where the camera sits inside a closed object. From inside, the depth AOV only sees the inner walls at
 //! an ordinary distance, so the `--strict` render oracle passes such a frame. An object that also holds the
 //! camera target and is at least 1.5 m across in every direction (a room, a sky dome) is the set the shot plays
-//! in and is not reported; a smaller one (a lens pushed into a head) is. Adapted from the Imaginaí studio's
-//! posed-mesh QA.
+//! in and is not reported; a smaller one (a lens pushed into a head) is.
 
 use crate::export::ExpObj;
 use crate::inspect::{collect_world_tris, eval_scene, nearest_surface, Aabb};

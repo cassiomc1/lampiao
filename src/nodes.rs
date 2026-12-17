@@ -1216,63 +1216,195 @@ impl CpuVal {
     }
 }
 
-fn cpu_hash3(p: glam::Vec3) -> f32 {
-    let h = p.dot(glam::Vec3::new(127.1, 311.7, 74.7)).sin() * 43758.545;
-    h.fract().abs()
+// CPU ports of src/shaders/nodes_lib.wgsl (same hash, same constants): a baked texture matches the GPU render
+type V3 = glam::Vec3;
+
+fn cpu_pcg3(v: glam::UVec3) -> glam::UVec3 {
+    let m = |a: u32| a.wrapping_mul(1664525).wrapping_add(1013904223);
+    let (mut x, mut y, mut z) = (m(v.x), m(v.y), m(v.z));
+    x = x.wrapping_add(y.wrapping_mul(z));
+    y = y.wrapping_add(z.wrapping_mul(x));
+    z = z.wrapping_add(x.wrapping_mul(y));
+    x ^= x >> 16;
+    y ^= y >> 16;
+    z ^= z >> 16;
+    x = x.wrapping_add(y.wrapping_mul(z));
+    y = y.wrapping_add(z.wrapping_mul(x));
+    z = z.wrapping_add(x.wrapping_mul(y));
+    glam::UVec3::new(x, y, z)
 }
 
-fn cpu_value_noise(p: glam::Vec3) -> f32 {
-    let i = p.floor();
-    let f = p - i;
-    let u = f * f * (glam::Vec3::splat(3.0) - f * 2.0);
-    let h = |dx: f32, dy: f32, dz: f32| cpu_hash3(i + glam::Vec3::new(dx, dy, dz));
-    let n00 = h(0.0, 0.0, 0.0) + (h(1.0, 0.0, 0.0) - h(0.0, 0.0, 0.0)) * u.x;
-    let n10 = h(0.0, 1.0, 0.0) + (h(1.0, 1.0, 0.0) - h(0.0, 1.0, 0.0)) * u.x;
-    let n01 = h(0.0, 0.0, 1.0) + (h(1.0, 0.0, 1.0) - h(0.0, 0.0, 1.0)) * u.x;
-    let n11 = h(0.0, 1.0, 1.0) + (h(1.0, 1.0, 1.0) - h(0.0, 1.0, 1.0)) * u.x;
-    let nx0 = n00 + (n10 - n00) * u.y;
-    let nx1 = n01 + (n11 - n01) * u.y;
-    nx0 + (nx1 - nx0) * u.z
+fn cpu_cell(p: V3) -> glam::UVec3 {
+    let f = p.floor();
+    glam::UVec3::new(f.x as i32 as u32, f.y as i32 as u32, f.z as i32 as u32)
 }
 
-fn cpu_fbm(p: glam::Vec3, scale: f32, detail: f32, roughness: f32, lacunarity: f32) -> f32 {
-    let octs = (detail.clamp(0.0, 8.0) as u32).max(1);
-    let mut amp = 1.0f32;
-    let mut freq = scale;
-    let mut sum = 0.0f32;
-    let mut norm = 0.0f32;
-    for _ in 0..octs {
-        sum += amp * cpu_value_noise(p * freq);
-        norm += amp;
-        freq *= lacunarity.max(1e-3);
-        amp *= roughness.clamp(0.0, 1.0);
+fn cpu_h01(c: glam::UVec3) -> V3 {
+    let h = cpu_pcg3(c);
+    V3::new((h.x >> 8) as f32, (h.y >> 8) as f32, (h.z >> 8) as f32) / 16777216.0
+}
+
+fn cpu_perlin(p: V3) -> f32 {
+    let i = cpu_cell(p);
+    let f = p - p.floor();
+    let u = f * f * f * (f * (f * 6.0 - V3::splat(15.0)) + V3::splat(10.0));
+    let g = |dx: u32, dy: u32, dz: u32| {
+        let c = glam::UVec3::new(i.x.wrapping_add(dx), i.y.wrapping_add(dy), i.z.wrapping_add(dz));
+        let gr = (cpu_h01(c) * 2.0 - V3::ONE + V3::splat(1e-6)).normalize();
+        gr.dot(f - V3::new(dx as f32, dy as f32, dz as f32))
+    };
+    let mix = |a: f32, b: f32, t: f32| a * (1.0 - t) + b * t;
+    let x00 = mix(g(0, 0, 0), g(1, 0, 0), u.x);
+    let x10 = mix(g(0, 1, 0), g(1, 1, 0), u.x);
+    let x01 = mix(g(0, 0, 1), g(1, 0, 1), u.x);
+    let x11 = mix(g(0, 1, 1), g(1, 1, 1), u.x);
+    1.4 * mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z)
+}
+
+fn cpu_fbm(p: V3, detail: f32, rough: f32, lac: f32) -> f32 {
+    let d = detail.clamp(0.0, 15.0);
+    let n = d.floor() as i32;
+    let (mut s, mut a, mut tot, mut q) = (0.0f32, 1.0f32, 0.0f32, p);
+    for _ in 0..=n {
+        s += a * cpu_perlin(q);
+        tot += a;
+        a *= rough.clamp(0.0, 1.0);
+        q *= lac;
     }
-    if norm > 0.0 { sum / norm } else { 0.5 }
+    let r = d - d.floor();
+    let mut v = s / tot;
+    if r > 0.0 {
+        let s2 = s + a * cpu_perlin(q);
+        v = v * (1.0 - r) + s2 / (tot + a) * r;
+    }
+    0.5 + 0.5 * v
 }
 
-fn cpu_voronoi(p: glam::Vec3, scale: f32, rand: f32) -> f32 {
-    let q = p * scale;
-    let cell = q.floor();
-    let f = q - cell;
-    let mut md = 8.0f32;
-    for dz in -1..=1 {
-        for dy in -1..=1 {
-            for dx in -1..=1 {
-                let off = glam::Vec3::new(dx as f32, dy as f32, dz as f32);
-                let c = cell + off;
-                let jitter = glam::Vec3::new(
-                    cpu_hash3(c),
-                    cpu_hash3(c + glam::Vec3::new(19.19, 47.7, 13.3)),
-                    cpu_hash3(c + glam::Vec3::new(73.1, 11.7, 91.9)),
-                ) * rand.clamp(0.0, 1.0);
-                let d = (off + jitter - f).length();
-                if d < md {
-                    md = d;
+/// `nl_noise`: (color, fac)
+fn cpu_noise(p0: V3, scale: f32, detail: f32, rough: f32, distortion: f32, lac: f32) -> (V3, f32) {
+    let mut p = p0 * scale;
+    if distortion != 0.0 {
+        p += V3::new(
+            cpu_perlin(p + V3::new(13.5, 1.7, 7.3)),
+            cpu_perlin(p + V3::new(3.1, 17.9, 5.3)),
+            cpu_perlin(p + V3::new(11.2, 4.7, 19.1)),
+        ) * distortion;
+    }
+    let f = cpu_fbm(p, detail, rough, lac);
+    let c = V3::new(f, cpu_fbm(p + V3::new(97.3, 31.7, 53.9), detail, rough, lac), cpu_fbm(p + V3::new(41.1, 83.3, 27.7), detail, rough, lac));
+    (c, f)
+}
+
+fn cpu_vdist(d: V3, metric: u32) -> f32 {
+    match metric {
+        1 => d.x.abs() + d.y.abs() + d.z.abs(),
+        2 => d.abs().max_element(),
+        _ => d.length(),
+    }
+}
+
+/// `nl_voronoi`: (color, distance, position)
+fn cpu_voronoi(p0: V3, scale: f32, rnd: f32, metric: u32, feature: u32) -> (V3, f32, V3) {
+    let p = p0 * scale;
+    let cell = p.floor();
+    let f = p - cell;
+    let ci = glam::IVec3::new(cell.x as i32, cell.y as i32, cell.z as i32);
+    let pt_of = |o: glam::IVec3| {
+        let c = ci + o;
+        o.as_vec3() + cpu_h01(glam::UVec3::new(c.x as u32, c.y as u32, c.z as u32)) * rnd.clamp(0.0, 1.0)
+    };
+    let h_of = |o: glam::IVec3| {
+        let c = ci + o;
+        cpu_h01(glam::UVec3::new(c.x as u32, c.y as u32, c.z as u32))
+    };
+    let (mut d1, mut d2) = (1e9f32, 1e9f32);
+    let (mut c1, mut c2) = (glam::IVec3::ZERO, glam::IVec3::ZERO);
+    let (mut o1, mut o2) = (V3::ZERO, V3::ZERO);
+    for z in -1..=1 {
+        for y in -1..=1 {
+            for x in -1..=1 {
+                let o = glam::IVec3::new(x, y, z);
+                let pt = pt_of(o);
+                let d = cpu_vdist(pt - f, metric);
+                if d < d1 {
+                    (d2, c2, o2) = (d1, c1, o1);
+                    (d1, c1, o1) = (d, o, pt);
+                } else if d < d2 {
+                    (d2, c2, o2) = (d, o, pt);
                 }
             }
         }
     }
-    md
+    if feature == 2 {
+        let mut md = 1e9f32;
+        for z in -1..=1 {
+            for y in -1..=1 {
+                for x in -1..=1 {
+                    let o = glam::IVec3::new(x, y, z);
+                    if o == c1 {
+                        continue;
+                    }
+                    let pt = pt_of(o);
+                    let pd = pt - o1;
+                    let l = pd.length();
+                    if l < 1e-6 {
+                        continue;
+                    }
+                    md = md.min(((o1 + pt) * 0.5 - f).dot(pd / l));
+                }
+            }
+        }
+        return (V3::ZERO, md, V3::ZERO);
+    }
+    if feature == 1 {
+        return (h_of(c2), d2, (cell + o2) / scale);
+    }
+    (h_of(c1), d1, (cell + o1) / scale)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cpu_wave(p0: V3, scale: f32, distortion: f32, detail: f32, dscale: f32, drough: f32, phase: f32, kind: u32, dir: u32, profile: u32) -> f32 {
+    use std::f32::consts::PI;
+    let p = (p0 * scale + V3::splat(0.000001)) * 0.999999;
+    let mut n = if kind == 0 {
+        match dir {
+            0 => p.x * 20.0,
+            1 => p.y * 20.0,
+            2 => p.z * 20.0,
+            _ => (p.x + p.y + p.z) * 10.0,
+        }
+    } else {
+        let mut rp = p;
+        match dir {
+            0 => rp.x = 0.0,
+            1 => rp.y = 0.0,
+            2 => rp.z = 0.0,
+            _ => {}
+        }
+        rp.length() * 20.0
+    };
+    n += phase;
+    if distortion != 0.0 {
+        n += distortion * (cpu_fbm(p * dscale, detail, drough, 2.0) * 2.0 - 1.0);
+    }
+    match profile {
+        1 => {
+            let q = n / (2.0 * PI);
+            q - q.floor()
+        }
+        2 => {
+            let q = n / (2.0 * PI);
+            (q - (q + 0.5).floor()).abs() * 2.0
+        }
+        _ => 0.5 + 0.5 * (n - PI * 0.5).sin(),
+    }
+}
+
+/// Index of a string parameter in `names` (aliases resolved), as the GPU codegen's `enm`; unknown names give `def`.
+fn cpu_enum(obj: &serde_json::Map<String, Value>, key: &str, names: &[&str], aliases: &[(&str, &str)], def: u32) -> u32 {
+    let Some(s) = obj.get(key).and_then(|v| v.as_str()) else { return def };
+    let s = aliases.iter().find(|a| a.0 == s).map(|a| a.1).unwrap_or(s);
+    names.iter().position(|x| *x == s).map(|i| i as u32).unwrap_or(def)
 }
 
 fn eval_node_cpu(
@@ -1327,15 +1459,11 @@ fn eval_node_cpu(
             }
         }
         "combine" => {
-            let x = eval_in("x", CpuVal::F(0.0), cache)
-                .or_else(|_| eval_in("r", CpuVal::F(0.0), cache))?
-                .as_f();
-            let y = eval_in("y", CpuVal::F(0.0), cache)
-                .or_else(|_| eval_in("g", CpuVal::F(0.0), cache))?
-                .as_f();
-            let z = eval_in("z", CpuVal::F(0.0), cache)
-                .or_else(|_| eval_in("b", CpuVal::F(0.0), cache))?
-                .as_f();
+            // `x`/`y`/`z`, or the color names `r`/`g`/`b`
+            let key = |a: &'static str, b: &'static str| if obj.contains_key(a) { a } else { b };
+            let x = eval_in(key("x", "r"), CpuVal::F(0.0), cache)?.as_f();
+            let y = eval_in(key("y", "g"), CpuVal::F(0.0), cache)?.as_f();
+            let z = eval_in(key("z", "b"), CpuVal::F(0.0), cache)?.as_f();
             CpuVal::V(glam::Vec3::new(x, y, z))
         }
         "clamp" => {
@@ -1440,42 +1568,55 @@ fn eval_node_cpu(
             let scale = eval_in("scale", CpuVal::F(5.0), cache)?.as_f();
             let detail = eval_in("detail", CpuVal::F(2.0), cache)?.as_f();
             let rough = eval_in("roughness", CpuVal::F(0.5), cache)?.as_f();
+            let dist = eval_in("distortion", CpuVal::F(0.0), cache)?.as_f();
             let lac = eval_in("lacunarity", CpuVal::F(2.0), cache)?.as_f();
-            let v = cpu_fbm(vec, scale, detail, rough, lac);
-            if out_sock == Some("color") {
-                CpuVal::V(glam::Vec3::new(
-                    v,
-                    cpu_fbm(vec + glam::Vec3::splat(17.3), scale, detail, rough, lac),
-                    cpu_fbm(vec + glam::Vec3::splat(31.7), scale, detail, rough, lac),
-                ))
-            } else {
-                CpuVal::F(v)
-            }
+            let (c, f) = cpu_noise(vec, scale, detail, rough, dist, lac);
+            if out_sock == Some("color") { CpuVal::V(c) } else { CpuVal::F(f) }
+        }
+        "white_noise" => {
+            let vec = eval_in("vector", CpuVal::V(ctx.gen), cache)?.as_v();
+            let h = cpu_h01(glam::UVec3::new(vec.x.to_bits(), vec.y.to_bits(), vec.z.to_bits()));
+            if out_sock == Some("color") { CpuVal::V(h) } else { CpuVal::F(h.x) }
         }
         "voronoi" => {
             let vec = eval_in("vector", CpuVal::V(ctx.gen), cache)?.as_v();
             let scale = eval_in("scale", CpuVal::F(5.0), cache)?.as_f();
             let rand = eval_in("randomness", CpuVal::F(1.0), cache)?.as_f();
-            CpuVal::F(cpu_voronoi(vec, scale, rand))
+            let metric = cpu_enum(obj, "metric", &["euclidean", "manhattan", "chebyshev"], &[], 0);
+            let feature = cpu_enum(obj, "feature", &["f1", "f2", "distance_to_edge"], &[("edge", "distance_to_edge")], 0);
+            let (c, d, pos) = cpu_voronoi(vec, scale, rand, metric, feature);
+            match out_sock {
+                Some("color") => CpuVal::V(c),
+                Some("position") => CpuVal::V(pos),
+                _ => CpuVal::F(d),
+            }
         }
         "checker" => {
             let vec = eval_in("vector", CpuVal::V(ctx.gen), cache)?.as_v();
             let scale = eval_in("scale", CpuVal::F(5.0), cache)?.as_f();
-            let q = (vec * scale).floor();
-            let par = ((q.x as i32 + q.y as i32 + q.z as i32).rem_euclid(2)) as f32;
-            if out_sock == Some("color") {
-                let c1 = eval_in("color1", CpuVal::V(glam::Vec3::splat(0.8)), cache)?.as_v();
-                let c2 = eval_in("color2", CpuVal::V(glam::Vec3::splat(0.2)), cache)?.as_v();
-                CpuVal::V(if par < 0.5 { c1 } else { c2 })
+            let q = ((vec * scale + V3::splat(0.000001)) * 0.999999).floor();
+            let odd = ((q.x as i32) & 1) ^ ((q.y as i32) & 1) ^ ((q.z as i32) & 1) != 0;
+            if out_sock == Some("fac") {
+                CpuVal::F(if odd { 1.0 } else { 0.0 })
             } else {
-                CpuVal::F(par)
+                let c1 = eval_in("color1", CpuVal::V(V3::splat(0.8)), cache)?.as_v();
+                let c2 = eval_in("color2", CpuVal::V(V3::splat(0.2)), cache)?.as_v();
+                CpuVal::V(if odd { c1 } else { c2 })
             }
         }
         "wave" => {
             let vec = eval_in("vector", CpuVal::V(ctx.gen), cache)?.as_v();
             let scale = eval_in("scale", CpuVal::F(5.0), cache)?.as_f();
-            let f = 0.5 + 0.5 * (vec.x * scale * std::f32::consts::TAU).sin();
-            CpuVal::F(f)
+            let dist = eval_in("distortion", CpuVal::F(0.0), cache)?.as_f();
+            let detail = eval_in("detail", CpuVal::F(2.0), cache)?.as_f();
+            let dscale = eval_in("detail_scale", CpuVal::F(1.0), cache)?.as_f();
+            let drough = eval_in("detail_roughness", CpuVal::F(0.5), cache)?.as_f();
+            let phase = eval_in("phase", CpuVal::F(0.0), cache)?.as_f();
+            let w = cpu_enum(obj, "wave", &["bands", "rings"], &[], 0);
+            let d = cpu_enum(obj, "direction", &["x", "y", "z", "diagonal"], &[("spherical", "diagonal")], if w == 1 { 3 } else { 0 });
+            let pr = cpu_enum(obj, "profile", &["sin", "saw", "tri"], &[("sine", "sin"), ("triangle", "tri")], 0);
+            let v = cpu_wave(vec, scale, dist, detail, dscale, drough, phase, w, d, pr);
+            if out_sock == Some("fac") { CpuVal::F(v) } else { CpuVal::V(V3::splat(v)) }
         }
         "fresnel" => CpuVal::F(0.04),
         _ => CpuVal::F(0.5),
@@ -1697,6 +1838,24 @@ mod tests {
         let c = compile(&[(&names[0], &m)], &Anim::new()).unwrap();
         assert_eq!(c.graphs["x"].sets & 128, 128);
         validate(&c.wgsl);
+    }
+
+    #[test]
+    fn cpu_hash_is_the_shaders_pcg3d() {
+        // reference from an independent implementation of nl_pcg3 (src/shaders/nodes_lib.wgsl)
+        let h = cpu_pcg3(glam::UVec3::new(1, 2, (-3i32) as u32));
+        assert_eq!((h.x, h.y, h.z), (4082833386, 3938954722, 2756352576));
+        let v = cpu_fbm(glam::Vec3::new(0.3, 1.7, -2.2), 3.5, 0.5, 2.0);
+        assert!((0.0..=1.0).contains(&v));
+    }
+
+    #[test]
+    fn cpu_combine_reads_rgb_names() {
+        let m = mat(r#"{"base": [0.5, 0.5, 0.5]}"#);
+        let nodes: BTreeMap<String, Value> = serde_json::from_str(r#"{"c": {"type": "combine", "r": 0.9, "g": 0.2, "b": 0.1}}"#).unwrap();
+        let out: BTreeMap<String, Value> = serde_json::from_str(r#"{"base": "c"}"#).unwrap();
+        let o = eval_graph_cpu(&nodes, &out, &m, &EvalCtx::default()).unwrap();
+        assert!((o.base[0] - 0.9).abs() < 1e-6 && (o.base[1] - 0.2).abs() < 1e-6 && (o.base[2] - 0.1).abs() < 1e-6, "{:?}", o.base);
     }
 
     #[test]

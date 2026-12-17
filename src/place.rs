@@ -71,7 +71,7 @@ fn local_aabb_prim(prim: &Prim, base_dir: &Path) -> Option<(Vec3, Vec3)> {
         Prim::Rock { radius, .. } => Some((Vec3::splat(-*radius), Vec3::splat(*radius))),
         Prim::Limb { points, k, .. } => crate::mesh_ops::limb_bounds(points, *k),
         Prim::SdfBlend { items, k, .. } => crate::mesh_ops::sdf_blend_bounds(items, *k),
-        Prim::Inline(m) => {
+        Prim::Inline { mesh: m, .. } => {
             if m.pos.is_empty() {
                 None
             } else {

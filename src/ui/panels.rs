@@ -321,7 +321,8 @@ fn show_params_controls(ui: &mut Ui, state: &mut PanelsState, doc: &mut SceneDoc
                         egui::Slider::new(&mut value, range.0..=range.1).max_decimals(4)
                     };
                     let resp = ui.add(slider);
-                    if resp.drag_started() {
+                    // one undo step per drag, and one per click or typed value (those change without a drag)
+                    if resp.drag_started() || (resp.changed() && !resp.dragged()) {
                         push_undo = true;
                     }
                     if resp.dragged() {
@@ -334,7 +335,8 @@ fn show_params_controls(ui: &mut Ui, state: &mut PanelsState, doc: &mut SceneDoc
                         delete_key = Some(entry.name.clone());
                     }
                 });
-                if changed {
+                // a drag's first frame may not move the value yet: still take its undo snapshot then
+                if changed || push_undo {
                     doc.set_param_scalar(&entry.name, value, is_int, push_undo);
                 }
                 if !dragging {
@@ -362,8 +364,8 @@ fn show_params_controls(ui: &mut Ui, state: &mut PanelsState, doc: &mut SceneDoc
                             ui.colored_label(theme::TEXT_MUTED, format!("[{idx}]"));
                         }
                         let resp = ui.add(egui::DragValue::new(val).speed(0.05).max_decimals(4));
-                        let push_undo = resp.drag_started();
-                        if resp.changed() {
+                        let push_undo = resp.drag_started() || (resp.changed() && !resp.dragged());
+                        if resp.changed() || push_undo {
                             doc.set_param_vec_elem(&entry.name, idx, *val, push_undo);
                         }
                     }

@@ -677,7 +677,7 @@ fn prim_to_local_mesh(prim: &crate::scene::Prim, loc: [f32; 3], rot: [f32; 3], s
         Prim::Rock { radius, seed, detail, fractures } => crate::geom::make_rock(*radius, *seed, *detail, *fractures),
         Prim::Limb { points, k, res, smooth } => crate::mesh_ops::make_limb_mesh(points, *k, *res, *smooth).to_meshdata(),
         Prim::SdfBlend { items, k, res, max_tris, smooth } => crate::mesh_ops::make_sdf_blend_mesh(items, *k, *res, *max_tris, *smooth).to_meshdata(),
-        Prim::Inline(m) => m.to_meshdata(),
+        Prim::Inline { mesh: m, .. } => m.to_meshdata(),
         Prim::QuadSphere { r, segs } => crate::geom::make_quad_sphere(*r, *segs),
         Prim::Patch { curves, u, v } => crate::patch::make_patch(curves, *u, *v)?,
         Prim::Raw { path } => crate::geom::load_raw(path)?,

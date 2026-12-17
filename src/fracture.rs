@@ -82,7 +82,11 @@ pub struct FractureResult {
 struct ClipPoly {
     verts: Vec<DVec3>,
     is_cut: bool,
+    /// normal of the cut plane, oriented from the lower to the higher site index of the pair that made it, so
+    /// both shards of an interface see the same vector
     cut_normal: DVec3,
+    /// seed shared by the two shards of an interface (relief must match on both sides)
+    cut_seed: u32,
 }
 
 fn rng_f32(seed: u32, idx: u32) -> f32 {
@@ -118,6 +122,7 @@ fn mesh_to_clip_polys(m: &Mesh) -> Vec<ClipPoly> {
             verts,
             is_cut: false,
             cut_normal: DVec3::ZERO,
+            cut_seed: 0,
         });
     }
     out
@@ -125,7 +130,7 @@ fn mesh_to_clip_polys(m: &Mesh) -> Vec<ClipPoly> {
 
 /// Clips a closed polygon soup against the half-space `n · x <= d` and closes the cut
 /// plane with oriented cap polygon(s). Returns `(clipped_polys, did_clip)`.
-fn clip_polys_halfspace(polys: &[ClipPoly], n: DVec3, d: f64) -> (Vec<ClipPoly>, bool) {
+fn clip_polys_halfspace(polys: &[ClipPoly], n: DVec3, d: f64, canon: DVec3, cut_seed: u32) -> (Vec<ClipPoly>, bool) {
     const EPS: f64 = 1e-7;
     let mut out: Vec<ClipPoly> = Vec::with_capacity(polys.len() + 1);
     let mut cap_edges: Vec<(DVec3, DVec3)> = Vec::new();
@@ -190,6 +195,7 @@ fn clip_polys_halfspace(polys: &[ClipPoly], n: DVec3, d: f64) -> (Vec<ClipPoly>,
                 verts: clean,
                 is_cut: poly.is_cut,
                 cut_normal: poly.cut_normal,
+                cut_seed: poly.cut_seed,
             });
         }
         if let (Some(pe), Some(px)) = (p_enter, p_exit) {
@@ -222,7 +228,8 @@ fn clip_polys_halfspace(polys: &[ClipPoly], n: DVec3, d: f64) -> (Vec<ClipPoly>,
                     out.push(ClipPoly {
                         verts,
                         is_cut: true,
-                        cut_normal: n,
+                        cut_normal: canon,
+                        cut_seed,
                     });
                     added_cap = true;
                 }
@@ -254,7 +261,8 @@ fn clip_polys_halfspace(polys: &[ClipPoly], n: DVec3, d: f64) -> (Vec<ClipPoly>,
                 out.push(ClipPoly {
                     verts: unique,
                     is_cut: true,
-                    cut_normal: n,
+                    cut_normal: canon,
+                    cut_seed,
                 });
             }
         }
@@ -323,7 +331,7 @@ fn chain_cap_loops(edges: &[(DVec3, DVec3)]) -> Vec<Vec<DVec3>> {
 
 /// Converts clipped polygons into a welded `Mesh`, optionally applying deterministic interior
 /// relief displacement on cut faces (vanishing at exterior seams so watertightness is preserved).
-fn build_shard_mesh(polys: &[ClipPoly], relief: f32, seed: u32) -> Mesh {
+fn build_shard_mesh(polys: &[ClipPoly], relief: f32) -> Mesh {
     let mut m = Mesh::default();
     let mut vmap: HashMap<[i64; 3], u32> = HashMap::new();
     let quant = |p: DVec3| -> [i64; 3] {
@@ -350,7 +358,7 @@ fn build_shard_mesh(polys: &[ClipPoly], relief: f32, seed: u32) -> Mesh {
         if poly.is_cut && relief.abs() > 1e-6 && poly.verts.len() >= 3 {
             // Subdivide cut polygon with a displaced center vertex so boundary stays watertight
             let center = poly.verts.iter().copied().sum::<DVec3>() / poly.verts.len() as f64;
-            let disp = poly.cut_normal * (relief as f64 * noise3_det(center, seed));
+            let disp = poly.cut_normal * (relief as f64 * noise3_det(center, poly.cut_seed));
             let c_pos = center + disp;
             let cv = get_or_add(&mut m, c_pos);
             let ring: Vec<u32> = poly.verts.iter().map(|&p| get_or_add(&mut m, p)).collect();
@@ -471,7 +479,10 @@ pub fn voronoi_fracture_mesh(mesh: &Mesh, spec: &FractureSpec) -> Result<Fractur
             let n = diff / len;
             let mid = ((si + sj) * 0.5).as_dvec3();
             let d = n.dot(mid);
-            let (next_cell, did_clip) = clip_polys_halfspace(&cell, n, d);
+            let canon = if i < j { n } else { -n };
+            let (lo_i, hi_i) = (i.min(j) as u32, i.max(j) as u32);
+            let cut_seed = spec.seed ^ lo_i.wrapping_mul(0x9E37_79B9) ^ hi_i.wrapping_mul(0x85EB_CA6B);
+            let (next_cell, did_clip) = clip_polys_halfspace(&cell, n, d, canon, cut_seed);
             cell = next_cell;
             if did_clip {
                 clipped_by.push((j, mid.as_vec3()));
@@ -483,7 +494,7 @@ pub fn voronoi_fracture_mesh(mesh: &Mesh, spec: &FractureSpec) -> Result<Fractur
         if cell.len() < 4 {
             continue;
         }
-        let mut sm = build_shard_mesh(&cell, spec.relief, spec.seed.wrapping_add(i as u32 * 97));
+        let mut sm = build_shard_mesh(&cell, spec.relief);
         if sm.faces.len() < 4 {
             continue;
         }
@@ -539,6 +550,24 @@ pub fn voronoi_fracture_mesh(mesh: &Mesh, spec: &FractureSpec) -> Result<Fractur
     Ok(FractureResult { shards, links })
 }
 
+/// World matrix of object `i`, following its parent chain.
+fn object_world(sc: &crate::scene::Scene, i: usize) -> glam::Mat4 {
+    let mut m = glam::Mat4::IDENTITY;
+    let mut cur = Some(i);
+    let mut guard = 0;
+    while let Some(k) = cur {
+        let Some(o) = sc.objects.get(k) else { break };
+        let r = glam::Quat::from_euler(glam::EulerRot::ZYX, o.rot[2], o.rot[1], o.rot[0]);
+        m = glam::Mat4::from_scale_rotation_translation(Vec3::from(o.scale), r, Vec3::from(o.loc)) * m;
+        cur = o.parent;
+        guard += 1;
+        if guard > 256 {
+            break;
+        }
+    }
+    m
+}
+
 /// Expands any `Object` with `fracture: Some(...)` in `sc` into watertight rigid shard objects
 /// plus optional breakable `fixed` joints connecting neighboring shards.
 pub fn expand_fractures(sc: &mut crate::scene::Scene, base_dir: &std::path::Path) -> Result<()> {
@@ -584,7 +613,7 @@ pub fn expand_fractures(sc: &mut crate::scene::Scene, base_dir: &std::path::Path
             Prim::Rock { radius, seed, detail, fractures } => crate::geom::make_rock(*radius, *seed, *detail, *fractures),
             Prim::Limb { points, k, res, smooth } => crate::mesh_ops::make_limb_mesh(points, *k, *res, *smooth).to_meshdata(),
             Prim::SdfBlend { items, k, res, max_tris, smooth } => crate::mesh_ops::make_sdf_blend_mesh(items, *k, *res, *max_tris, *smooth).to_meshdata(),
-            Prim::Inline(m) => m.to_meshdata(),
+            Prim::Inline { mesh: m, .. } => m.to_meshdata(),
             Prim::Raw { path } => crate::geom::load_raw(&resolve(path))?,
             p => match p.file() {
                 Some((path, fmt, up)) => crate::import::load(&resolve(path), fmt, up)?.mesh.to_meshdata(),
@@ -615,10 +644,15 @@ pub fn expand_fractures(sc: &mut crate::scene::Scene, base_dir: &std::path::Path
         let orig_mass = orig.rigid.as_ref().map(|b| b.mass).unwrap_or(1.0);
         let orig_rot = glam::Quat::from_euler(glam::EulerRot::ZYX, orig.rot[2], orig.rot[1], orig.rot[0]);
         let orig_loc = Vec3::from(orig.loc);
+        let parent_w = orig.parent.map(|p| object_world(sc, p)).unwrap_or(glam::Mat4::IDENTITY);
+        let (_, parent_rot, _) = parent_w.to_scale_rotation_translation();
+        let (rz, ry, rx) = (parent_rot * orig_rot).to_euler(glam::EulerRot::ZYX);
+        let shard_rot = [rx, ry, rz];
 
         let shard_start_idx = base_count + new_objs.len();
         for (si, shard) in frac.shards.iter().enumerate() {
-            let world_center = orig_loc + orig_rot * shard.center;
+            // shards are rigid bodies, which take no parent: place them in world space
+            let world_center = parent_w.transform_point3(orig_loc + orig_rot * shard.center);
             let mut body = orig.rigid.clone().unwrap_or(Body {
                 kind: "active".into(),
                 size: None,
@@ -637,12 +671,14 @@ pub fn expand_fractures(sc: &mut crate::scene::Scene, base_dir: &std::path::Path
             body.size = None;
             body.radius = None;
             body.center = None;
-            let shard_mat = mat.clone().or_else(|| spec.material.clone());
+            // the object's material on the outside; `fracture.material` (else the same material) on the cut faces
+            let shard_mat = mat.clone();
+            let inner_mat = spec.material.clone().or_else(|| mat.clone());
             new_objs.push(Object {
                 name: format!("{}_shard_{si}", orig.name),
                 parent: None,
                 loc: world_center.to_array(),
-                rot: orig.rot,
+                rot: shard_rot,
                 scale: [1.0, 1.0, 1.0],
                 hide: false,
                 rigid: Some(body),
@@ -655,7 +691,7 @@ pub fn expand_fractures(sc: &mut crate::scene::Scene, base_dir: &std::path::Path
                 split: None,
                 fracture: None,
                 kind: Kind::Mesh {
-                    mesh: Prim::Inline(Box::new(shard.mesh.clone())),
+                    mesh: Prim::Inline { mesh: Box::new(shard.mesh.clone()), inner_mat },
                     mat: shard_mat,
                     modifiers: Vec::new(),
                 },
@@ -772,5 +808,64 @@ mod tests {
             .collect();
         let smoke = crate::sim::simulate_smoke_with_events([2.0, 2.0, 2.0], 12, 10, 2.0, 0.15, &inj);
         assert!(smoke.total_density > 5.0 && smoke.mesh.faces.len() > 10);
+    }
+
+    #[test]
+    fn heavy_resting_bodies_neither_break_nor_report_impacts() {
+        let mut sc: crate::scene::Scene = serde_json::from_str(r#"{
+            "width": 64, "height": 64, "fps": 24,
+            "objects": [
+                {"name": "floor", "kind": "mesh", "mesh": {"prim": "plane", "size": [10, 10]}, "loc": [0, 0, 0], "rigid": {"type": "passive"}},
+                {"name": "wall", "kind": "mesh", "mesh": {"prim": "box", "size": [1.0, 0.4, 1.0]}, "loc": [0, 0, 0.5],
+                 "rigid": {"type": "active", "mass": 60.0},
+                 "fracture": {"count": 6, "seed": 7, "break_impulse": 2.0}},
+                {"name": "crate", "kind": "mesh", "mesh": {"prim": "box", "size": [0.5, 0.5, 0.5]}, "loc": [3, 0, 0.25],
+                 "rigid": {"type": "active", "mass": 20.0}}
+            ]
+        }"#).unwrap();
+        expand_fractures(&mut sc, std::path::Path::new(".")).unwrap();
+        let frames: Vec<crate::scene::Frame> = (0..=48).map(|f| crate::scene::Frame { f, ..Default::default() }).collect();
+        let sim = crate::physics::simulate(&sc, &frames).unwrap();
+        let breaks = sim.events.iter().filter(|e| e.kind == crate::physics::PhysicsEventKind::Break).count();
+        assert_eq!(breaks, 0, "a resting wall must not break under its own weight: {:?}", sim.events);
+        let crate_hits: Vec<i64> = sim
+            .events
+            .iter()
+            .filter(|e| e.kind == crate::physics::PhysicsEventKind::Impact && (e.name_a == "crate" || e.name_b == "crate"))
+            .map(|e| e.frame)
+            .collect();
+        assert!(crate_hits.is_empty(), "a crate resting on the floor is not an impact: frames {crate_hits:?}");
+    }
+
+    #[test]
+    fn relief_matches_on_both_sides_of_each_cut() {
+        let bx = Mesh::from_meshdata(&crate::geom::make_box([1.0, 1.0, 1.0]));
+        let spec = FractureSpec { count: 8, seed: 3, relief: 0.08, ..Default::default() };
+        let res = voronoi_fracture_mesh(&bx, &spec).unwrap();
+        let total: f32 = res.shards.iter().map(|s| s.volume).sum();
+        // matching relief only moves volume between neighbours: the shards still fill the cube exactly
+        assert!((total - 1.0).abs() < 0.01, "relief must not open gaps or overlaps between shards: total volume {total}");
+    }
+
+    #[test]
+    fn shards_keep_the_parent_placement_and_get_the_interior_material() {
+        let mut sc: crate::scene::Scene = serde_json::from_str(r#"{
+            "width": 64, "height": 64, "fps": 24,
+            "objects": [
+                {"name": "base", "kind": "empty", "loc": [10, 0, 0]},
+                {"name": "vase", "kind": "mesh", "mesh": {"prim": "box", "size": [0.5, 0.5, 0.5]}, "mat": "clay", "parent": 0, "loc": [0, 0, 1],
+                 "fracture": {"count": 4, "seed": 1, "material": "inner"}}
+            ]
+        }"#).unwrap();
+        expand_fractures(&mut sc, std::path::Path::new(".")).unwrap();
+        let shards: Vec<&crate::scene::Object> = sc.objects.iter().filter(|o| o.name.starts_with("vase_shard_")).collect();
+        assert_eq!(shards.len(), 4);
+        for o in shards {
+            assert!(o.loc[0] > 9.5 && o.loc[0] < 10.5 && o.loc[2] > 0.5, "shard placed in world space under the parent: {:?}", o.loc);
+            let crate::scene::Kind::Mesh { mesh: crate::scene::Prim::Inline { mesh: m, inner_mat: inner }, mat, .. } = &o.kind else { panic!("inline shard") };
+            assert_eq!(mat.as_deref(), Some("clay"));
+            assert_eq!(inner.as_deref(), Some("inner"));
+            assert!(m.mat_slots().contains(&1), "cut faces are in material slot 1");
+        }
     }
 }

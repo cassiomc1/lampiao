@@ -387,27 +387,10 @@ impl World {
             }
         }
         // an event-triggered smoke mesh is the cloud after its events: hide it until the first matching one
-        let mut reveal_at: Vec<(usize, i64, bool)> = Vec::new();
-        for (i, o) in sc.objects.iter().enumerate() {
-            let Kind::Mesh { modifiers, .. } = &o.kind else { continue };
-            for m in modifiers {
-                if let crate::modifiers::Modifier::Smoke { on_impact, on_break, source_object, min_impulse, .. } = m {
-                    if *on_impact || *on_break {
-                        let first = sim
-                            .as_ref()
-                            .and_then(|s| {
-                                s.events
-                                    .iter()
-                                    .filter(|ev| crate::particles::event_matches_filter(ev, *on_impact, *on_break, source_object.as_deref(), *min_impulse))
-                                    .map(|ev| ev.frame)
-                                    .min()
-                            })
-                            .unwrap_or(i64::MAX);
-                        reveal_at.push((i, first, o.hide));
-                        vis_key[i].push_str(&format!("|evt{i}"));
-                    }
-                }
-            }
+        let reveal_at: Vec<(usize, i64, bool)> =
+            event_reveal_frames(&sc, sim.as_ref()).into_iter().map(|(i, first)| (i, first, sc.objects[i].hide)).collect();
+        for &(i, _, _) in &reveal_at {
+            vis_key[i].push_str(&format!("|evt{i}"));
         }
         let drivers = crate::drivers::compile(&sc)?;
         for d in &drivers {
@@ -2035,6 +2018,35 @@ fn placements(grid: [u32; 3], spacing: [f32; 3], jitter: f32, spin: f32, seed: u
     out
 }
 
+/// Objects shown only from an event on: a mesh with an `on_impact`/`on_break` smoke modifier, and the frame of its first
+/// matching physics event (`i64::MAX` when none matches, so it stays hidden).
+fn event_reveal_frames(sc: &Scene, sim: Option<&crate::physics::Sim>) -> Vec<(usize, i64)> {
+    let mut out = Vec::new();
+    for (i, o) in sc.objects.iter().enumerate() {
+        let Kind::Mesh { modifiers, .. } = &o.kind else { continue };
+        let first = modifiers
+            .iter()
+            .filter_map(|m| match m {
+                crate::modifiers::Modifier::Smoke { on_impact, on_break, source_object, min_impulse, .. } if *on_impact || *on_break => Some(
+                    sim.and_then(|s| {
+                        s.events
+                            .iter()
+                            .filter(|ev| crate::particles::event_matches_filter(ev, *on_impact, *on_break, source_object.as_deref(), *min_impulse))
+                            .map(|ev| ev.frame)
+                            .min()
+                    })
+                    .unwrap_or(i64::MAX),
+                ),
+                _ => None,
+            })
+            .min();
+        if let Some(f) = first {
+            out.push((i, f));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2044,18 +2056,31 @@ mod tests {
         Mat4::perspective_infinite_reverse_rh(0.8, 1.5, 0.02) * Mat4::look_at_rh(eye, tgt, Vec3::Z)
     }
 
+    const BALL_AND_DUST: &str = r#"{"width": 32, "height": 32, "fps": 24,
+        "objects": [
+          {"name": "floor", "kind": "mesh", "mesh": {"prim": "plane", "size": [10, 10]}, "rigid": {"type": "passive"}},
+          {"name": "ball", "kind": "mesh", "mesh": {"prim": "sphere", "r": 0.2}, "loc": [0, 0, 1.5], "rigid": {"type": "active", "mass": 5.0}},
+          {"name": "dust", "kind": "mesh", "mesh": {"prim": "box", "size": [1, 1, 1]}, "loc": [0, 0, 0.5],
+           "modifiers": [{"type": "smoke", "size": [2, 2, 2], "res": 12, "steps": 20, "on_impact": true, "source_object": "ball"}]}
+        ]}"#;
+
     #[test]
+    fn event_smoke_is_revealed_at_the_first_matching_impact() {
+        let sc: Scene = serde_json::from_str(BALL_AND_DUST).unwrap();
+        let frames: Vec<Frame> = (0..=24).map(|f| Frame { f, ..Default::default() }).collect();
+        let sim = crate::physics::simulate(&sc, &frames).unwrap();
+        let first = sim.events.iter().filter(|e| e.kind == crate::physics::PhysicsEventKind::Impact).map(|e| e.frame).min();
+        let first = first.expect("the falling ball hits the floor");
+        assert!(first > 0, "the impact happens after the start: {first}");
+        assert_eq!(event_reveal_frames(&sc, Some(&sim)), vec![(2, first)]);
+        assert_eq!(event_reveal_frames(&sc, None), vec![(2, i64::MAX)], "no simulation: no event, stays hidden");
+    }
+
+    /// Needs a GPU: `cargo test --release -- --ignored`.
+    #[test]
+    #[ignore]
     fn event_triggered_smoke_stays_hidden_until_its_first_impact() {
-        let sc: Scene = serde_json::from_str(
-            r#"{"width": 32, "height": 32, "fps": 24,
-                "objects": [
-                  {"name": "floor", "kind": "mesh", "mesh": {"prim": "plane", "size": [10, 10]}, "rigid": {"type": "passive"}},
-                  {"name": "ball", "kind": "mesh", "mesh": {"prim": "sphere", "r": 0.2}, "loc": [0, 0, 1.5], "rigid": {"type": "active", "mass": 5.0}},
-                  {"name": "dust", "kind": "mesh", "mesh": {"prim": "box", "size": [1, 1, 1]}, "loc": [0, 0, 0.5],
-                   "modifiers": [{"type": "smoke", "size": [2, 2, 2], "res": 12, "steps": 20, "on_impact": true, "source_object": "ball"}]}
-                ]}"#,
-        )
-        .unwrap();
+        let sc: Scene = serde_json::from_str(BALL_AND_DUST).unwrap();
         let frames: Vec<Frame> = (0..=24).map(|f| Frame { f, ..Default::default() }).collect();
         let mut w = World::load_opts(sc, &frames, std::path::Path::new("."), true).unwrap();
         let first = w.sim.as_ref().unwrap().events.iter().filter(|e| e.kind == crate::physics::PhysicsEventKind::Impact).map(|e| e.frame).min();

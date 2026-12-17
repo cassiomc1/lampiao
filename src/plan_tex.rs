@@ -161,10 +161,15 @@ fn plain(key: String, label: &str, mat: Value, density: Option<f64>) -> Finish {
 pub fn finish(spec: &str) -> Result<Finish> {
     let raw = spec.trim();
     // image:<file>[@tile_m]: a texture image (a photo, or one made by an image model), tiled every tile_m meters
-    if raw.len() > 6 && raw[..6].eq_ignore_ascii_case("image:") {
-        let rest = raw[6..].trim();
+    // `get` instead of slicing: a non-ASCII finish name may have no char boundary at byte 6 (pt-ok: "tijolão")
+    if let Some(rest) = raw.get(..6).filter(|p| p.eq_ignore_ascii_case("image:")).map(|_| raw[6..].trim()) {
         let (path, tile) = match rest.rsplit_once('@') {
-            Some((p, t)) => (p.trim(), t.trim().parse::<f64>().map_err(|_| anyhow::anyhow!("finish \"{raw}\": the tile size after @ must be meters, e.g. image:marble.jpg@1.5"))?),
+            Some((p, t)) => match t.trim().parse::<f64>() {
+                Ok(tile) => (p.trim(), tile),
+                // "foto@2x.png": the @ belongs to the file name
+                Err(_) if std::path::Path::new(t.trim()).extension().is_some() => (rest, 1.0),
+                Err(_) => bail!("finish \"{raw}\": the tile size after @ must be meters, e.g. image:marble.jpg@1.5"),
+            },
             None => (rest, 1.0),
         };
         if path.is_empty() || !(tile > 0.0) {
@@ -530,6 +535,10 @@ mod tests {
         assert_eq!(f.tile_m, [2.4, 2.4]);
         assert!(f.key.starts_with("img_my_marble_"));
         assert!(finish("image:x.png@big").is_err());
+        assert!(matches!(&finish("image:foto@2x.png").unwrap().tex, Some(Tex::Image(p)) if p == "foto@2x.png"));
+        // non-ASCII finish names are an ordinary error or finish, never a panic
+        let _ = finish("tijolão"); // pt-ok
+        let _ = finish("cinzaé"); // pt-ok
         let dir = std::env::temp_dir().join(format!("lampiao_imgfin_{}", std::process::id()));
         std::fs::create_dir_all(dir.join("tex")).unwrap();
         let px: Vec<u8> = (0..16u32 * 16).flat_map(|i| [(i % 256) as u8, 40, 200]).collect();

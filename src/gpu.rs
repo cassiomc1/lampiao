@@ -66,6 +66,8 @@ pub struct MatU {
     pub p3: [f32; 4],
     /// Principled BSDF: [spec_tint.rgb, thin_film_nm]
     pub p4: [f32; 4],
+    /// Weather / surface film: [rain_skin (0..1), rain_skin_scale (m/uv), 0, 0]
+    pub p5: [f32; 4],
 }
 
 #[repr(C)]
@@ -101,6 +103,10 @@ pub struct FrameU {
     pub misc: [f32; 4],
     pub bounce: [f32; 4],
     pub cam_bg: [f32; 4],
+    /// Analytic exponential aerial perspective: [base_z, aerosol_ext, low_ext, low_scale_h]
+    pub air0: [f32; 4],
+    /// Analytic exponential aerial perspective: [horizon_r, horizon_g, horizon_b, aerosol_scale_h]
+    pub air1: [f32; 4],
     /// x: transparent film (Cycles: Film > Transparent)
     pub flags: [f32; 4],
     pub fogs: [FogU; MAX_FOGS],
@@ -988,6 +994,27 @@ impl Gpu {
         self.mats_buf = Some(mb);
     }
 
+    /// Rebind the sky/environment radiance and irradiance textures (e.g. when `world.weather` updates the sky).
+    pub fn update_env(&mut self, env: &crate::tex::Env) {
+        let (Some(mb), Some(ngp_buf)) = (&self.mats_buf, &self.ngp_buf) else { return };
+        self.frame_bind = Some(self.dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("frame"),
+            layout: &self.bgl_frame,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.frame_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: self.lights_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: self.smats_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.shadow_array_view) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.s_cmp) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&env.radiance.view) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&env.irradiance.view) },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&self.s_env) },
+                wgpu::BindGroupEntry { binding: 8, resource: mb.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 9, resource: ngp_buf.as_entire_binding() },
+            ],
+        }));
+    }
+
     fn ensure_targets(&mut self, w: u32, h: u32, ss: u32) {
         if let Some(t) = &self.targets {
             if t.w == w && t.h == h && t.ss == ss {
@@ -1576,8 +1603,8 @@ mod tests {
 
     #[test]
     fn frame_uniform_has_512_bytes_with_the_flags() {
-        assert_eq!(std::mem::size_of::<FrameU>(), 512);
-        assert_eq!(std::mem::size_of::<MatU>(), 208);
+        assert_eq!(std::mem::size_of::<FrameU>(), 544);
+        assert_eq!(std::mem::size_of::<MatU>(), 224);
     }
 
     #[test]

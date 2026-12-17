@@ -72,11 +72,22 @@ const PRESETS: &[(&str, &str, Patch)] = &[
 
 /// The preset names and descriptions, for `lampiao sfx list`.
 pub fn list() -> serde_json::Value {
-    json!(PRESETS.iter().map(|(n, d, p)| json!({"name": n, "use": d, "seconds": p.dur})).collect::<Vec<_>>())
+    let mut items: Vec<serde_json::Value> = PRESETS
+        .iter()
+        .map(|(n, d, p)| json!({"name": n, "use": d, "seconds": p.dur}))
+        .collect();
+    for &n in crate::weather_audio::WEATHER_SFX_NAMES {
+        if let Some((desc, dur, _)) = crate::weather_audio::sfx_preset(n) {
+            items.push(json!({"name": n, "use": desc, "seconds": dur, "stereo": true}));
+        }
+    }
+    json!(items)
 }
 
 pub fn names() -> String {
-    PRESETS.iter().map(|(n, ..)| *n).collect::<Vec<_>>().join("|")
+    let mut all: Vec<&str> = PRESETS.iter().map(|(n, ..)| *n).collect();
+    all.extend_from_slice(crate::weather_audio::WEATHER_SFX_NAMES);
+    all.join("|")
 }
 
 struct Rng(u64);
@@ -106,9 +117,29 @@ fn envelope(shape: Shape, u: f32, dur: f32, decay: f32) -> f32 {
     }
 }
 
+/// Stereo samples at `SAMPLE_RATE`. Supports both standard mono SFX patches and procedural stereo weather presets.
+pub fn render_stereo(name: &str, seed: u32, pitch: f32, duration: Option<f32>) -> Result<Vec<[f32; 2]>> {
+    if let Some((_, default_dur, spec)) = crate::weather_audio::sfx_preset(name) {
+        if !(pitch.is_finite() && (0.25..=4.0).contains(&pitch)) {
+            bail!("sfx: pitch must be within 0.25..4 (got {pitch})");
+        }
+        let dur = duration.unwrap_or(default_dur).clamp(0.05, 600.0);
+        return Ok(crate::weather_audio::render_track(&spec, dur, seed));
+    }
+    let mono = render(name, seed, pitch)?;
+    Ok(mono.into_iter().map(|s| [s, s]).collect())
+}
+
 /// Mono samples at `SAMPLE_RATE`. `pitch` scales every frequency (and shortens/lengthens the sound by the same
 /// factor, like a sampler); `seed` picks another noise.
 pub fn render(name: &str, seed: u32, pitch: f32) -> Result<Vec<f32>> {
+    if let Some((_, default_dur, spec)) = crate::weather_audio::sfx_preset(name) {
+        if !(pitch.is_finite() && (0.25..=4.0).contains(&pitch)) {
+            bail!("sfx: pitch must be within 0.25..4 (got {pitch})");
+        }
+        let st = crate::weather_audio::render_track(&spec, default_dur, seed);
+        return Ok(st.into_iter().map(|s| 0.5 * (s[0] + s[1])).collect());
+    }
     let Some((_, _, patch)) = PRESETS.iter().find(|(n, ..)| *n == name) else {
         bail!("sfx: unknown preset \"{name}\" ({})", names());
     };
@@ -161,10 +192,14 @@ pub fn run_cli(a: &[String]) -> Result<()> {
     let seed: u32 = get("--seed").map(|s| s.parse().with_context(|| format!("--seed {s}"))).transpose()?.unwrap_or(0);
     let pitch: f32 = get("--pitch").map(|s| s.parse().with_context(|| format!("--pitch {s}"))).transpose()?.unwrap_or(1.0);
     let volume: f32 = get("--volume").map(|s| s.parse().with_context(|| format!("--volume {s}"))).transpose()?.unwrap_or(1.0);
-    let mono = render(name, seed, pitch)?;
-    let stereo: Vec<[f32; 2]> = mono.iter().map(|s| [s * volume, s * volume]).collect();
+    let duration: Option<f32> = get("--duration").map(|s| s.parse().with_context(|| format!("--duration {s}"))).transpose()?;
+    let mut stereo = render_stereo(name, seed, pitch, duration)?;
+    for s in &mut stereo {
+        s[0] *= volume;
+        s[1] *= volume;
+    }
     crate::video::write_wav_stereo(std::path::Path::new(&out), SAMPLE_RATE, &stereo)?;
-    eprintln!("{}", json!({"ev": "done", "preset": name, "seconds": mono.len() as f32 / SAMPLE_RATE as f32, "out": out}));
+    eprintln!("{}", json!({"ev": "done", "preset": name, "seconds": stereo.len() as f32 / SAMPLE_RATE as f32, "out": out}));
     Ok(())
 }
 

@@ -100,6 +100,18 @@ pub struct Sky {
     /// sun azimuth in radians around +Z (default 0)
     #[serde(default)]
     pub sun_rotation: f32,
+    /// optional local solar hour in [0, 24); overrides `sun_elevation`/`sun_rotation` via solar ephemeris
+    #[serde(default)]
+    pub hour: Option<f32>,
+    /// day of year [1, 365] when `hour` is set (default 225)
+    #[serde(default = "d_sky_day")]
+    pub day: f32,
+    /// observer latitude in degrees [-90, 90] when `hour` is set (default 39)
+    #[serde(default = "d_sky_lat")]
+    pub latitude: f32,
+    /// clockwise north yaw in degrees when `hour` is set (default 0)
+    #[serde(default)]
+    pub north: f32,
     /// angular diameter of the sun disc in radians (default 0.545°)
     #[serde(default = "d_sun_size")]
     pub sun_size: f32,
@@ -121,15 +133,41 @@ pub struct Sky {
     /// ozone density (default 1)
     #[serde(default = "one")]
     pub ozone: f32,
+    /// optional procedural volumetric cloud deck + cirrus + moon + rainbow + lightning glow
+    #[serde(default)]
+    pub clouds: Option<crate::weather::SkyClouds>,
 }
 fn d_sun_elev() -> f32 { 0.2617994 } // 15°
 fn d_sun_size() -> f32 { 0.0095120 } // 0.545°
+fn d_sky_day() -> f32 { 225.0 }
+fn d_sky_lat() -> f32 { 39.0 }
+
+impl Default for Sky {
+    fn default() -> Self {
+        Self {
+            sun_elevation: d_sun_elev(),
+            sun_rotation: 0.0,
+            hour: None,
+            day: d_sky_day(),
+            latitude: d_sky_lat(),
+            north: 0.0,
+            sun_size: d_sun_size(),
+            sun_intensity: 1.0,
+            sun_disc: true,
+            altitude: 0.0,
+            air: 1.0,
+            dust: 1.0,
+            ozone: 1.0,
+            clouds: None,
+        }
+    }
+}
 
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct World {
     /// equirectangular HDRI (.hdr); without it the sky is `sky` (Nishita physical) or `color`
     pub hdr: Option<String>,
-    /// physical sky (Nishita: Rayleigh + Mie + ozone + sun disc)
+    /// physical sky (Nishita: Rayleigh + Mie + ozone + sun disc, plus optional ephemeris & clouds)
     #[serde(default)]
     pub sky: Option<Sky>,
     #[serde(default)]
@@ -140,6 +178,12 @@ pub struct World {
     /// background color seen only by the camera (Blender's Light Path "Is Camera Ray"); the HDRI still lights the scene
     #[serde(default)]
     pub cam_color: Option<[f32; 3]>,
+    /// analytic exponential atmospheric haze / valley mist (O(1), complements `kind: "fog"` boxes)
+    #[serde(default)]
+    pub air: Option<crate::weather::AirSpec>,
+    /// unified procedural weather and storm-front controller (sky, clouds, air, rain/snow, lightning, audio)
+    #[serde(default)]
+    pub weather: Option<crate::weather::WeatherSpec>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -282,6 +326,15 @@ pub struct Material {
     /// wet floor (noisy puddles): 0..1
     #[serde(default)]
     pub wet: f32,
+    /// dielectric wet water film + procedural capillary microdroplets (`rain-skin`): 0..1
+    #[serde(default)]
+    pub rain_skin: f32,
+    /// metric UV scale for `rain_skin` microdroplets (default 1.0 = 1 m per UV unit)
+    #[serde(default = "one")]
+    pub rain_skin_scale: f32,
+    /// how strongly `world.weather` moisture drives `rain_skin` on this material: 0..1
+    #[serde(default)]
+    pub weather_wet: f32,
     /// procedural plaster (stains) with this color
     pub plaster: Option<[f32; 3]>,
     #[serde(default)]
@@ -460,6 +513,47 @@ pub enum Kind {
         len: f32,
         mat: Option<String>,
     },
+    /// procedural camera-anchored rain/snow with wind advection, Atlas fall speeds, and BVH roof/ground impacts
+    Precipitation(crate::weather::PrecipSpec),
+    /// procedural 4-level branching lightning bolt with leader/return-stroke envelope and optional flash light
+    Lightning {
+        /// cloud origin point in world coordinates (default: `[loc.x, loc.y, loc.z + height]`)
+        #[serde(default)]
+        from: Option<[f32; 3]>,
+        /// ground contact point in world coordinates (default: object `loc`)
+        #[serde(default)]
+        to: Option<[f32; 3]>,
+        /// channel height in metres when `from` is omitted (default 60 m)
+        #[serde(default = "d_lightning_h")]
+        height: f32,
+        #[serde(default = "d_seed_one_u32")]
+        seed: u32,
+        #[serde(default)]
+        strike_id: u32,
+        /// trunk radius in metres (default 0.08 m)
+        #[serde(default = "d_lightning_r")]
+        radius: f32,
+        /// optional strike contact time in seconds (enables leader/return-stroke/afterglow animation; None = always full)
+        #[serde(default)]
+        time_start: Option<f32>,
+        /// discharge strength multiplier (default 1.0)
+        #[serde(default = "one")]
+        strength: f32,
+        /// core emission color (default blue-white `[0.72, 0.84, 1.0]`)
+        #[serde(default = "d_lightning_col")]
+        color: [f32; 3],
+        /// peak emissive brightness (default 45.0)
+        #[serde(default = "d_lightning_emit")]
+        emit: f32,
+        /// optional dynamic point light intensity at channel midpoint (0 = disabled, default 0)
+        #[serde(default)]
+        light_energy: f32,
+        /// max branching segments (default 600)
+        #[serde(default = "d_lightning_segs")]
+        max_segments: u32,
+        #[serde(default)]
+        mat: Option<String>,
+    },
     /// instance of another object, like Blender's Alt+D / instanced collection: the mesh is shared and the copies
     /// are matrices on the GPU (forests, crowds, grids)
     Instance {
@@ -534,6 +628,12 @@ fn center() -> String { "CENTER".into() }
 fn baseline() -> String { "BOTTOM_BASELINE".into() }
 fn d_rain_r() -> f32 { 0.003 }
 fn d_rain_len() -> f32 { 0.11 }
+fn d_lightning_h() -> f32 { 60.0 }
+fn d_lightning_r() -> f32 { 0.08 }
+fn d_lightning_col() -> [f32; 3] { [0.72, 0.84, 1.0] }
+fn d_lightning_emit() -> f32 { 45.0 }
+fn d_lightning_segs() -> u32 { 600 }
+fn d_seed_one_u32() -> u32 { 1 }
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "prim", rename_all = "lowercase")]
@@ -1074,6 +1174,7 @@ pub struct MatDelta {
     pub rough: Option<f32>,
     pub alpha: Option<f32>,
     pub base: Option<[f32; 3]>,
+    pub rain_skin: Option<f32>,
     /// graph node inputs: {"node": {"input": number or [x, y, z]}}
     #[serde(default)]
     pub nodes: std::collections::BTreeMap<String, std::collections::BTreeMap<String, NVal>>,

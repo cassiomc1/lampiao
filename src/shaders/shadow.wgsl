@@ -14,6 +14,7 @@ struct Mat {
     p2: vec4f,
     p3: vec4f,
     p4: vec4f,
+    p5: vec4f,
 };
 @group(0) @binding(0) var<uniform> lvp: mat4x4f;
 @group(0) @binding(1) var<storage, read> mats: array<Mat>;

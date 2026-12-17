@@ -15,6 +15,8 @@ struct Frame {
     misc: vec4f,      // fog count, fog steps, bloom threshold, frame index
     bounce: vec4f,    // approximate indirect irradiance (rgb)
     cam_bg: vec4f,    // camera-only background (rgb), w enables it
+    air0: vec4f,      // analytic exponential air: base_z, aerosol_ext, low_ext, low_scale_h
+    air1: vec4f,      // analytic exponential air: horizon_rgb, aerosol_scale_h
     flags: vec4f,     // x transparent film (Cycles: Film > Transparent)
     fogs: array<Fog, 4>,
 };
@@ -40,6 +42,7 @@ struct Mat {
     p2: vec4f,    // Principled: ior, coat, coat_rough, sheen
     p3: vec4f,    // Principled: sheen_tint.rgb, aniso
     p4: vec4f,    // Principled: spec_tint.rgb, thin_film (nm)
+    p5: vec4f,    // Weather film: rain_skin (0..1), rain_skin_scale (m/uv), 0, 0
 };
 
 @group(0) @binding(0) var<uniform> fr: Frame;
@@ -248,4 +251,61 @@ fn sky_vis(p: vec3f, n: vec3f) -> f32 {
     }
     if (sw <= 0.0) { return 1.0; }
     return sv / sw;
+}
+
+// Analytic exponential aerial perspective over a straight segment (AllWeatherJS air.js, Z-up).
+fn air_layer_path(dist: f32, z0: f32, z1: f32, base: f32, height: f32) -> f32 {
+    if (dist <= 0.0 || height <= 1e-4) { return 0.0; }
+    let span = abs(z1 - z0) / height;
+    let dens = exp(min((base - min(z0, z1)) / height, 5.0));
+    let fac = select(1.0 - 0.5 * span, (1.0 - exp(-span)) / span, span > 1e-5);
+    return dist * dens * fac;
+}
+
+fn apply_air(col: vec3f, ro: vec3f, p: vec3f) -> vec3f {
+    if (fr.air0.y <= 0.0 && fr.air0.z <= 0.0) { return col; }
+    let dist = length(p - ro);
+    let tau = fr.air0.y * air_layer_path(dist, ro.z, p.z, fr.air0.x, max(fr.air1.w, 10.0))
+            + fr.air0.z * air_layer_path(dist, ro.z, p.z, fr.air0.x, max(fr.air0.w, 1.0));
+    let tr = exp(-tau);
+    return mix(fr.air1.rgb, col, tr);
+}
+
+// Dielectric water film and seeded capillary microdroplets (AllWeatherJS rain-skin.js).
+fn aw_fresnel(cosine: f32) -> f32 {
+    let s = 1.0 - clamp(cosine, 0.0, 1.0);
+    return 0.0204 + 0.9796 * s * s * s * s * s;
+}
+fn aw_cell(p: vec2f) -> vec3f {
+    var a = fract(vec3f(p.x, p.y, p.x) * vec3f(0.1031, 0.103, 0.0973));
+    a += vec3f(dot(a, a.yxz + vec3f(33.33)));
+    return fract((a.xxy + a.yzz) * a.zyx);
+}
+fn aw_cap(coord: vec2f, width: f32, water: f32) -> vec3f {
+    let seed = aw_cell(floor(coord));
+    var p = fract(coord) - vec2f(0.5) - (seed.xy - vec2f(0.5)) * (0.76 - 0.38 * seed.z);
+    let size = (0.051 + 0.194 * seed.z * seed.z * seed.z) * (0.43 + 0.57 * sqrt(water));
+    p.x += 0.097 * p.y * (seed.y - 0.5);
+    p.y *= 0.87 + 0.28 * seed.x;
+    let disc = p / size;
+    let d = length(disc);
+    let aa = clamp(0.54 * width / size, 0.009, 0.87);
+    let cov = fract(5.41 * seed.z + seed.x * 1.711);
+    var mask = (1.0 - smoothstep(1.0 - aa, 1.0 + aa, d)) * smoothstep(0.0, 0.146, water - 1.42 * cov);
+    mask *= 1.0 - smoothstep(0.86, 2.1, width / size);
+    return vec3f(disc, mask);
+}
+fn aw_bead_light(base: vec3f, n: vec3f, view: vec3f, up: vec3f, light_dir: vec3f, sun_col: vec3f, sky_col: vec3f) -> vec3f {
+    let facing = clamp(dot(n, view), 0.0, 1.0);
+    let r = reflect(-view, n);
+    let zenith = dot(r, up);
+    let from_sun = clamp(dot(r, light_dir), 0.0, 1.0);
+    let fresnel = aw_fresnel(facing);
+    let bright = smoothstep(0.04, 0.69, zenith);
+    let highlight = pow(from_sun, 148.0);
+    let arch = pow(max(0.0, zenith), 7.0);
+    let focus = pow(max(0.0, -zenith), 7.0) * (1.0 - fresnel);
+    let interior = base * (0.26 + 0.73 * facing + 1.94 * focus) + sky_col * (0.119 * focus);
+    let mirror = sky_col * (0.058 + bright * 1.04 + arch * 3.1);
+    return mix(interior, mirror, fresnel) + sky_col * (0.38 * arch) + sun_col * (1.71 * highlight + 0.054 * bright * from_sun);
 }

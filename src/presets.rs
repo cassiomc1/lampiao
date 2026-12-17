@@ -122,7 +122,9 @@ pub fn expand_scene(sc: &mut Scene) -> Result<()> {
             | Kind::Text { mat, .. }
             | Kind::Grass { mat, .. }
             | Kind::Rain { mat, .. }
+            | Kind::Lightning { mat, .. }
             | Kind::Hair { mat, .. } => mat.as_deref(),
+            Kind::Precipitation(spec) => spec.mat.as_deref(),
             _ => None,
         };
         if let Some(mname) = mat_opt {

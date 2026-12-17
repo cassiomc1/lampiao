@@ -59,7 +59,7 @@ light (POINT|SPOT|SUN|AREA), instance (grid/transforms), curve, hair, splat (.pl
 
 ## Fast Agent Loop
 1. `lampiao init my_shot` or write `scene.json`
-2. `lampiao check scene.json` (topology, contacts, stability, self-intersections, `--anim`)
+2. `lampiao check scene.json` (topology, contacts, coplanar faces that z-fight, stability, self-intersections, `--anim`)
 3. `lampiao look scene.json --out sheet.jpg --profile previs --strict` (4-view + 9-invariant oracle)
 4. `lampiao edit-scene scene.json --patch '{...}'` (RFC 7396 validated merge patch)
 5. `lampiao render scene.json frames.jsonl --out out --profile final --video out.mp4 --strict`
@@ -421,7 +421,7 @@ description: Pure-Rust headless 3D modeling, simulation, rendering, mesh conditi
    `lampiao look shot/scene.json --out sheet.jpg --profile previs --strict`
    Or via MCP: use fused `edit_scene` with `auto_tx: true`, `check: true`, `look_out: "sheet.jpg"` to patch, verify geometry, and inspect in 1 turn.
 4. **Verify before delivering**:
-   - Geometry/topology/contacts/stability/self-intersections: `lampiao check scene.json --profile game|print`
+   - Geometry/topology/contacts/coplanar z-fighting faces (`coplanar`: pairs, cm², a point)/stability/self-intersections: `lampiao check scene.json --profile game|print`
    - Animation hygiene (`QUAT_FLIP`, `FOOT_SLIDE`, `LOOP_CLOSURE`): `lampiao check scene.json frames.jsonl --anim`
    - Diagnostic visual lenses: `lampiao look scene.json --lens zebra|clay|curvature --out diag.jpg`
    - Final render & MP4: `lampiao render scene.json frames.jsonl --out out --profile final --video out.mp4 --strict`

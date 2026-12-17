@@ -2200,7 +2200,16 @@ fn handle_opts(req: &Value, read_only: bool, compact: bool) -> Option<Value> {
             }),
         ),
         "ping" => reply(id, json!({})),
-        "tools/list" => reply(id, json!({"tools": if compact { compact_tools() } else { tools() }})),
+        "tools/list" => {
+            let list = if compact { compact_tools() } else { tools() };
+            // --read-only advertises only what it will run (look/qto/diff/clash stay: they refuse only their write options)
+            let list = if read_only {
+                Value::Array(list.as_array().into_iter().flatten().filter(|t| t["name"].as_str().is_some_and(|n| READ_ONLY_TOOLS.contains(&n))).cloned().collect())
+            } else {
+                list
+            };
+            reply(id, json!({"tools": list}))
+        }
         "tools/call" => {
             let Some(name) = params.get("name").and_then(|n| n.as_str()) else {
                 return Some(error(id, -32602, "tools/call without \"name\""));
@@ -2619,6 +2628,15 @@ mod tests {
         assert!(check["inputSchema"]["properties"].get("target").is_some());
         let cmp = tools.iter().find(|t| t["name"] == "compare").unwrap();
         assert_eq!(cmp["inputSchema"]["required"], json!(["a", "b"]));
+    }
+
+    #[test]
+    fn read_only_lists_only_the_tools_it_runs() {
+        let r = handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#, true).unwrap();
+        let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(names.contains(&"inspect") && names.contains(&"spec"));
+        assert!(!names.contains(&"render") && !names.contains(&"edit_scene") && !names.contains(&"job"), "{names:?}");
+        assert!(names.iter().all(|n| READ_ONLY_TOOLS.contains(n)));
     }
 
     #[test]

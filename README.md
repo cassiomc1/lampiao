@@ -60,6 +60,9 @@ The following commands are independent examples. Replace the input and output pa
 ./target/release/lampiao bake-sim scene.json frames.jsonl --out sim_cache
 ./target/release/lampiao spec --topic core
 ./target/release/lampiao probe
+./target/release/lampiao commands --text   # every subcommand and MCP tool
+./target/release/lampiao version           # version, commit and bridge contract (JSON)
+./target/release/lampiao assemble plan.json final.mp4   # macOS: final assembly (scale, subtitles, mix, -14 LUFS, H.264 + AAC) without ffmpeg
 
 # Optional minimalist dark-theme 3D GUI (mouse + keyboard modeling)
 cargo run --release --features gui -- ui

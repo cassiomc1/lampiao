@@ -1,4 +1,4 @@
-# lampiao-montador (`lampiao montar`)
+# lampiao-montador (`lampiao assemble`, formerly `lampiao montar`)
 
 Final video assembly **without ffmpeg**, macOS only. It does the same as the `montar` step of
 `skill-minilab-v2` (`minilab3d.py::etapa_montar`):
@@ -26,7 +26,7 @@ Final video assembly **without ffmpeg**, macOS only. It does the same as the `mo
 ## Usage
 
 ```
-lampiao montar plano.json saida.mp4 [--threads 2]
+lampiao assemble plan.json output.mp4 [--threads 2]   # `lampiao montar` still works
 ```
 
 Events on stderr like the rest of Lampião: `{"ev":"done","relatorio":{...ms per step, lufs_pre_aac...}}`

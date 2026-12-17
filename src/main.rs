@@ -187,7 +187,7 @@ usage:
                       bakes a UV-space pass of the object into a PNG texture
   lampiao bake-sim <scene.json> <frames.jsonl> --out <folder>
                       pre-simulates particles into binary cache files (.lptc)
-  lampiao montar <plan.json> <output.mp4> [--threads N]
+  lampiao assemble <plan.json> <output.mp4> [--threads N]
       final assembly without ffmpeg (macOS only): clips → Lanczos scale + CAS, subtitle layer,
       voice + SFX + room tone + music with sidechain, -14 LUFS, H.264 (VideoToolbox) + AAC (AudioToolbox)
   lampiao doctor      environment diagnostics: GPU adapters, ffmpeg, blender, gltf_validator (JSON)
@@ -261,7 +261,8 @@ fn main() {
         Some("bake-sim") => bake_sim_cli(&a),
         Some("edit") => edit_cli(&a),
         Some("edit-scene") => edit_scene_cli(&a),
-        Some("montar") => montar_cli(&a),
+        // `montar` is the original (Portuguese) name, kept so existing scripts still run
+        Some("assemble") | Some("montar") => montar_cli(&a),
         Some("commands") => commands::run_cli(&a, USAGE, WORKER_COMMANDS),
         Some("tween") => tween::run_cli(&a),
         Some("shot") => shot::run_cli(&a),
@@ -344,7 +345,7 @@ fn montar_cli(a: &[String]) -> anyhow::Result<()> {
     let pos: Vec<&String> = a.iter().skip(2).enumerate()
         .filter(|(i, x)| !x.starts_with("--") && (*i == 0 || a[i + 1] != "--threads"))
         .map(|(_, x)| x).collect();
-    anyhow::ensure!(pos.len() == 2, "usage: lampiao montar <plan.json> <output.mp4> [--threads N]");
+    anyhow::ensure!(pos.len() == 2, "usage: lampiao assemble <plan.json> <output.mp4> [--threads N]");
     let plan: lampiao_montador::Plan = serde_json::from_str(&std::fs::read_to_string(pos[0])?)
         .map_err(|e| anyhow::anyhow!("{}: {e}", pos[0]))?;
     let rel = lampiao_montador::montar(&plan, pos[1], threads)?;
@@ -354,7 +355,7 @@ fn montar_cli(a: &[String]) -> anyhow::Result<()> {
 
 #[cfg(not(target_os = "macos"))]
 fn montar_cli(_: &[String]) -> anyhow::Result<()> {
-    anyhow::bail!("lampiao montar only exists on macOS (VideoToolbox/AudioToolbox)")
+    anyhow::bail!("lampiao assemble only exists on macOS (VideoToolbox/AudioToolbox)")
 }
 
 fn bake_cli(args: &[String]) -> anyhow::Result<()> {

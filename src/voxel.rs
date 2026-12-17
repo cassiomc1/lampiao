@@ -389,6 +389,7 @@ impl VoxelModel {
             mask: true,
             nearest: true,
             img: [Some(0), None, None, None],
+            pbr: Default::default(),
         };
 
         // Group cuboids by output node (e.g. "head", "body", "slot_hair__spiky_hair")

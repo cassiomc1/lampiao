@@ -311,6 +311,20 @@ impl Compiler {
             self.nodes.insert("_time".into(), json!({"type": "time"}));
         }
     }
+    fn ensure_curvature(&mut self) {
+        if !self.nodes.contains_key("_curv") {
+            self.nodes.insert("_curv".into(), json!({"type": "curvature", "radius": 0.15}));
+        }
+    }
+    fn ensure_up(&mut self) {
+        self.ensure_coord();
+        if !self.nodes.contains_key("_up_sep") {
+            self.nodes.insert("_up_sep".into(), json!({"type": "separate", "vector": "_coord.normal"}));
+        }
+        if !self.nodes.contains_key("_up") {
+            self.nodes.insert("_up".into(), json!({"type": "clamp", "value": "_up_sep.z", "min": 0.0, "max": 1.0}));
+        }
+    }
 
     fn parse_expr(&mut self) -> Result<SVal> {
         let mut lhs = self.parse_term()?;
@@ -453,7 +467,11 @@ impl Compiler {
                     "obj" | "object" => { self.ensure_coord(); Ok(SVal::Ref("_coord.object".into(), true)) }
                     "gen" | "generated" => { self.ensure_coord(); Ok(SVal::Ref("_coord.generated".into(), true)) }
                     "uv" => { self.ensure_coord(); Ok(SVal::Ref("_coord.uv".into(), true)) }
-                    "normal" => { self.ensure_coord(); Ok(SVal::Ref("_coord.normal".into(), true)) }
+                    "nrm" | "normal" => { self.ensure_coord(); Ok(SVal::Ref("_coord.normal".into(), true)) }
+                    "curv" | "curvature" => { self.ensure_curvature(); Ok(SVal::Ref("_curv.curvature".into(), false)) }
+                    "cavity" => { self.ensure_curvature(); Ok(SVal::Ref("_curv.concave".into(), false)) }
+                    "edges" => { self.ensure_curvature(); Ok(SVal::Ref("_curv.convex".into(), false)) }
+                    "up" => { self.ensure_up(); Ok(SVal::Ref("_up.result".into(), false)) }
                     "time" | "t" => { self.ensure_time(); Ok(SVal::Ref("_time.value".into(), false)) }
                     other => bail!("shader: unknown identifier '{other}'"),
                 }

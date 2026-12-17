@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum InspectorTab {
     Transform,
+    Params,
     Modifiers,
     Material,
     Rig,
@@ -30,6 +31,10 @@ pub struct PanelsState {
     pub show_cmd_palette: bool,
     pub cmd_query: String,
     pub aov_view: String,
+    pub new_param_name: String,
+    pub new_param_value: String,
+    pub param_error: Option<String>,
+    pub param_drag_ranges: std::collections::HashMap<String, (f64, f64)>,
 }
 
 impl Default for PanelsState {
@@ -50,6 +55,10 @@ impl Default for PanelsState {
             show_cmd_palette: false,
             cmd_query: String::new(),
             aov_view: "object".into(),
+            new_param_name: String::new(),
+            new_param_value: "1.0".into(),
+            param_error: None,
+            param_drag_ranges: std::collections::HashMap::new(),
         }
     }
 }
@@ -150,7 +159,7 @@ pub fn show_outliner(
     }
 }
 
-/// Collapsible right panel (`N`): full Inspector in 5 compact tabs.
+/// Collapsible right panel (`N`): full Inspector in compact tabs.
 pub fn show_inspector(
     ui: &mut Ui,
     state: &mut PanelsState,
@@ -158,8 +167,20 @@ pub fn show_inspector(
     selected: &[usize],
     open_nodes_cb: &mut bool,
 ) {
+    let param_count = doc
+        .root
+        .get("params")
+        .and_then(|v| v.as_object())
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let params_label = if param_count > 0 {
+        format!("Params ({param_count})")
+    } else {
+        "Params".to_string()
+    };
     ui.horizontal_wrapped(|ui| {
         ui.selectable_value(&mut state.inspector_tab, InspectorTab::Transform, "Obj");
+        ui.selectable_value(&mut state.inspector_tab, InspectorTab::Params, params_label);
         ui.selectable_value(&mut state.inspector_tab, InspectorTab::Modifiers, "Mods");
         ui.selectable_value(&mut state.inspector_tab, InspectorTab::Material, "Mat");
         ui.selectable_value(&mut state.inspector_tab, InspectorTab::Rig, "Rig");
@@ -169,12 +190,232 @@ pub fn show_inspector(
 
     let sel = selected.first().copied().filter(|&i| i < doc.objects().len());
     egui::ScrollArea::vertical().show(ui, |ui| match state.inspector_tab {
-        InspectorTab::Transform => show_tab_transform(ui, doc, sel),
+        InspectorTab::Transform => {
+            if param_count > 0 {
+                egui::CollapsingHeader::new(format!("Parameters ({param_count})"))
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        show_params_controls(ui, state, doc, false);
+                    });
+                ui.add_space(4.0);
+            }
+            show_tab_transform(ui, doc, sel);
+        }
+        InspectorTab::Params => show_tab_params(ui, state, doc),
         InspectorTab::Modifiers => show_tab_modifiers(ui, state, doc, sel),
         InspectorTab::Material => show_tab_material(ui, doc, sel, open_nodes_cb),
         InspectorTab::Rig => show_tab_rig(ui, state, doc, sel),
         InspectorTab::WorldPost => show_tab_world_post(ui, state, doc),
     });
+}
+
+fn format_param_value(v: &Value) -> String {
+    match v {
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                i.to_string()
+            } else if let Some(f) = n.as_f64() {
+                format!("{f:.4}")
+            } else {
+                n.to_string()
+            }
+        }
+        Value::Array(a) => {
+            let parts: Vec<String> = a.iter().map(format_param_value).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        Value::String(s) => format!("\"{s}\""),
+        other => other.to_string(),
+    }
+}
+
+fn show_tab_params(ui: &mut Ui, state: &mut PanelsState, doc: &mut SceneDoc) {
+    ui.heading("Scene Parameters");
+    ui.colored_label(
+        theme::TEXT_MUTED,
+        "Drag sliders to rebuild parametric scenes live. Formula (=) values are read-only.",
+    );
+    ui.add_space(4.0);
+    show_params_controls(ui, state, doc, true);
+
+    ui.separator();
+    egui::CollapsingHeader::new("+ Add Parameter").default_open(false).show(ui, |ui| {
+        egui::Grid::new("add_param_grid").num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
+            ui.label("Name");
+            ui.add(egui::TextEdit::singleline(&mut state.new_param_name).hint_text("e.g. RADIUS").desired_width(140.0));
+            ui.end_row();
+            ui.label("Value");
+            ui.add(egui::TextEdit::singleline(&mut state.new_param_value).hint_text("1.0, [1,2,3], or =R*2").desired_width(140.0));
+            ui.end_row();
+        });
+        if ui.button("Add / Update").clicked() {
+            let name = state.new_param_name.trim().to_string();
+            let raw = state.new_param_value.trim();
+            if name.is_empty() {
+                state.param_error = Some("Parameter name cannot be empty.".into());
+            } else {
+                let parsed: Value = if raw.starts_with('=') {
+                    Value::String(raw.to_string())
+                } else if let Ok(v) = serde_json::from_str::<Value>(raw) {
+                    v
+                } else {
+                    Value::String(raw.to_string())
+                };
+                let mut candidate = doc.root.clone();
+                if !candidate.get("params").map(|v| v.is_object()).unwrap_or(false) {
+                    candidate["params"] = json!({});
+                }
+                candidate["params"][&name] = parsed.clone();
+                let eval_ok = candidate
+                    .get("params")
+                    .and_then(|v| v.as_object())
+                    .map(crate::params::eval_params)
+                    .transpose();
+                match eval_ok {
+                    Ok(_) => {
+                        doc.add_param(&name, parsed);
+                        state.new_param_name.clear();
+                        state.param_error = None;
+                    }
+                    Err(e) => {
+                        state.param_error = Some(format!("{e:#}"));
+                    }
+                }
+            }
+        }
+        if let Some(err) = &state.param_error {
+            ui.colored_label(theme::ERR_RED, err);
+        }
+    });
+}
+
+fn show_params_controls(ui: &mut Ui, state: &mut PanelsState, doc: &mut SceneDoc, allow_delete: bool) {
+    use crate::params::{slider_range_for, ParamKind};
+    let entries = doc.params_entries();
+    if entries.is_empty() {
+        ui.colored_label(theme::TEXT_MUTED, "No \"params\" block in this scene.");
+        return;
+    }
+
+    let mut delete_key: Option<String> = None;
+    let mut formulas: Vec<(String, String, Option<Value>, Option<String>)> = Vec::new();
+    let mut others: Vec<(String, Value)> = Vec::new();
+
+    for entry in entries {
+        match entry.kind {
+            ParamKind::Scalar { mut value, is_int } => {
+                let range = *state
+                    .param_drag_ranges
+                    .entry(entry.name.clone())
+                    .or_insert_with(|| slider_range_for(value, is_int));
+                let mut push_undo = false;
+                let mut changed = false;
+                let mut dragging = false;
+                ui.horizontal(|ui| {
+                    ui.colored_label(theme::TEXT_PRIMARY, &entry.name);
+                    let slider = if is_int {
+                        egui::Slider::new(&mut value, range.0..=range.1)
+                            .step_by(1.0)
+                            .max_decimals(0)
+                    } else {
+                        egui::Slider::new(&mut value, range.0..=range.1).max_decimals(4)
+                    };
+                    let resp = ui.add(slider);
+                    // one undo step per drag, and one per click or typed value (those change without a drag)
+                    if resp.drag_started() || (resp.changed() && !resp.dragged()) {
+                        push_undo = true;
+                    }
+                    if resp.dragged() {
+                        dragging = true;
+                    }
+                    if resp.changed() {
+                        changed = true;
+                    }
+                    if allow_delete && ui.small_button("✕").on_hover_text("Remove parameter").clicked() {
+                        delete_key = Some(entry.name.clone());
+                    }
+                });
+                // a drag's first frame may not move the value yet: still take its undo snapshot then
+                if changed || push_undo {
+                    doc.set_param_scalar(&entry.name, value, is_int, push_undo);
+                }
+                if !dragging {
+                    // Refresh dynamic range once user stops dragging if value moved near/outside bounds
+                    if value < range.0 || value > range.1 {
+                        state
+                            .param_drag_ranges
+                            .insert(entry.name.clone(), slider_range_for(value, is_int));
+                    }
+                }
+            }
+            ParamKind::Vec { mut values } => {
+                ui.horizontal(|ui| {
+                    ui.colored_label(theme::TEXT_PRIMARY, &entry.name);
+                    if allow_delete && ui.small_button("✕").on_hover_text("Remove parameter").clicked() {
+                        delete_key = Some(entry.name.clone());
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    let axis_labels = [("X", theme::AXIS_X), ("Y", theme::AXIS_Y), ("Z", theme::AXIS_Z), ("W", theme::TEXT_MUTED)];
+                    for (idx, val) in values.iter_mut().enumerate() {
+                        if let Some((lbl, col)) = axis_labels.get(idx) {
+                            ui.colored_label(*col, *lbl);
+                        } else {
+                            ui.colored_label(theme::TEXT_MUTED, format!("[{idx}]"));
+                        }
+                        let resp = ui.add(egui::DragValue::new(val).speed(0.05).max_decimals(4));
+                        let push_undo = resp.drag_started() || (resp.changed() && !resp.dragged());
+                        if resp.changed() || push_undo {
+                            doc.set_param_vec_elem(&entry.name, idx, *val, push_undo);
+                        }
+                    }
+                });
+            }
+            ParamKind::Formula { expr, evaluated, error } => {
+                formulas.push((entry.name, expr, evaluated, error));
+            }
+            ParamKind::Other(val) => {
+                others.push((entry.name, val));
+            }
+        }
+    }
+
+    if !formulas.is_empty() {
+        ui.add_space(4.0);
+        ui.colored_label(theme::TEXT_MUTED, "Computed (= formulas)");
+        egui::Grid::new("formula_params_grid")
+            .num_columns(3)
+            .spacing([8.0, 3.0])
+            .show(ui, |ui| {
+                for (name, expr, evaluated, error) in formulas {
+                    ui.colored_label(theme::ACCENT, &name).on_hover_text(&expr);
+                    if let Some(err) = error {
+                        ui.colored_label(theme::ERR_RED, "err").on_hover_text(err);
+                    } else if let Some(val) = evaluated {
+                        ui.monospace(format_param_value(&val));
+                    } else {
+                        ui.colored_label(theme::TEXT_MUTED, "—");
+                    }
+                    ui.colored_label(theme::TEXT_MUTED, &expr);
+                    ui.end_row();
+                }
+            });
+    }
+
+    if !others.is_empty() {
+        ui.add_space(4.0);
+        for (name, val) in others {
+            ui.horizontal(|ui| {
+                ui.colored_label(theme::TEXT_MUTED, &name);
+                ui.monospace(format_param_value(&val));
+            });
+        }
+    }
+
+    if let Some(k) = delete_key {
+        state.param_drag_ranges.remove(&k);
+        doc.remove_param(&k);
+    }
 }
 
 fn show_tab_transform(ui: &mut Ui, doc: &mut SceneDoc, sel: Option<usize>) {

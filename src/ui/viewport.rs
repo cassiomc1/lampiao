@@ -75,6 +75,116 @@ pub struct ModalTransform {
     pub from_gizmo_drag: bool,
 }
 
+/// Freehand visual markup overlay state for viewport review annotations.
+#[derive(Clone, Debug)]
+pub struct MarkupState {
+    pub active: bool,
+    /// Completed polylines in normalized `[0, 1]` viewport coordinates.
+    pub strokes: Vec<Vec<[f32; 2]>>,
+    /// Polyline currently being drawn by dragging the primary mouse button.
+    pub current_stroke: Vec<[f32; 2]>,
+    pub note_text: String,
+    pub stroke_rgb: [u8; 3],
+}
+
+impl Default for MarkupState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            strokes: Vec::new(),
+            current_stroke: Vec::new(),
+            note_text: String::new(),
+            stroke_rgb: [255, 72, 52],
+        }
+    }
+}
+
+impl MarkupState {
+    pub fn clear(&mut self) {
+        self.strokes.clear();
+        self.current_stroke.clear();
+    }
+
+    pub fn undo_stroke(&mut self) {
+        if !self.current_stroke.is_empty() {
+            self.current_stroke.clear();
+        } else {
+            self.strokes.pop();
+        }
+    }
+
+    pub fn push_screen_point(&mut self, pos: Pos2, rect: Rect) {
+        let u = ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
+        let v = ((pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
+        let pt = [u, v];
+        if let Some(last) = self.current_stroke.last() {
+            let dx = pt[0] - last[0];
+            let dy = pt[1] - last[1];
+            if dx * dx + dy * dy < 1e-6 {
+                return;
+            }
+        }
+        self.current_stroke.push(pt);
+    }
+
+    pub fn finish_stroke(&mut self) {
+        if !self.current_stroke.is_empty() {
+            let s = std::mem::take(&mut self.current_stroke);
+            self.strokes.push(s);
+        }
+    }
+
+    pub fn all_strokes(&self) -> Vec<Vec<[f32; 2]>> {
+        let mut all = self.strokes.clone();
+        if !self.current_stroke.is_empty() {
+            all.push(self.current_stroke.clone());
+        }
+        all
+    }
+
+    pub fn draw_overlay(&self, painter: &egui::Painter, rect: Rect) {
+        if !self.active && self.strokes.is_empty() && self.current_stroke.is_empty() {
+            return;
+        }
+        let col = Color32::from_rgb(self.stroke_rgb[0], self.stroke_rgb[1], self.stroke_rgb[2]);
+        let halo = Color32::from_rgba_unmultiplied(0, 0, 0, 150);
+        let to_screen = |pt: [f32; 2]| {
+            Pos2::new(
+                rect.left() + pt[0].clamp(0.0, 1.0) * rect.width(),
+                rect.top() + pt[1].clamp(0.0, 1.0) * rect.height(),
+            )
+        };
+        let all = self.all_strokes();
+        if let Some([x0, y0, x1, y1]) = crate::review::compute_strokes_bbox(&all) {
+            let bb_rect = Rect::from_min_max(to_screen([x0, y0]), to_screen([x1, y1]));
+            painter.rect_stroke(
+                bb_rect,
+                2.0,
+                Stroke::new(1.25_f32, Color32::from_rgba_unmultiplied(255, 200, 64, 210)),
+            );
+        }
+        for stroke in &all {
+            if stroke.len() == 1 {
+                let p = to_screen(stroke[0]);
+                painter.circle_filled(p, 4.0, halo);
+                painter.circle_filled(p, 2.8, col);
+            } else {
+                let pts: Vec<Pos2> = stroke.iter().copied().map(to_screen).collect();
+                painter.add(egui::Shape::line(pts.clone(), Stroke::new(5.0_f32, halo)));
+                painter.add(egui::Shape::line(pts, Stroke::new(2.8_f32, col)));
+            }
+        }
+        if self.active {
+            // Subtle border indicating active markup drawing mode
+            painter.rect_stroke(
+                rect.shrink(1.5),
+                0.0,
+                Stroke::new(2.0_f32, col.gamma_multiply(0.75)),
+            );
+        }
+    }
+}
+
 /// Free orbit camera of the viewport (Z-up, same as Lampião and Blender).
 #[derive(Clone, Debug)]
 pub struct OrbitCam {
@@ -581,18 +691,26 @@ pub fn draw_agent_presence_and_pins(
     if let Ok(txt) = std::fs::read_to_string(&rev_path) {
         if let Ok(pins) = serde_json::from_str::<Vec<serde_json::Value>>(&txt) {
             let pin_col = Color32::from_rgb(245, 168, 45);
+            let markup_col = Color32::from_rgb(255, 86, 68);
             for (i, pin) in pins.iter().enumerate() {
                 let pos = crate::ui::state::arr3(pin.get("pos"), [0.0; 3]);
                 let msg = pin.get("text").and_then(|s| s.as_str()).unwrap_or("");
+                let is_markup = pin.get("source").and_then(|s| s.as_str()) == Some("markup");
+                let col = if is_markup { markup_col } else { pin_col };
                 if let Some(sp) = cam.project(pos, rect) {
-                    painter.circle_filled(sp, 5.0, pin_col);
+                    painter.circle_filled(sp, 5.0, col);
                     painter.circle_stroke(sp, 6.5, Stroke::new(1.0_f32, Color32::BLACK));
+                    let lbl = if is_markup {
+                        format!("#{} [markup] {}", i + 1, msg)
+                    } else {
+                        format!("#{} {}", i + 1, msg)
+                    };
                     painter.text(
                         sp + EguiVec2::new(9.0, 0.0),
                         egui::Align2::LEFT_CENTER,
-                        format!("#{} {}", i + 1, msg),
+                        lbl,
                         egui::FontId::proportional(11.0),
-                        pin_col,
+                        col,
                     );
                 }
             }

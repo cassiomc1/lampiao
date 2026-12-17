@@ -254,8 +254,53 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
         let r0 = (m.p2.x - 1.0) / max(m.p2.x + 1.0, 1e-4);
         f0 = mix(vec3f(r0 * r0) * m.p4.xyz, albedo, metal);
     }
-    let coat = m.p2.y;
-    let coat_r = max(m.p2.z, 0.03);
+    var coat = m.p2.y;
+    var coat_r = max(m.p2.z, 0.03);
+    // Rain-skin: dielectric wet film + capillary microdroplets (AllWeatherJS rain-skin.js).
+    var rs_bead_mask = 0.0;
+    var rs_bead_n = n;
+    let rs_water = clamp(m.p5.x, 0.0, 1.0);
+    if (rs_water > 0.0001) {
+        let rs_scale = max(m.p5.y, 1e-4);
+        let chart = i.uv * rs_scale;
+        let su = ruvx * rs_scale;
+        let sv = ruvy * rs_scale;
+        let width = sqrt(max(dot(su, su), dot(sv, sv)));
+        // Wet dielectric film darkening + smooth water clearcoat.
+        albedo = mix(albedo, albedo * vec3f(0.72, 0.79, 0.78), rs_water);
+        rough = mix(rough, min(rough, 0.08), rs_water * 0.72);
+        coat = max(coat, rs_water * 0.85);
+        coat_r = mix(coat_r, 0.025, rs_water);
+        if (width < 0.0034) {
+            let det = su.x * sv.y - su.y * sv.x;
+            if (abs(det) >= 1e-16) {
+                var cap = aw_cap(chart * 119.0, width * 119.0, rs_water);
+                if (width < 0.00127) {
+                    let fine = aw_cap(chart * 338.0 + vec2f(0.73, 0.27), width * 338.0, rs_water * 0.7);
+                    if (fine.z > cap.z) { cap = fine; }
+                }
+                if (cap.z > 0.0001) {
+                    var ax = (dpx * sv.y - dpy * su.y) * sign(det);
+                    let ay = (dpy * su.x - dpx * sv.x) * sign(det);
+                    ax -= n * dot(ax, n);
+                    let len2 = dot(ax, ax);
+                    if (len2 > 1e-24) {
+                        let t_ax = ax * inverseSqrt(len2);
+                        let b_ax = cross(n, t_ax) * sign(dot(ay, cross(n, t_ax)));
+                        let hh = cap.xy * 0.959;
+                        let curved = normalize(n * sqrt(max(0.01, 1.0 - dot(hh, hh))) + t_ax * hh.x + b_ax * hh.y);
+                        if (all(curved == curved)) {
+                            rs_bead_mask = cap.z * smoothstep(0.03, 0.24, max(dot(v, n), 0.0));
+                            rs_bead_n = curved;
+                            n = normalize(mix(n, curved, rs_bead_mask));
+                            rough = mix(rough, 0.03, rs_bead_mask);
+                            coat = max(coat, rs_bead_mask);
+                        }
+                    }
+                }
+            }
+        }
+    }
     let sheen = m.p2.w;
     let sheen_t = m.p3.xyz;
     let dif = albedo * (1.0 - metal) * (1.0 - transm);
@@ -311,6 +356,21 @@ fn fs(i: VOut, @builtin(front_facing) ff: bool) -> FOut {
     let fres = f0 + (1.0 - f0) * pow(1.0 - max(dot(n, v), 0.0), 5.0);
     let spec_env = mix(sky(r), sky_irr(r) / PI, clamp(rough * 1.3, 0.0, 1.0));
     col += spec_env * fres * (1.0 - rough * 0.7) * svis * vgl;
+    if (rs_bead_mask > 0.0001) {
+        var sun_d = vec3f(0.0, 0.0, 1.0);
+        var sun_c = vec3f(0.0);
+        for (var k = 0u; k < nl_; k++) {
+            let l = lights[k];
+            if (u32(l.pos.w) == 2u) {
+                sun_d = -l.dir.xyz;
+                sun_c = l.col.rgb;
+                break;
+            }
+        }
+        let sky_ref = sky_irr(vec3f(0.0, 0.0, 1.0)) / PI;
+        let bead = aw_bead_light(col, rs_bead_n, v, vec3f(0.0, 0.0, 1.0), sun_d, sun_c, sky_ref * svis);
+        col = mix(col, bead, rs_bead_mask);
+    }
     col += emission;
 
     if (transm > 0.0) {      // glass: transparent, more opaque when rough (frosted) and at grazing angles (Fresnel)

@@ -67,6 +67,8 @@ mod motion_match;
 mod neural_tween;
 mod tube;
 mod sfx;
+mod weather;
+mod weather_audio;
 mod lipsync;
 mod beats;
 mod textfx;
@@ -1287,10 +1289,39 @@ fn render(a: &[String]) -> anyhow::Result<()> {
     if let Some(writer) = vw {
         writer.finish()?;
     }
-    if !audio_tracks.is_empty() {
+    let weather_audio_spec = w.sc.world.weather.clone().filter(|ws| ws.auto_audio);
+    if !audio_tracks.is_empty() || weather_audio_spec.is_some() {
         let dur = frames.last().map(|f| f.t.unwrap_or(f.f as f32 / fps_sc)).unwrap_or(1.0) + 1.0 / fps_sc;
         let wav = std::path::Path::new(&out).join("audio.wav");
-        video::mix_audio(&audio_tracks, dur, &base, &wav)?;
+        if let Some(ws) = weather_audio_spec {
+            let cam_pos = frames.first().and_then(|f| f.cam.as_ref()).map(|c| glam::Vec3::from(c.pos)).unwrap_or(glam::Vec3::new(0.0, -5.0, 1.6));
+            let cam_tgt = frames.first().and_then(|f| f.cam.as_ref()).map(|c| glam::Vec3::from(c.target)).unwrap_or(glam::Vec3::ZERO);
+            let fwd = (cam_tgt - cam_pos).normalize_or_zero();
+            let right = fwd.cross(glam::Vec3::Z).normalize_or_zero();
+            let right = if right.length_squared() < 1e-4 { glam::Vec3::X } else { right };
+            let strikes = ws.collect_thunder_strikes(dur, cam_pos, right);
+            let stereo = weather_audio::render_timeline(dur, ws.seed, &strikes, |ts| {
+                let st = ws.evaluate(ts, cam_pos);
+                ws.to_audio_state(&st, right)
+            });
+            let weather_wav = std::path::Path::new(&out).join(".weather_audio_tmp.wav");
+            let scaled: Vec<[f32; 2]> = stereo.into_iter().map(|s| [s[0] * ws.audio_volume, s[1] * ws.audio_volume]).collect();
+            if audio_tracks.is_empty() {
+                video::write_wav_stereo(&wav, weather_audio::SAMPLE_RATE, &scaled)?;
+            } else {
+                video::write_wav_stereo(&weather_wav, weather_audio::SAMPLE_RATE, &scaled)?;
+                let weather_wav_abs = std::fs::canonicalize(&weather_wav).unwrap_or_else(|_| weather_wav.clone());
+                let mut all_tracks = audio_tracks.clone();
+                all_tracks.push(serde_json::from_value(serde_json::json!({
+                    "path": weather_wav_abs.to_string_lossy(),
+                    "volume": 1.0
+                }))?);
+                video::mix_audio(&all_tracks, dur, &base, &wav)?;
+                let _ = std::fs::remove_file(&weather_wav);
+            }
+        } else {
+            video::mix_audio(&audio_tracks, dur, &base, &wav)?;
+        }
         if let Some(vp) = &video_out {
             if video::mux_audio_mp4(vp, &wav)? {
                 eprintln!("{}", serde_json::json!({"ev": "audio", "video": vp, "wav": wav}));

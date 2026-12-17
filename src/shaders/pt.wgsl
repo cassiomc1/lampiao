@@ -23,6 +23,8 @@ struct U {
     ink: vec4f,     // ink outline: color, w = threshold (0 = no outline)
     fogs: array<Fog, 4>,
     proj: vec4f,    // camera: x = 0 pinhole, 1 equirectangular, 2 equidistant fisheye; y = fisheye half fov (rad)
+    air0: vec4f,    // analytic exponential air: base_z, aerosol_ext, low_ext, low_scale_h
+    air1: vec4f,    // analytic exponential air: horizon_rgb, aerosol_scale_h
 };
 struct Pass { base: u32, count: u32, _a: u32, _b: u32 };
 struct Node { lo: vec3f, a: u32, hi: vec3f, b: u32 };   // b > 0: leaf (a = 1st triangle, b = count); else a = left child
@@ -38,7 +40,7 @@ struct Lay { l: vec4i, s: vec4i };   // l: color layer, extra (emission or metal
 struct Light { pos: vec4f, dir: vec4f, col: vec4f, spot: vec4f, u_axis: vec4f, v_axis: vec4f };
 struct Mat {
     base: vec4f, emit: vec4f, p0: vec4f, p1: vec4f, tint: vec4f, plaster: vec4f, f: vec4f, flame: vec4f, g: vec4f, x: vec4f,
-    p2: vec4f, p3: vec4f, p4: vec4f,
+    p2: vec4f, p3: vec4f, p4: vec4f, p5: vec4f,
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -147,6 +149,51 @@ fn equirect(d: vec3f) -> vec2f {
 fn sky(d: vec3f) -> vec3f {
     let e = textureSampleLevel(env_tex, lin, equirect(rotz(d, -u.env.z)), 0.0).rgb;
     return mix(e, u.dawn.rgb, u.env.y) * u.env.x;
+}
+
+// Analytic exponential aerial perspective (AllWeatherJS air.js, Z-up).
+fn air_layer_path(dist: f32, z0: f32, z1: f32, base: f32, height: f32) -> f32 {
+    if (dist <= 0.0 || height <= 1e-4) { return 0.0; }
+    let span = abs(z1 - z0) / height;
+    let dens = exp(min((base - min(z0, z1)) / height, 5.0));
+    let fac = select(1.0 - 0.5 * span, (1.0 - exp(-span)) / span, span > 1e-5);
+    return dist * dens * fac;
+}
+
+fn apply_pt_air(g: vec2u, col: vec3f, ix: u32) -> vec3f {
+    if (u.air0.y <= 0.0 && u.air0.z <= 0.0) { return col; }
+    let n = max(aux[ix * 3u + 1u].w, 1.0);
+    let dep = aux[ix * 3u].w / n;
+    if (dep <= 0.0) { return col; }
+    let ndc = vec2f((f32(g.x) + 0.5) / u.res.x * 2.0 - 1.0, 1.0 - (f32(g.y) + 0.5) / u.res.y * 2.0);
+    let dc = normalize(vec3f(ndc.x * u.cam.x, ndc.y * u.cam.y, -1.0));
+    let ro = (u.cam_to_world * vec4f(0.0, 0.0, 0.0, 1.0)).xyz;
+    let rd = normalize((u.cam_to_world * vec4f(dc, 0.0)).xyz);
+    let z1 = ro.z + rd.z * dep;
+    let tau = u.air0.y * air_layer_path(dep, ro.z, z1, u.air0.x, max(u.air1.w, 10.0))
+            + u.air0.z * air_layer_path(dep, ro.z, z1, u.air0.x, max(u.air0.w, 1.0));
+    return mix(u.air1.rgb, col, exp(-tau));
+}
+
+// Seeded capillary microdroplets (AllWeatherJS rain-skin.js).
+fn aw_cell(p: vec2f) -> vec3f {
+    var a = fract(vec3f(p.x, p.y, p.x) * vec3f(0.1031, 0.103, 0.0973));
+    a += vec3f(dot(a, a.yxz + vec3f(33.33)));
+    return fract((a.xxy + a.yzz) * a.zyx);
+}
+fn aw_cap(coord: vec2f, width: f32, water: f32) -> vec3f {
+    let seed = aw_cell(floor(coord));
+    var p = fract(coord) - vec2f(0.5) - (seed.xy - vec2f(0.5)) * (0.76 - 0.38 * seed.z);
+    let size = (0.051 + 0.194 * seed.z * seed.z * seed.z) * (0.43 + 0.57 * sqrt(water));
+    p.x += 0.097 * p.y * (seed.y - 0.5);
+    p.y *= 0.87 + 0.28 * seed.x;
+    let disc = p / size;
+    let d = length(disc);
+    let aa = clamp(0.54 * width / size, 0.009, 0.87);
+    let cov = fract(5.41 * seed.z + seed.x * 1.711);
+    var mask = (1.0 - smoothstep(1.0 - aa, 1.0 + aa, d)) * smoothstep(0.0, 0.146, water - 1.42 * cov);
+    mask *= 1.0 - smoothstep(0.86, 2.1, width / size);
+    return vec3f(disc, mask);
 }
 
 // ---------------------------------------------------------------- noise (plaster / wet floor), same as raster
@@ -535,6 +582,47 @@ fn surface(h: Hit, ro: vec3f, rd: vec3f, shade: bool) -> Surf {
         let w = clamp((wn - (0.5 - m.p1.y * 0.2)) / max(0.56 - (0.5 - m.p1.y * 0.2), 1e-3), 0.0, 1.0);
         s.rough = mix(0.04, s.rough, w);
         s.albedo = mix(s.albedo, vec3f(0.02), (1.0 - w) * 0.55);
+    }
+    if (PT_RAIN_SKIN && m.p5.x > 0.0001) {   // rain-skin: dielectric wet film + capillary microdroplets
+        let rs_water = clamp(m.p5.x, 0.0, 1.0);
+        s.albedo = mix(s.albedo, s.albedo * vec3f(0.72, 0.79, 0.78), rs_water);
+        s.rough = mix(s.rough, min(s.rough, 0.08), rs_water * 0.72);
+        s.coat = max(s.coat, rs_water * 0.85);
+        s.coat_rough = mix(s.coat_rough, 0.02, rs_water);
+        if (shade) {
+            let rs_scale = max(m.p5.y, 1e-4);
+            let uv_raw = vec2f(a.n0.w, a.v.x) * b0 + vec2f(a.n1.w, a.v.y) * h.b1 + vec2f(a.n2.w, a.v.z) * h.b2;
+            let chart = uv_raw * rs_scale;
+            let width = max(cone_w + cone_sp * h.t, 1e-5) * rs_scale;
+            if (width < 0.0034) {
+                var cap = aw_cap(chart * 119.0, width * 119.0, rs_water);
+                if (width < 0.00127) {
+                    let fine = aw_cap(chart * 338.0 + vec2f(0.73, 0.27), width * 338.0, rs_water * 0.7);
+                    if (fine.z > cap.z) { cap = fine; }
+                }
+                if (cap.z > 0.0001) {
+                    let duv1 = (vec2f(a.n1.w, a.v.y) - vec2f(a.n0.w, a.v.x)) * rs_scale;
+                    let duv2 = (vec2f(a.n2.w, a.v.z) - vec2f(a.n0.w, a.v.x)) * rs_scale;
+                    let dd = duv1.x * duv2.y - duv1.y * duv2.x;
+                    if (abs(dd) > 1e-12) {
+                        let inv_d = 1.0 / dd;
+                        let e1_r = p1 - p0; let e2_r = p2 - p0;
+                        var tt = (e1_r * duv2.y - e2_r * duv1.y) * inv_d;
+                        var bb = (e2_r * duv1.x - e1_r * duv2.x) * inv_d;
+                        tt = tt - n * dot(n, tt); bb = bb - n * dot(n, bb);
+                        if (dot(tt, tt) > 1e-20 && dot(bb, bb) > 1e-20) {
+                            let hh = cap.xy * 0.959;
+                            let curved = normalize(n * sqrt(max(0.01, 1.0 - dot(hh, hh))) + normalize(tt) * hh.x + normalize(bb) * hh.y);
+                            if (all(curved == curved)) {
+                                n = normalize(mix(n, curved, cap.z));
+                                s.rough = mix(s.rough, 0.025, cap.z);
+                                s.coat = max(s.coat, cap.z);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     if (m.f.w > 0.5 && ly.l.y >= 0) {   // GLB metal/roughness (G, B)
         let mr = tex(ly.l.y, uv);
@@ -1700,7 +1788,7 @@ fn dn_out(@builtin(global_invocation_id) gid: vec3u) {
     let ix = gid.y * w + gid.x;
     let n_s = select(max(u.res.z, 1.0), max(aux[ix * 3u + 1u].w, 1.0), u.mb3.w > 0.0);
     let a = accum[ix].a / n_s;
-    textureStore(out_tex, vec2i(gid.xy), vec4f(ink(gid.xy, dn_src[ix].rgb * alb_of(ix)), a));
+    textureStore(out_tex, vec2i(gid.xy), vec4f(ink(gid.xy, apply_pt_air(gid.xy, dn_src[ix].rgb * alb_of(ix), ix)), a));
 }
 
 // ---------------------------------------------------------------- passes (AOV): one ray at the pixel center
@@ -1898,5 +1986,5 @@ fn resolve(@builtin(global_invocation_id) gid: vec3u) {
     let ix = gid.y * w + gid.x;
     let n_s = select(max(u.res.z, 1.0), max(aux[ix * 3u + 1u].w, 1.0), u.mb3.w > 0.0);
     let a = accum[ix] / n_s;
-    textureStore(out_tex, vec2i(gid.xy), vec4f(ink(gid.xy, a.rgb), a.a));
+    textureStore(out_tex, vec2i(gid.xy), vec4f(ink(gid.xy, apply_pt_air(gid.xy, a.rgb, ix)), a.a));
 }

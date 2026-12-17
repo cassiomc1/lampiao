@@ -51,10 +51,31 @@ enum Rend {
     Dyn(Vec<Src>),
     Text(HashMap<String, Src>),
     Rain { src: Src, drops: Vec<[f32; 5]> },
+    /// procedural camera-anchored rain/snow + BVH ground/roof splashes
+    Precipitation { rain: Src, snow: Src, splash: Src, spec: crate::weather::PrecipSpec },
+    /// procedural branching lightning bolt with leader/return-stroke timing
+    Lightning {
+        src: Src,
+        steps: Vec<(f32, u32)>,
+        time_start: Option<f32>,
+        strength: f32,
+        emit: f32,
+        color: [f32; 3],
+        light_energy: f32,
+        mid: Vec3,
+        strike_id: u32,
+    },
     /// instances of a single mesh: local matrix of each copy (Alt+D / Blender's instanced collection)
     Inst { parts: Vec<Src>, mats: Vec<Mat4> },
     /// particle system pre-simulated or loaded from a `.lptc` cache
     Particles { parts: Vec<Src>, cache: crate::particles::ParticleCache },
+}
+
+struct WeatherBolt {
+    id: u32,
+    src: Src,
+    steps: Vec<(f32, u32)>,
+    mid: Vec3,
 }
 
 struct Batch {
@@ -130,6 +151,18 @@ pub struct World {
     /// export (`load_opts(.., keep = true)`): local meshes per object, text per body, instances and images
     /// of each material (color, normal, metal/roughness, emission), aligned with `mats`
     exp: Option<Exp>,
+    /// Materials opting into dynamic `world.weather` wetness: `(mat_index, base_rain_skin, weather_wet_factor)`
+    weather_mat_wet: Vec<(usize, f32, f32)>,
+    /// Shared rain/snow/splash prototype meshes for `world.weather.auto_precip`
+    weather_precip: Option<(Src, Src, Src)>,
+    /// Pre-built timed lightning bolt meshes for `world.weather.auto_lightning`
+    weather_bolts: Vec<WeatherBolt>,
+    /// Lightweight XY BVH over static scene geometry for precipitation roof/ground collision
+    col_bvh: Option<crate::weather::ColumnBvh>,
+    /// Last baked weather sky key `(time_bucket, charge_bucket, clouds_bucket)`
+    weather_sky_key: Option<(i32, i32, i32)>,
+    /// Current frame analytic exponential aerial perspective uniforms `(air0, air1)`
+    cur_air: ([f32; 4], [f32; 4]),
 }
 
 #[derive(Default)]
@@ -234,6 +267,7 @@ fn mat_u(m: &Material, has_albedo: bool, has_bump: bool, has_emit_tex: bool, gra
         p2: [m.ior.max(1.0), m.coat.clamp(0.0, 1.0), m.coat_rough.clamp(0.0, 1.0), m.sheen.clamp(0.0, 1.0)],
         p3: [m.sheen_tint[0], m.sheen_tint[1], m.sheen_tint[2], m.aniso.clamp(0.0, 0.99)],
         p4: [m.spec_tint[0], m.spec_tint[1], m.spec_tint[2], m.thin_film.max(0.0)],
+        p5: [m.rain_skin.clamp(0.0, 1.0), m.rain_skin_scale.max(1e-4), 0.0, 0.0],
     }
 }
 
@@ -489,6 +523,7 @@ impl World {
         let mut mats: Vec<MatU> = Vec::new();
         let mut gmats: Vec<GpuMat> = Vec::new();
         let mut mat_ix: HashMap<String, usize> = HashMap::new();
+        let mut weather_mat_wet: Vec<(usize, f32, f32)> = Vec::new();
         let add_mat = |u: MatU, a: &Rc<tex::Tex>, b: &Rc<tex::Tex>, c: &Rc<tex::Tex>, blend: bool, nearest: bool, mats: &mut Vec<MatU>, gmats: &mut Vec<GpuMat>| -> usize {
             mats.push(u);
             gmats.push(GpuMat { u, bind: gpu.mat_bind(&a.view, &b.view, &c.view, nearest), blend, nearest });
@@ -520,6 +555,9 @@ impl World {
             exp.img.push([file(&m.albedo_tex), None, None, file(&m.emit_tex)]);
             mat_names.push(name.clone());
             mat_ix.insert(name.clone(), id);
+            if m.weather_wet > 0.0 {
+                weather_mat_wet.push((id, m.rain_skin.clamp(0.0, 1.0), m.weather_wet.clamp(0.0, 1.0)));
+            }
         }
         let default_mat = add_mat(mat_u(&serde_json::from_str::<Material>("{}")?, false, false, false, None), &white, &flat, &white, false, false, &mut mats, &mut gmats);
         pt_imgs.push([None, None, None]);
@@ -597,6 +635,7 @@ impl World {
                     p2: [1.45, 0.0, 0.03, 0.0],
                     p3: [1.0, 1.0, 1.0, 0.0],
                     p4: [1.0, 1.0, 1.0, 0.0],
+                    p5: [0.0; 4],
                 };
                 if gm.base_tex.is_none() {
                     u.base = [gm.base[0], gm.base[1], gm.base[2], gm.base[3]];
@@ -645,7 +684,8 @@ impl World {
                 Kind::Glb { anim: Some(_), .. } | Kind::Glb { retarget: Some(_), .. } | Kind::Glb { ragdoll: Some(_), .. }
             ) || matches!(&o.kind, Kind::Glb { nla, ik, .. } if !nla.is_empty() || !ik.is_empty())
                 || posed[i];
-            let is_static = !moves[i] && !other[i] && !rigged;
+            let weather_grass = sc.world.weather.is_some() && matches!(o.kind, Kind::Grass { .. });
+            let is_static = !moves[i] && !other[i] && !rigged && !weather_grass;
             // (local mesh, material, mesh key for reuse)
             let mut parts: Vec<(Rc<MeshData>, usize, String)> = Vec::new();
             match &o.kind {
@@ -886,6 +926,80 @@ impl World {
                     rend[i] = Rend::Rain { src: Src { mesh: push_mesh(&md, &mut all_v, &mut all_i, &mut meshes), mat: mid(mat) }, drops: drops.clone() };
                     continue;
                 }
+                Kind::Precipitation(spec) => {
+                    let rain_m = if spec.mat.is_some() {
+                        mid(&spec.mat)
+                    } else {
+                        let mut m: Material = serde_json::from_str("{}")?;
+                        m.base = [0.78, 0.86, 0.96];
+                        m.rough = 0.08;
+                        m.alpha = 0.42;
+                        let u = mat_u(&m, false, false, false, None);
+                        let id = add_mat(u, &white, &flat, &white, true, false, &mut mats, &mut gmats);
+                        pt_imgs.push([None, None, None]);
+                        exp.img.push([None, None, None, None]);
+                        mat_names.push(format!("precip_rain:{}", o.name));
+                        id
+                    };
+                    let snow_m = if spec.snow_mat.is_some() {
+                        mid(&spec.snow_mat)
+                    } else {
+                        let mut m: Material = serde_json::from_str("{}")?;
+                        m.base = [0.95, 0.97, 1.0];
+                        m.rough = 0.85;
+                        m.alpha = 0.92;
+                        let u = mat_u(&m, false, false, false, None);
+                        let id = add_mat(u, &white, &flat, &white, true, false, &mut mats, &mut gmats);
+                        pt_imgs.push([None, None, None]);
+                        exp.img.push([None, None, None, None]);
+                        mat_names.push(format!("precip_snow:{}", o.name));
+                        id
+                    };
+                    let drop_mesh = push_mesh(&geom::make_drop(1.0, 1.0), &mut all_v, &mut all_i, &mut meshes);
+                    let flake_mesh = push_mesh(&geom::make_cyl(1.0, 1.0, 1.0, 6), &mut all_v, &mut all_i, &mut meshes);
+                    let splash_mesh = push_mesh(&geom::make_cyl(1.0, 0.7, 1.0, 10), &mut all_v, &mut all_i, &mut meshes);
+                    rend[i] = Rend::Precipitation {
+                        rain: Src { mesh: drop_mesh, mat: rain_m },
+                        snow: Src { mesh: flake_mesh, mat: snow_m },
+                        splash: Src { mesh: splash_mesh, mat: rain_m },
+                        spec: spec.clone(),
+                    };
+                    continue;
+                }
+                Kind::Lightning { from, to, height, seed, strike_id, radius, time_start, strength, color, emit, light_energy, max_segments, mat } => {
+                    let ground = to.map(Vec3::from).unwrap_or_else(|| world[i].transform_point3(Vec3::ZERO));
+                    let cloud = from.map(Vec3::from).unwrap_or(Vec3::new(ground.x, ground.y, ground.z + height.max(1.0)));
+                    let segs = crate::weather::build_lightning_channel(cloud, ground, *seed, *strike_id, *max_segments as usize);
+                    let (md, steps) = crate::weather::lightning_mesh_timed(&segs, *radius);
+                    let lm = if mat.is_some() {
+                        mid(mat)
+                    } else {
+                        let mut m: Material = serde_json::from_str("{}")?;
+                        m.base = *color;
+                        m.emit = *color;
+                        m.emit_k = *emit;
+                        m.unlit = true;
+                        let u = mat_u(&m, false, false, false, None);
+                        let id = add_mat(u, &white, &flat, &white, false, false, &mut mats, &mut gmats);
+                        pt_imgs.push([None, None, None]);
+                        exp.img.push([None, None, None, None]);
+                        mat_names.push(format!("lightning:{}", o.name));
+                        id
+                    };
+                    let mesh = push_mesh(&md, &mut all_v, &mut all_i, &mut meshes);
+                    rend[i] = Rend::Lightning {
+                        src: Src { mesh, mat: lm },
+                        steps,
+                        time_start: *time_start,
+                        strength: *strength,
+                        emit: *emit,
+                        color: *color,
+                        light_energy: *light_energy,
+                        mid: (cloud + ground) * 0.5,
+                        strike_id: *strike_id,
+                    };
+                    continue;
+                }
                 Kind::Instance { of, grid, spacing, jitter, spin, seed } => {
                     anyhow::ensure!(*of < i, "instance {i}: \"of\" ({of}) must point to an earlier object");
                     let src = proto[*of].clone().ok_or_else(|| anyhow::anyhow!(
@@ -967,11 +1081,84 @@ impl World {
         }
         let mut batches = Vec::new();
         let mut owners: Vec<(u32, Vec<u32>)> = Vec::new();
+        let needs_col_bvh = rend.iter().any(|r| matches!(r, Rend::Precipitation { spec, .. } if spec.collide))
+            || sc.world.weather.as_ref().is_some_and(|w| w.auto_precip);
+        let mut col_tris: Vec<[Vec3; 3]> = Vec::new();
         for ((m, _), (md, rep, objs)) in buckets {
+            if needs_col_bvh {
+                for tri in md.i.chunks_exact(3) {
+                    col_tris.push([
+                        Vec3::from(md.v[tri[0] as usize].pos),
+                        Vec3::from(md.v[tri[1] as usize].pos),
+                        Vec3::from(md.v[tri[2] as usize].pos),
+                    ]);
+                }
+            }
             // split huge batches so the index buffer does not exceed draw limits
             let mesh = push_mesh(&md, &mut all_v, &mut all_i, &mut meshes);
             batches.push(Batch { src: Src { mesh, mat: m }, rep });
             owners.push((meshes[mesh].first / 3, objs));
+        }
+        let col_bvh = if needs_col_bvh { Some(crate::weather::ColumnBvh::build(col_tris)) } else { None };
+        let mut weather_precip: Option<(Src, Src, Src)> = None;
+        let mut weather_bolts: Vec<WeatherBolt> = Vec::new();
+        if let Some(ref ws) = sc.world.weather {
+            if ws.auto_precip {
+                let mut rm: Material = serde_json::from_str("{}")?;
+                rm.base = [0.78, 0.86, 0.96];
+                rm.rough = 0.08;
+                rm.alpha = 0.42;
+                let rain_m = add_mat(mat_u(&rm, false, false, false, None), &white, &flat, &white, true, false, &mut mats, &mut gmats);
+                pt_imgs.push([None, None, None]);
+                exp.img.push([None, None, None, None]);
+                mat_names.push("weather:rain".into());
+                let mut sm: Material = serde_json::from_str("{}")?;
+                sm.base = [0.95, 0.97, 1.0];
+                sm.rough = 0.85;
+                sm.alpha = 0.92;
+                let snow_m = add_mat(mat_u(&sm, false, false, false, None), &white, &flat, &white, true, false, &mut mats, &mut gmats);
+                pt_imgs.push([None, None, None]);
+                exp.img.push([None, None, None, None]);
+                mat_names.push("weather:snow".into());
+                let drop_mesh = push_mesh(&geom::make_drop(1.0, 1.0), &mut all_v, &mut all_i, &mut meshes);
+                let flake_mesh = push_mesh(&geom::make_cyl(1.0, 1.0, 1.0, 6), &mut all_v, &mut all_i, &mut meshes);
+                let splash_mesh = push_mesh(&geom::make_cyl(1.0, 0.7, 1.0, 10), &mut all_v, &mut all_i, &mut meshes);
+                weather_precip = Some((
+                    Src { mesh: drop_mesh, mat: rain_m },
+                    Src { mesh: flake_mesh, mat: snow_m },
+                    Src { mesh: splash_mesh, mat: rain_m },
+                ));
+            }
+            if ws.auto_lightning {
+                let events: Vec<crate::weather::LightningEvent> = if let Some(ref sf) = ws.storm_front {
+                    if sf.flashes { sf.events().to_vec() } else { Vec::new() }
+                } else {
+                    let st0 = ws.evaluate(0.0, Vec3::ZERO);
+                    crate::weather::ordinary_storm_events(ws.seed, st0.storm, Vec3::ZERO, 120.0).into_iter().take(8).collect()
+                };
+                if !events.is_empty() {
+                    let mut bm: Material = serde_json::from_str("{}")?;
+                    bm.base = [0.74, 0.85, 1.0];
+                    bm.emit = [0.74, 0.85, 1.0];
+                    bm.emit_k = 60.0;
+                    bm.unlit = true;
+                    let bolt_m = add_mat(mat_u(&bm, false, false, false, None), &white, &flat, &white, false, false, &mut mats, &mut gmats);
+                    pt_imgs.push([None, None, None]);
+                    exp.img.push([None, None, None, None]);
+                    mat_names.push("weather:lightning".into());
+                    for ev in events {
+                        let segs = crate::weather::build_lightning_channel(ev.cloud, ev.ground, ws.seed, ev.id, 600);
+                        let (md, steps) = crate::weather::lightning_mesh_timed(&segs, 0.35);
+                        let mesh = push_mesh(&md, &mut all_v, &mut all_i, &mut meshes);
+                        weather_bolts.push(WeatherBolt {
+                            id: ev.id,
+                            src: Src { mesh, mat: bolt_m },
+                            steps,
+                            mid: (ev.cloud + ev.ground) * 0.5,
+                        });
+                    }
+                }
+            }
         }
         let mut tri_obj = Vec::new();
         if use_pt {
@@ -980,7 +1167,23 @@ impl World {
                 tri_obj[t0 as usize..t0 as usize + objs.len()].copy_from_slice(&objs);
             }
         }
-        let env = tex::load_env(&gpu.dev, &gpu.q, sc.world.hdr.as_deref().map(|p| resolve(p)).as_deref(), sc.world.sky.as_ref(), sc.world.color.unwrap_or([0.02, 0.025, 0.035]))?;
+        let init_sky = if let Some(ref ws) = sc.world.weather {
+            if ws.drive_sky && sc.world.hdr.is_none() {
+                let st0 = ws.evaluate(0.0, Vec3::ZERO);
+                let mut sk = sc.world.sky.clone().unwrap_or_default();
+                sk.hour = Some(st0.hour);
+                sk.day = st0.day;
+                sk.latitude = ws.latitude;
+                sk.north = ws.north;
+                sk.clouds = Some(ws.to_sky_clouds(&st0));
+                Some(sk)
+            } else {
+                sc.world.sky.clone()
+            }
+        } else {
+            sc.world.sky.clone()
+        };
+        let env = tex::load_env(&gpu.dev, &gpu.q, sc.world.hdr.as_deref().map(|p| resolve(p)).as_deref(), init_sky.as_ref(), sc.world.color.unwrap_or([0.02, 0.025, 0.035]))?;
         let mut gpu = gpu;
         gpu.upload(&all_v, &all_i, &mats, &ngp, &env);
         debug_assert_eq!(pt_imgs.len(), mats.len());
@@ -994,6 +1197,7 @@ impl World {
             t0.elapsed().as_millis()
         );
         let sc_aov = sc.post.aov.clone();
+        let init_air = crate::weather::pack_air(sc.world.air.as_ref());
         Ok(World {
             reveal_at,
             cam: crate::scene::Cam { pos: [0.0, -5.0, 1.6], target: [0.0; 3], lens: 50.0, clip: [0.02, 400.0], fstop: None, focus: None, projection: Proj::Persp, fov: None },
@@ -1039,6 +1243,12 @@ impl World {
             ngp_ix,
             light_groups,
             exp: keep.then_some(exp),
+            weather_mat_wet,
+            weather_precip,
+            weather_bolts,
+            col_bvh,
+            weather_sky_key: None,
+            cur_air: init_air,
         })
     }
 
@@ -1085,6 +1295,7 @@ impl World {
                 if let Some(v) = d.rough { m.p0[0] = v; }
                 if let Some(v) = d.alpha { m.base[3] = v; }
                 if let Some(v) = d.base { m.base[0] = v[0]; m.base[1] = v[1]; m.base[2] = v[2]; }
+                if let Some(v) = d.rain_skin { m.p5[0] = v.clamp(0.0, 1.0); }
             }
             for (n, ins) in &d.nodes {
                 for (i, v) in ins {
@@ -1200,7 +1411,7 @@ impl World {
                 parts = v;
             } else {
                 parts = ex.parts[i].clone();
-                if parts.is_empty() && matches!(o.kind, Kind::Rain { .. } | Kind::Fog { .. }) {
+                if parts.is_empty() && matches!(o.kind, Kind::Rain { .. } | Kind::Precipitation(_) | Kind::Lightning { .. } | Kind::Fog { .. }) {
                     warns.push(format!("object \"{}\": rain and fog are not exported", o.name));
                 }
             }
@@ -1447,6 +1658,42 @@ impl World {
     }
 
     fn draw(&mut self, f: &Frame, eye: Vec3, tgt: Vec3, t: f32, sub: (u32, u32)) -> Option<(u32, u32, crate::gpu::Pix)> {
+        // ---- unified procedural weather update (sky/clouds, exponential air, dynamic wetness)
+        let wst = self.sc.world.weather.as_ref().map(|ws| ws.evaluate(t, eye));
+        if let (Some(ws), Some(st)) = (self.sc.world.weather.as_ref(), wst.as_ref()) {
+            for &(mi, base_rs, factor) in &self.weather_mat_wet {
+                self.mats[mi].p5[0] = (base_rs + st.wetness * factor).clamp(0.0, 1.0);
+            }
+            if ws.drive_sky && self.sc.world.hdr.is_none() {
+                let key = ((t * 24.0).round() as i32, (st.charge * 100.0).round() as i32, (st.clouds * 100.0).round() as i32);
+                if self.weather_sky_key != Some(key) {
+                    let mut sk = self.sc.world.sky.clone().unwrap_or_default();
+                    sk.hour = Some(st.hour);
+                    sk.day = st.day;
+                    sk.latitude = ws.latitude;
+                    sk.north = ws.north;
+                    sk.clouds = Some(ws.to_sky_clouds(st));
+                    if let Ok(env) = tex::load_env(&self.gpu.dev, &self.gpu.q, None, Some(&sk), self.sc.world.color.unwrap_or([0.02, 0.025, 0.035])) {
+                        self.env_tex = env;
+                        self.gpu.update_env(&self.env_tex);
+                        if let Some(pt) = &mut self.pt {
+                            pt.update_env_cdf(&self.gpu, &self.env_tex.cdf);
+                        }
+                        self.weather_sky_key = Some(key);
+                    }
+                }
+            }
+            self.cur_air = if let Some(ref explicit) = self.sc.world.air {
+                crate::weather::pack_air(Some(explicit))
+            } else if ws.drive_air {
+                let a = ws.to_air(st);
+                crate::weather::pack_air(Some(&a))
+            } else {
+                ([0.0; 4], [0.0; 4])
+            };
+        } else {
+            self.cur_air = crate::weather::pack_air(self.sc.world.air.as_ref());
+        }
         let sc = &self.sc;
         let (w, h) = (f.width.unwrap_or(sc.width), f.height.unwrap_or(sc.height));
         let ss = sc.ss.clamp(1, 2);
@@ -1501,8 +1748,20 @@ impl World {
                 Rend::Dyn(v) => {
                     let fl = if self.flame_obj[i] { s.emit_k } else { 0.0 };
                     let ek = if self.flame_obj[i] { -1.0 } else { s.emit_k };
+                    let mut wm = self.world[i];
+                    if let (Kind::Grass { .. }, Some(ref st)) = (&self.sc.objects[i].kind, &wst) {
+                        let p0 = wm.transform_point3(Vec3::ZERO);
+                        let bend = crate::weather::wind_bend(glam::Vec2::new(p0.x, p0.y), st);
+                        let shear = Mat4::from_cols(
+                            glam::Vec4::X,
+                            glam::Vec4::Y,
+                            glam::Vec4::new(bend.x, bend.y, 1.0, 0.0),
+                            glam::Vec4::W,
+                        );
+                        wm = wm * shear;
+                    }
                     for src in v {
-                        push(*src, i as u32, self.world[i], [src.mat as f32, ek, fl, vis.bits()], vis.shadow, vis.cam, &mut inst, &mut draws, &mut transp, &self.meshes, &self.gmats);
+                        push(*src, i as u32, wm, [src.mat as f32, ek, fl, vis.bits()], vis.shadow, vis.cam, &mut inst, &mut draws, &mut transp, &self.meshes, &self.gmats);
                     }
                 }
                 Rend::Text(vars) => {
@@ -1546,6 +1805,41 @@ impl World {
                     // a drop casts no shadow: the stored box is only the mesh's
                     draws.push(Draw { first_index: mr.first, index_count: mr.count, base_vertex: mr.base, mat: src.mat, inst: k0..k1, shadow: false, cam: vis.cam, lo: mr.lo, hi: mr.hi, obj: i as u32 });
                 }
+                Rend::Precipitation { rain, snow, splash, spec } => {
+                    let bvh = self.col_bvh.as_ref();
+                    let pf = crate::weather::eval_precipitation(spec, eye, t, |x, y, zt, zb| {
+                        bvh.map(|b| b.query(x, y, eye.z, zt, zb)).unwrap_or((None, None))
+                    });
+                    for (src, list) in [(*rain, &pf.rain_mats), (*snow, &pf.snow_mats), (*splash, &pf.splash_mats)] {
+                        if list.is_empty() { continue; }
+                        let mr = &self.meshes[src.mesh];
+                        let k0 = inst.len() as u32;
+                        for wm in list {
+                            inst.push(Instance { m: wm.to_cols_array_2d(), prm: [src.mat as f32, -1.0, 0.0, vis.bits()] });
+                        }
+                        let k1 = inst.len() as u32;
+                        let d = Draw { first_index: mr.first, index_count: mr.count, base_vertex: mr.base, mat: src.mat, inst: k0..k1, shadow: false, cam: vis.cam, lo: eye - Vec3::splat(spec.radius), hi: eye + Vec3::splat(spec.radius), obj: i as u32 };
+                        if self.gmats[src.mat].blend { transp.push((1.0, d)); } else { draws.push(d); }
+                    }
+                }
+                Rend::Lightning { src, steps, time_start, strength, emit, strike_id, .. } => {
+                    let (leader, bolt_k) = if let Some(ts) = time_start {
+                        let env = crate::weather::stroke_at(t - *ts, *strength, *strike_id);
+                        (env.leader, env.bolt)
+                    } else {
+                        (1.0, *strength)
+                    };
+                    if bolt_k > 1e-4 {
+                        let idx_cnt = crate::weather::lightning_index_count(steps, leader);
+                        if idx_cnt > 0 {
+                            let mr = &self.meshes[src.mesh];
+                            let k0 = inst.len() as u32;
+                            inst.push(Instance { m: Mat4::IDENTITY.to_cols_array_2d(), prm: [src.mat as f32, emit * bolt_k, 0.0, vis.bits()] });
+                            let k1 = inst.len() as u32;
+                            draws.push(Draw { first_index: mr.first, index_count: idx_cnt.min(mr.count), base_vertex: mr.base, mat: src.mat, inst: k0..k1, shadow: false, cam: vis.cam, lo: mr.lo, hi: mr.hi, obj: i as u32 });
+                        }
+                    }
+                }
                 Rend::Particles { parts, cache } => {
                     if let Some(ps) = cache.frames.get(&f.f) {
                         if !ps.is_empty() {
@@ -1576,6 +1870,65 @@ impl World {
         }
         transp.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         draws.extend(transp.into_iter().map(|x| x.1));
+
+        // ---- unified weather auto-precipitation and auto-lightning draws
+        let mut weather_flash_lights: Vec<(Vec3, Vec3, f32)> = Vec::new();
+        if let (Some(ws), Some(st)) = (sc.world.weather.as_ref(), wst.as_ref()) {
+            if let Some((rain_src, snow_src, splash_src)) = self.weather_precip {
+                if st.rain > 0.005 || st.snow > 0.005 {
+                    let pspec = ws.to_precip(st);
+                    let bvh = self.col_bvh.as_ref();
+                    let pf = crate::weather::eval_precipitation(&pspec, eye, t, |x, y, zt, zb| {
+                        bvh.map(|b| b.query(x, y, eye.z, zt, zb)).unwrap_or((None, None))
+                    });
+                    for (src, list) in [(rain_src, &pf.rain_mats), (snow_src, &pf.snow_mats), (splash_src, &pf.splash_mats)] {
+                        if list.is_empty() { continue; }
+                        let mr = &self.meshes[src.mesh];
+                        let k0 = inst.len() as u32;
+                        for wm in list {
+                            inst.push(Instance { m: wm.to_cols_array_2d(), prm: [src.mat as f32, -1.0, 0.0, 0.0] });
+                        }
+                        let k1 = inst.len() as u32;
+                        draws.push(Draw { first_index: mr.first, index_count: mr.count, base_vertex: mr.base, mat: src.mat, inst: k0..k1, shadow: false, cam: true, lo: eye - Vec3::splat(pspec.radius), hi: eye + Vec3::splat(pspec.radius), obj: u32::MAX });
+                    }
+                }
+            }
+            if let Some((ev, env)) = st.strike {
+                if env.bolt > 1e-4 {
+                    if let Some(bolt) = self.weather_bolts.iter().find(|b| b.id == ev.id) {
+                        let idx_cnt = crate::weather::lightning_index_count(&bolt.steps, env.leader);
+                        if idx_cnt > 0 {
+                            let mr = &self.meshes[bolt.src.mesh];
+                            let k0 = inst.len() as u32;
+                            inst.push(Instance { m: Mat4::IDENTITY.to_cols_array_2d(), prm: [bolt.src.mat as f32, 60.0 * env.bolt, 0.0, 0.0] });
+                            let k1 = inst.len() as u32;
+                            draws.push(Draw { first_index: mr.first, index_count: idx_cnt.min(mr.count), base_vertex: mr.base, mat: bolt.src.mat, inst: k0..k1, shadow: false, cam: true, lo: mr.lo, hi: mr.hi, obj: u32::MAX });
+                        }
+                        let flash_e = 8.0e5 * (env.return_stroke + 0.4 * env.afterglow);
+                        if flash_e > 1.0 {
+                            weather_flash_lights.push((bolt.mid, Vec3::new(0.68, 0.80, 1.0), flash_e));
+                        }
+                    }
+                }
+            }
+        }
+        // Collect optional point flash lights from explicit `Kind::Lightning` objects
+        for (i, r) in self.rend.iter().enumerate() {
+            if self.st[i].hide { continue; }
+            if let Rend::Lightning { time_start, strength, color, light_energy, mid, strike_id, .. } = r {
+                if *light_energy > 0.0 {
+                    let factor = if let Some(ts) = time_start {
+                        let env = crate::weather::stroke_at(t - *ts, *strength, *strike_id);
+                        env.return_stroke + 0.4 * env.afterglow
+                    } else {
+                        *strength
+                    };
+                    if factor > 1e-4 {
+                        weather_flash_lights.push((*mid, Vec3::from(*color), *light_energy * factor));
+                    }
+                }
+            }
+        }
 
         // ---- lights and shadows
         struct L {
@@ -1645,6 +1998,27 @@ impl World {
                     spot: *spot,
                 });
             }
+        }
+        for (pos, c, energy) in weather_flash_lights {
+            let inten = c * energy / (4.0 * std::f32::consts::PI);
+            let lum = inten.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+            let d2 = (pos - eye).length_squared();
+            ls.push(L {
+                u: LightU {
+                    pos: [pos.x, pos.y, pos.z, 0.0],
+                    dir: [0.0, 0.0, -1.0, 4.0],
+                    col: [inten.x, inten.y, inten.z, -1.0],
+                    spot: [-1.0, 0.0, 1.0, self.gpu.shadow_res as f32],
+                    u_axis: [0.0; 4],
+                    v_axis: [0.0; 4],
+                },
+                kind: 0,
+                imp: lum / (d2 + 1.0),
+                shadow: false,
+                pos,
+                dir: -Vec3::Z,
+                spot: 0.0,
+            });
         }
         ls.sort_by(|a, b| b.imp.partial_cmp(&a.imp).unwrap_or(std::cmp::Ordering::Equal));
         ls.truncate(MAX_LIGHTS);
@@ -1734,6 +2108,8 @@ impl World {
             misc: [nf as f32, sc.post.fog_steps as f32, sc.post.bloom_threshold, (self.frame_no % 64) as f32],
             bounce: [b.x, b.y, b.z, if sc.post.fog_border_dark { 1.0 } else { 0.0 }],
             cam_bg: self.cam_bg,
+            air0: self.cur_air.0,
+            air1: self.cur_air.1,
             flags: [if sc.post.transparent { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
             fogs: fu,
         };
@@ -1777,7 +2153,11 @@ impl World {
     #[allow(clippy::too_many_arguments)]
     fn draw_path(&mut self, f: &Frame, eye: Vec3, tgt: Vec3, w: u32, h: u32, inst: &[Instance], draws: &[Draw], lights: &[LightU], beauty: bool) -> Option<crate::gpu::Pix> {
         if self.pt.is_none() {
-            match crate::pt::Pt::new(&self.gpu, &self.pt_imgs, &self.graph_wgsl, self.ngp.len(), &self.env_tex.cdf) {
+            let has_rain_skin = self.sc.world.weather.is_some()
+                || !self.weather_mat_wet.is_empty()
+                || self.mats.iter().any(|m| m.p5[0] > 0.0)
+                || self.sc.materials.values().any(|m| m.rain_skin > 0.0 || m.weather_wet > 0.0);
+            match crate::pt::Pt::new(&self.gpu, &self.pt_imgs, &self.graph_wgsl, self.ngp.len(), &self.env_tex.cdf, has_rain_skin) {
                 Ok(p) => self.pt = Some(p),
                 Err(e) => {
                     eprintln!("{}", serde_json::json!({"ev": "error", "msg": format!("{e:#}")}));
@@ -1862,6 +2242,8 @@ impl World {
             ink_px: sc.post.outline_px,
             n_fogs: nf as u32,
             fogs: fu,
+            air0: self.cur_air.0,
+            air1: self.cur_air.1,
             lights,
             mats: &self.mats,
             env_view: &self.env_tex.radiance.view,

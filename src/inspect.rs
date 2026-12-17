@@ -595,6 +595,33 @@ pub fn run_check(
         }));
     }
 
+    // Same-facing coplanar faces (z-fighting): across objects, and duplicated faces inside one object
+    let world: Vec<(Vec<Vec3>, Vec<[u32; 3]>)> = selected.iter().map(|o| { let (p, _, t, _, _) = collect_world_tris(o); (p, t) }).collect();
+    let refs: Vec<(&[Vec3], &[[u32; 3]])> = world.iter().map(|(p, t)| (p.as_slice(), t.as_slice())).collect();
+    let mut coplanar = Vec::new();
+    for h in crate::coplanar::find(&refs, 1e-4 / f64::from(us), 1e-6 / f64::from(us * us)) {
+        let (na, nb) = (selected[h.a].name.as_str(), selected[h.b].name.as_str());
+        let cm2 = h.area * f64::from(us * us) * 1e4;
+        let msg = if h.a == h.b {
+            format!("{cm2:.2} cm² of duplicated faces (same plane, same side): z-fighting flicker; delete the copy")
+        } else {
+            format!("{cm2:.2} cm² of faces coplanar with \"{nb}\" (same plane, same side): z-fighting flicker; move one by 0.5 mm or more, or remove the hidden face")
+        };
+        if let Some(item) = items.get_mut(h.a) {
+            if let Some(w) = item["warnings"].as_array_mut() {
+                w.push(json!(msg));
+            }
+        }
+        if let (true, Some(item)) = (h.a != h.b, items.get_mut(h.b)) {
+            if let Some(w) = item["warnings"].as_array_mut() {
+                w.push(json!(format!("{cm2:.2} cm² of faces coplanar with \"{na}\" (same plane, same side): z-fighting flicker; move one by 0.5 mm or more, or remove the hidden face")));
+            }
+        }
+        report_lines.push(format!("{na} / {nb}: WARN coplanar faces, {cm2:.2} cm² at [{:.3}, {:.3}, {:.3}]", h.at[0], h.at[1], h.at[2]));
+        total_warnings += if h.a == h.b { 1 } else { 2 };
+        coplanar.push(json!({"a": na, "b": nb, "area_cm2": (cm2 * 100.0).round() / 100.0, "triangle_pairs": h.triangle_pairs, "at": h.at}));
+    }
+
     // Pairwise contact graph between the selected objects (INTERSECTING / CONTACT / NEAR_GAP / DISJOINT)
     let mut contacts = Vec::new();
     let boxes: Vec<(&str, Aabb)> = selected.iter().map(|o| (o.name.as_str(), obj_world_aabb(o))).collect();
@@ -629,9 +656,10 @@ pub fn run_check(
 
     let ok = total_errors == 0;
     let summary = format!(
-        "profile={profile} | {} object(s) | {total_tris} triangles | {} contact(s) | {total_errors} error(s), {total_warnings} warning(s)",
+        "profile={profile} | {} object(s) | {total_tris} triangles | {} contact(s) | {} coplanar overlap(s) | {total_errors} error(s), {total_warnings} warning(s)",
         items.len(),
-        contacts.len()
+        contacts.len(),
+        coplanar.len()
     );
     Ok(json!({
         "ev": "check",
@@ -645,6 +673,7 @@ pub fn run_check(
         "report": report_lines.join("\n"),
         "warns": ctx.warns,
         "contacts": contacts,
+        "coplanar": coplanar,
         "objects": items,
         "target": target.map(crate::budgets::json_of),
     }))

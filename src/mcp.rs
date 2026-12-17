@@ -825,6 +825,26 @@ fn tools() -> Value {
             }
         },
         {
+            "name": "note",
+            "description": "Pins a review note or visual markup annotation into review.json next to scene.json (supports optional annotated PNG image path, normalized [x0,y0,x1,y1] bbox, and normalized stroke polylines).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scene": {"type": "string", "description": "path of scene.json"},
+                    "text": {"type": "string", "description": "note or markup comment text"},
+                    "frame": {"type": "integer", "description": "optional frame number"},
+                    "object": {"type": "string", "description": "optional object name"},
+                    "at": {"type": "string", "description": "optional 3D position \"x,y,z\""},
+                    "image": {"type": "string", "description": "optional annotated PNG path (e.g. feedback/markup_001.png)"},
+                    "bbox": {"type": "string", "description": "optional normalized bounding box \"x0,y0,x1,y1\" in [0,1]"},
+                    "strokes": {"type": "string", "description": "optional JSON array of normalized stroke polylines [[[x,y], ...], ...]"},
+                    "source": {"type": "string", "description": "optional pin source (\"note\" or \"markup\")"}
+                },
+                "required": ["scene", "text"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "clash",
             "description": "Clash detection between two groups of objects: hard clashes (surfaces crossing or one inside the other) and clearance clashes (closer than a distance), grouped by pair of classes; optionally writes review.json pins and a BCF 2.1 file. Parts of one product (same props.guid) never clash.",
             "inputSchema": {
@@ -958,7 +978,7 @@ fn tools() -> Value {
         },
         {
             "name": "bake",
-            "description": "Bakes a UV-space pass (albedo, normal, ao, rough, emit) of an object to PNG.",
+            "description": "Bakes a UV-space pass (albedo, normal, ao, rough, emit, orm, curv, cavity, edges) of an object to PNG.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1438,6 +1458,40 @@ fn command_args(name: &str, a: &Map<String, Value>) -> Result<Vec<String>, Strin
             if let Some(o) = str_arg(a, "out")? { v.extend(["--out".into(), o]); }
             if !bool_arg(a, "measure", true)? { v.push("--no-measure".into()); }
         }
+        "note" => {
+            v.extend(["note".into(), need(a, "scene")?, "--text".into(), need(a, "text")?]);
+            if let Some(n) = i64_arg(a, "frame")? { v.extend(["--frame".into(), n.to_string()]); }
+            for (k, flag) in [
+                ("object", "--object"),
+                ("at", "--at"),
+                ("image", "--image"),
+                ("source", "--source"),
+            ] {
+                if let Some(x) = str_arg(a, k)? {
+                    v.extend([flag.into(), x]);
+                }
+            }
+            if let Some(val) = a.get("bbox").filter(|x| !x.is_null()) {
+                match val {
+                    Value::String(s) => v.extend(["--bbox".into(), s.clone()]),
+                    Value::Array(arr) => {
+                        let nums: Result<Vec<String>, String> = arr
+                            .iter()
+                            .map(|n| n.as_f64().map(|f| f.to_string()).ok_or_else(|| "\"bbox\" entries must be numbers".into()))
+                            .collect();
+                        v.extend(["--bbox".into(), nums?.join(",")]);
+                    }
+                    _ => return Err("\"bbox\" must be a string or number array".into()),
+                }
+            }
+            if let Some(val) = a.get("strokes").filter(|x| !x.is_null()) {
+                match val {
+                    Value::String(s) => v.extend(["--strokes".into(), s.clone()]),
+                    Value::Array(_) => v.extend(["--strokes".into(), val.to_string()]),
+                    _ => return Err("\"strokes\" must be a JSON string or array".into()),
+                }
+            }
+        }
         "clash" => {
             v.extend(["clash".into(), need(a, "scene")?]);
             if let Some(f) = str_arg(a, "frames")? { v.push(f); }
@@ -1746,6 +1800,7 @@ fn tool_keys(name: &str) -> &'static [&'static str] {
         "qto" => &["scene", "frames", "frame", "by", "density", "out"],
         "plan" => &["plan", "out", "patch", "level", "svg", "strict"],
         "diff" => &["a", "b", "out", "measure"],
+        "note" => &["scene", "text", "frame", "object", "at", "image", "bbox", "strokes", "source"],
         "clash" => &["scene", "frames", "frame", "a", "b", "clearance", "tolerance", "group_by", "pins", "review", "bcf", "out"],
         "import" => &["file", "out", "engine", "spaces"],
         "trace" => &["image", "out"],
@@ -1906,6 +1961,15 @@ fn enforce_write_roots(name: &str, args: &Map<String, Value>, roots: &[std::path
                 if let Err(e) = write_path_allowed(&dflt.to_string_lossy(), roots) {
                     return Some(format!("tool \"{name}\": without out it writes {}: {e}. Fix: pass out", dflt.display()));
                 }
+            }
+        }
+    }
+    // `note` writes review.json next to the scene
+    if name == "note" {
+        if let Some(Value::String(scene)) = args.get("scene") {
+            let derived = std::path::Path::new(scene).parent().unwrap_or(std::path::Path::new(".")).join("review.json");
+            if let Err(e) = write_path_allowed(&derived.to_string_lossy(), roots) {
+                return Some(format!("tool \"{name}\": writes {}: {e}", derived.display()));
             }
         }
     }
@@ -2789,5 +2853,26 @@ mod tests {
         assert_eq!(stale["result"]["isError"], true);
         assert!(stale["result"]["content"][0]["text"].as_str().unwrap().contains("stale_scene"));
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn mcp_note_tool_passes_markup_arguments() {
+        let args = json!({
+            "scene": "shot/scene.json",
+            "text": "highlight rim",
+            "frame": 12,
+            "object": "hero",
+            "image": "feedback/markup_001.png",
+            "bbox": [0.1, 0.2, 0.6, 0.8],
+            "strokes": [[[0.1, 0.2], [0.6, 0.8]]],
+            "source": "markup"
+        });
+        let argv = command_args("note", args.as_object().unwrap()).unwrap();
+        assert_eq!(argv[0], "note");
+        assert_eq!(argv[1], "shot/scene.json");
+        assert!(argv.windows(2).any(|w| w == ["--image", "feedback/markup_001.png"]));
+        assert!(argv.windows(2).any(|w| w == ["--bbox", "0.1,0.2,0.6,0.8"]));
+        assert!(argv.windows(2).any(|w| w == ["--source", "markup"]));
+        assert!(argv.iter().any(|a| a == "--strokes"));
     }
 }

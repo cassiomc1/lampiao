@@ -69,6 +69,21 @@ fn local_aabb_prim(prim: &Prim, base_dir: &Path) -> Option<(Vec3, Vec3)> {
         Prim::Sphere { r, .. } => Some((Vec3::splat(-*r), Vec3::splat(*r))),
         Prim::QuadSphere { r, .. } => Some((Vec3::splat(-*r), Vec3::splat(*r))),
         Prim::Rock { radius, .. } => Some((Vec3::splat(-*radius), Vec3::splat(*radius))),
+        Prim::Limb { points, k, .. } => crate::mesh_ops::limb_bounds(points, *k),
+        Prim::SdfBlend { items, k, .. } => crate::mesh_ops::sdf_blend_bounds(items, *k),
+        Prim::Inline { mesh: m, .. } => {
+            if m.pos.is_empty() {
+                None
+            } else {
+                let mut lo = Vec3::splat(f32::MAX);
+                let mut hi = Vec3::splat(f32::MIN);
+                for &p in &m.pos {
+                    lo = lo.min(p);
+                    hi = hi.max(p);
+                }
+                Some((lo, hi))
+            }
+        }
         _ => {
             if let Some((path, fmt, up)) = prim.file() {
                 let full = base_dir.join(path);

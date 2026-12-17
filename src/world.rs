@@ -73,6 +73,9 @@ struct MeshRange {
 
 pub struct World {
     pub sc: Scene,
+    /// objects shown only from a frame on (event-triggered smoke appears at its first impact or break):
+    /// (object, first visible frame, the object's own hide state)
+    reveal_at: Vec<(usize, i64, bool)>,
     st: Vec<ObjState>,
     world: Vec<Mat4>,
     order: Vec<usize>,
@@ -245,6 +248,7 @@ impl World {
         // Expands calibrated PBR presets (`preset:*`), inline shaders (`Material.shader`) and relational placement (`Object.place`)
         crate::presets::expand_scene(&mut sc)?;
         crate::place::resolve_placements(&mut sc, base_dir)?;
+        crate::fracture::expand_fractures(&mut sc, base_dir)?;
         // material nodes: each graph becomes WGSL, compiled together with the shaders of both engines
         let graphs = {
             let mut names: Vec<&String> = sc.materials.keys().collect();
@@ -381,6 +385,12 @@ impl World {
             for &i in &s.active {
                 moves[i] = true;
             }
+        }
+        // an event-triggered smoke mesh is the cloud after its events: hide it until the first matching one
+        let reveal_at: Vec<(usize, i64, bool)> =
+            event_reveal_frames(&sc, sim.as_ref()).into_iter().map(|(i, first)| (i, first, sc.objects[i].hide)).collect();
+        for &(i, _, _) in &reveal_at {
+            vis_key[i].push_str(&format!("|evt{i}"));
         }
         let drivers = crate::drivers::compile(&sc)?;
         for d in &drivers {
@@ -649,7 +659,11 @@ impl World {
                         let t = &mat_tex[mat];
                         Ok(he.eval(&gpu, g.id, [&t[0].view, &t[1].view, &t[2].view], inp))
                     };
-                    let key = format!("{mesh:?}{modifiers:?}");
+                    // Inline meshes (fracture shards) are unique per object: no need to print the whole mesh as a key.
+                    // Event-triggered smoke depends on where the object is, so it is cached per object too.
+                    let per_object = matches!(mesh, crate::scene::Prim::Inline { .. })
+                        || modifiers.iter().any(|m| matches!(m, crate::modifiers::Modifier::Smoke { on_impact, on_break, .. } if *on_impact || *on_break));
+                    let key = if per_object { format!("obj{i}{modifiers:?}") } else { format!("{mesh:?}{modifiers:?}") };
                     if let crate::scene::Prim::Geofunc { path, .. } = mesh {
                         anyhow::bail!("object \"{}\": GeoFunc program {path} was not built (read the scene with scene::read)", o.name);
                     }
@@ -669,7 +683,8 @@ impl World {
                         if !imp_parts.contains_key(&key) {
                             let mut pm = im.mesh.clone();
                             if !modifiers.is_empty() {
-                                crate::modifiers::apply_with(&mut pm, &crate::modifiers::resolve_paths(modifiers, &resolve), Some(&height)).map_err(|e| anyhow::anyhow!("object \"{}\": {e}", o.name))?;
+                                let sim_ev = sim.as_ref().map(|s| s.events.as_slice()).unwrap_or(&[]);
+                                crate::modifiers::apply_with_events(&mut pm, &crate::modifiers::resolve_paths(modifiers, &resolve), Some(&height), sim_ev, world[i].inverse()).map_err(|e| anyhow::anyhow!("object \"{}\": {e}", o.name))?;
                             }
                             let v: Vec<(u32, Rc<MeshData>)> = pm.mat_slots().into_iter().map(|k| (k, Rc::new(pm.to_meshdata_where(Some(k))))).collect();
                             imp_parts.insert(key.clone(), Rc::new(v));
@@ -694,14 +709,23 @@ impl World {
                         if !modifiers.is_empty() && !prim_cache.contains_key(&key) {
                             let base = prim_mesh(mesh, &resolve);
                             let mut pm = crate::mesh::Mesh::from_meshdata(&base);
-                            crate::modifiers::apply_with(&mut pm, &crate::modifiers::resolve_paths(modifiers, &resolve), Some(&height)).map_err(|e| anyhow::anyhow!("object \"{}\": {e}", o.name))?;
+                            let sim_ev = sim.as_ref().map(|s| s.events.as_slice()).unwrap_or(&[]);
+                            crate::modifiers::apply_with_events(&mut pm, &crate::modifiers::resolve_paths(modifiers, &resolve), Some(&height), sim_ev, world[i].inverse()).map_err(|e| anyhow::anyhow!("object \"{}\": {e}", o.name))?;
                             prim_cache.insert(key.clone(), Rc::new(pm.to_meshdata()));
                         }
                         let md = prim_cache
                             .entry(key.clone())
                             .or_insert_with(|| Rc::new(crate::mesh::debug_roundtrip(prim_mesh(mesh, &resolve))))
                             .clone();
-                        parts.push((md, mid(mat), key));
+                        // fracture shards: cut faces (material slot 1) take their own material
+                        if let (crate::scene::Prim::Inline { mesh: sm, inner_mat: Some(inner) }, true) = (mesh, modifiers.is_empty()) {
+                            for k in sm.mat_slots() {
+                                let m = if k == 1 { mid(&Some(inner.clone())) } else { mid(mat) };
+                                parts.push((Rc::new(sm.to_meshdata_where(Some(k))), m, format!("{key}#{k}")));
+                            }
+                        } else {
+                            parts.push((md, mid(mat), key));
+                        }
                     }
                 }
                 Kind::Grass { size, count, length, radius, mat, seed } => {
@@ -894,7 +918,8 @@ impl World {
                         let p = resolve(cp);
                         crate::particles::load_cache(std::path::Path::new(&p))?
                     } else {
-                        crate::particles::simulate(spec, sc.fps, sc.post.gravity, &fts)
+                        let sim_ev = sim.as_ref().map(|s| s.events.as_slice()).unwrap_or(&[]);
+                        crate::particles::simulate_with_events(spec, sc.fps, sc.post.gravity, &fts, sim_ev, world[i].inverse())
                     };
                     let mut v = Vec::new();
                     if let Some(of) = spec.of {
@@ -970,6 +995,7 @@ impl World {
         );
         let sc_aov = sc.post.aov.clone();
         Ok(World {
+            reveal_at,
             cam: crate::scene::Cam { pos: [0.0, -5.0, 1.6], target: [0.0; 3], lens: 50.0, clip: [0.02, 400.0], fstop: None, focus: None, projection: Proj::Persp, fov: None },
             env: [1.0, 0.0, 0.0, 0.0],
             cam_bg: match sc.world.cam_color { Some(c) => [c[0], c[1], c[2], 1.0], None => [0.0; 4] },
@@ -1291,7 +1317,16 @@ impl World {
 
     pub fn frame(&mut self, f: &Frame, render: bool) -> Option<(u32, u32, crate::gpu::Pix)> {
         let prev_cam = self.cam.clone();
+        for &(i, _, own) in &self.reveal_at {
+            self.st[i].hide = own;
+        }
         self.apply(f);
+        for r in &mut self.reveal_at {
+            r.2 = self.st[r.0].hide;
+            if f.f < r.1 {
+                self.st[r.0].hide = true;
+            }
+        }
         if let Some(p) = self.sim.as_ref().and_then(|s| s.poses.get(&f.f)) {
             for &(i, l, r) in p {
                 self.st[i].loc = l;
@@ -1983,6 +2018,35 @@ fn placements(grid: [u32; 3], spacing: [f32; 3], jitter: f32, spin: f32, seed: u
     out
 }
 
+/// Objects shown only from an event on: a mesh with an `on_impact`/`on_break` smoke modifier, and the frame of its first
+/// matching physics event (`i64::MAX` when none matches, so it stays hidden).
+fn event_reveal_frames(sc: &Scene, sim: Option<&crate::physics::Sim>) -> Vec<(usize, i64)> {
+    let mut out = Vec::new();
+    for (i, o) in sc.objects.iter().enumerate() {
+        let Kind::Mesh { modifiers, .. } = &o.kind else { continue };
+        let first = modifiers
+            .iter()
+            .filter_map(|m| match m {
+                crate::modifiers::Modifier::Smoke { on_impact, on_break, source_object, min_impulse, .. } if *on_impact || *on_break => Some(
+                    sim.and_then(|s| {
+                        s.events
+                            .iter()
+                            .filter(|ev| crate::particles::event_matches_filter(ev, *on_impact, *on_break, source_object.as_deref(), *min_impulse))
+                            .map(|ev| ev.frame)
+                            .min()
+                    })
+                    .unwrap_or(i64::MAX),
+                ),
+                _ => None,
+            })
+            .min();
+        if let Some(f) = first {
+            out.push((i, f));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1990,6 +2054,42 @@ mod tests {
     /// Camera as in `draw`: reversed infinite, 50 mm.
     fn camera(eye: Vec3, tgt: Vec3) -> Mat4 {
         Mat4::perspective_infinite_reverse_rh(0.8, 1.5, 0.02) * Mat4::look_at_rh(eye, tgt, Vec3::Z)
+    }
+
+    const BALL_AND_DUST: &str = r#"{"width": 32, "height": 32, "fps": 24,
+        "objects": [
+          {"name": "floor", "kind": "mesh", "mesh": {"prim": "plane", "size": [10, 10]}, "rigid": {"type": "passive"}},
+          {"name": "ball", "kind": "mesh", "mesh": {"prim": "sphere", "r": 0.2}, "loc": [0, 0, 1.5], "rigid": {"type": "active", "mass": 5.0}},
+          {"name": "dust", "kind": "mesh", "mesh": {"prim": "box", "size": [1, 1, 1]}, "loc": [0, 0, 0.5],
+           "modifiers": [{"type": "smoke", "size": [2, 2, 2], "res": 12, "steps": 20, "on_impact": true, "source_object": "ball"}]}
+        ]}"#;
+
+    #[test]
+    fn event_smoke_is_revealed_at_the_first_matching_impact() {
+        let sc: Scene = serde_json::from_str(BALL_AND_DUST).unwrap();
+        let frames: Vec<Frame> = (0..=24).map(|f| Frame { f, ..Default::default() }).collect();
+        let sim = crate::physics::simulate(&sc, &frames).unwrap();
+        let first = sim.events.iter().filter(|e| e.kind == crate::physics::PhysicsEventKind::Impact).map(|e| e.frame).min();
+        let first = first.expect("the falling ball hits the floor");
+        assert!(first > 0, "the impact happens after the start: {first}");
+        assert_eq!(event_reveal_frames(&sc, Some(&sim)), vec![(2, first)]);
+        assert_eq!(event_reveal_frames(&sc, None), vec![(2, i64::MAX)], "no simulation: no event, stays hidden");
+    }
+
+    /// Needs a GPU: `cargo test --release -- --ignored`.
+    #[test]
+    #[ignore]
+    fn event_triggered_smoke_stays_hidden_until_its_first_impact() {
+        let sc: Scene = serde_json::from_str(BALL_AND_DUST).unwrap();
+        let frames: Vec<Frame> = (0..=24).map(|f| Frame { f, ..Default::default() }).collect();
+        let mut w = World::load_opts(sc, &frames, std::path::Path::new("."), true).unwrap();
+        let first = w.sim.as_ref().unwrap().events.iter().filter(|e| e.kind == crate::physics::PhysicsEventKind::Impact).map(|e| e.frame).min();
+        let first = first.expect("the falling ball hits the floor");
+        assert!(first > 0, "the impact happens after the start: {first}");
+        for f in &frames {
+            w.frame(f, false);
+            assert_eq!(w.st[2].hide, f.f < first, "frame {}: smoke hidden only before the impact at {first}", f.f);
+        }
     }
 
     #[test]
@@ -2063,6 +2163,9 @@ fn prim_mesh(mesh: &Prim, resolve: &dyn Fn(&str) -> String) -> MeshData {
         Prim::Sphere { r, segs } => geom::make_sphere(*r, *segs),
         Prim::QuadSphere { r, segs } => geom::make_quad_sphere(*r, *segs),
         Prim::Rock { radius, seed, detail, fractures } => geom::make_rock(*radius, *seed, *detail, *fractures),
+        Prim::Limb { points, k, res, smooth } => crate::mesh_ops::make_limb_mesh(points, *k, *res, *smooth).to_meshdata(),
+        Prim::SdfBlend { items, k, res, max_tris, smooth } => crate::mesh_ops::make_sdf_blend_mesh(items, *k, *res, *max_tris, *smooth).to_meshdata(),
+        Prim::Inline { mesh: m, .. } => m.to_meshdata(),
         Prim::Patch { curves, u, v } => crate::patch::make_patch(curves, *u, *v).unwrap_or_else(|e| {
             eprintln!("{}", serde_json::json!({"ev": "warn", "msg": format!("{e:#}")}));
             MeshData::default()

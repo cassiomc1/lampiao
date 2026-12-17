@@ -57,6 +57,7 @@ mod inspect;
 mod look;
 mod export;
 mod export_target;
+mod fracture;
 mod mcp;
 mod gpu;
 mod scene;
@@ -182,7 +183,7 @@ usage:
                       warns with a lossy list per material when the format drops material data; --target bakes the
                       destination's unit and up axis into OBJ/STL/PLY and checks its triangle budget; .ifc writes IFC4
                       (one product per object: props.ifc_class/guid/storey/material/psets, triangulated body, colors)
-  lampiao bake <scene.json> --object <name|idx> --pass <albedo|normal|ao|rough|emit|orm> [--size N] --out <img.png>
+  lampiao bake <scene.json> --object <name|idx> --pass <albedo|normal|ao|rough|emit|orm|curv|cavity|edges> [--size N] --out <img.png>
                       bakes a UV-space pass of the object into a PNG texture
   lampiao bake-sim <scene.json> <frames.jsonl> --out <folder>
                       pre-simulates particles into binary cache files (.lptc)
@@ -217,9 +218,9 @@ usage:
   lampiao camera-match <points.json> [--image photo.jpg] [--lens mm] [--out cam.jsonl] [--frame 1]
                       the camera of a photo from 4+ marked points with known world positions (pose and lens, no
                       roll): cam pos/target/lens, per-point reprojection error and hints; --out writes a frames line
-  lampiao note <scene.json> --text \"..\" [--frame N] [--object name] [--at x,y,z]
-                      pins a note to a moment and an object in review.json (lampiao ui shows it; in the UI, select
-                      an object and press C)
+  lampiao note <scene.json> --text \"..\" [--frame N] [--object name] [--at x,y,z] [--image path.png] [--bbox x0,y0,x1,y1] [--strokes json]
+                      pins a note or visual markup to a moment and an object in review.json (lampiao ui shows it; in the UI, select
+                      an object and press C, or toggle Markup Mode with M)
   lampiao shot <shots.json> --out <frames.jsonl> [--into frames.jsonl]
                       camera moves as a camera track: static, dolly, orbit, handheld (seeded shake) and dolly_zoom
                       (lens follows the distance, the subject keeps its size); --into merges the cam into existing frames
@@ -357,7 +358,7 @@ fn montar_cli(_: &[String]) -> anyhow::Result<()> {
 }
 
 fn bake_cli(args: &[String]) -> anyhow::Result<()> {
-    anyhow::ensure!(args.len() >= 3, "usage: lampiao bake <scene.json> --object <name|idx> --pass <albedo|normal|ao|rough|emit> [--size N] --out <img.png>");
+    anyhow::ensure!(args.len() >= 3, "usage: lampiao bake <scene.json> --object <name|idx> --pass <albedo|normal|ao|rough|emit|orm|curv|cavity|edges> [--size N] --out <img.png>");
     let scene_path = &args[2];
     let mut obj = String::new();
     let mut pass = "albedo".to_string();

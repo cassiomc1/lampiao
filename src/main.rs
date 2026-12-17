@@ -7,6 +7,7 @@ mod bevel;
 mod compositor;
 mod condition;
 mod constraints;
+mod coplanar;
 mod curves;
 mod draw;
 mod drivers;
@@ -137,7 +138,7 @@ usage:
   lampiao worker      persistent JSON-lines worker over stdin/stdout (reuses the process between calls);
                       a line is {\"args\": [..]} or the {\"commandId\", \"arguments\"} envelope of `lampiao commands`
   lampiao check <scene.json> [frames.jsonl] [--profile general|game|print] [--target game|unity|mobile|print] [--max-tris N] [--objects a,b] [--frame N] [--rules rules.json|rules.ids]
-                      geometry audit (non-manifold, normals, watertight, UVs, triangle budget);
+                      geometry audit (non-manifold, normals, watertight, UVs, triangle budget, coplanar faces);
                       --target adds per-target budgets (triangles per object and maximum texture side);
                       --rules checks IDS-style rules (class, material, props, size, headroom) with failures and coverage
   lampiao compare <a.png|jpg> <b.png|jpg> [--diff out.png]

@@ -726,7 +726,7 @@ fn tools() -> Value {
         },
         {
             "name": "check",
-            "description": "Pure-Rust geometry audit of the evaluated meshes: non-manifold, flipped normals, watertight (3D printing), degenerate faces, shells, UVs and triangle budget.",
+            "description": "Pure-Rust geometry audit of the evaluated meshes: non-manifold, flipped normals, watertight (3D printing), degenerate faces, shells, UVs, triangle budget, and coplanar same-facing faces (z-fighting) between objects or duplicated inside one.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

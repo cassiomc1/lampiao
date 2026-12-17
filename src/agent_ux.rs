@@ -139,7 +139,7 @@ const SPEC_RENDER: &str = r#"# Lampião Topic: render
 
 const SPEC_EXPORT: &str = r#"# Lampião Topic: export
 Formats in `lampiao export scene.json --out <file>`:
-- `.glb` (`--quantize`: `KHR_mesh_quantization` i16 positions + TRS dequant, i8 normals, u16 UVs; `--validate`: glTF 2.0 spec check)
+- `.glb` (materials keep `coat`, `sheen`, `ior`, `spec_tint`, `aniso`, `thin_film` as `KHR_materials_*` extensions, `dispersion` is reported lost; `--quantize`: `KHR_mesh_quantization` i16 positions + TRS dequant, i8 normals, u16 UVs; `--validate`: glTF 2.0 spec check)
 - `.3mf` (OPC compliant, respects `scene.units`), `.usdz` (64-byte aligned + `UsdPhysics`), `.usda` (with `UsdPhysics.MassAPI`/`CollisionAPI`)
 - `.obj` (+ `.mtl`), `.ply`, `.stl`
 - Robotics & Engines: `.xml` (MuJoCo MJCF with exact Blow & Binstock inertia + `UCX_*` convex hulls), `.urdf` (ROS/Gazebo/Isaac URDF), `.tscn` (Godot 4 StaticBody3D + ConvexPolygonShape3D)

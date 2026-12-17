@@ -36,6 +36,74 @@ pub struct ExpMat {
     pub nearest: bool,
     /// images (indices in `ExpScene::imgs`): color (sRGB), normal, metal/roughness (G/B), emission (sRGB)
     pub img: [Option<usize>; 4],
+    /// Principled layers beyond metal/roughness, written as glTF `KHR_materials_*` extensions
+    pub pbr: PbrExt,
+}
+
+/// The Principled parameters the renderer uses beyond metal/roughness. `Default` is the neutral material
+/// (IOR 1.45, no coat, sheen, tint, anisotropy, thin film or dispersion), which writes no extension.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PbrExt {
+    pub ior: f32,
+    pub coat: f32,
+    pub coat_rough: f32,
+    pub sheen: f32,
+    pub sheen_tint: [f32; 3],
+    pub spec_tint: [f32; 3],
+    pub aniso: f32,
+    /// thin-film thickness in nm (0 = off)
+    pub thin_film: f32,
+    pub dispersion: f32,
+}
+
+impl Default for PbrExt {
+    fn default() -> Self {
+        PbrExt { ior: 1.45, coat: 0.0, coat_rough: 0.03, sheen: 0.0, sheen_tint: [1.0; 3], spec_tint: [1.0; 3], aniso: 0.0, thin_film: 0.0, dispersion: 0.0 }
+    }
+}
+
+impl PbrExt {
+    /// The features in use, by the names `lossy` reports. `transm` is the material's transmission: the renderer uses the
+    /// real IOR for glass and tinted specular (otherwise IOR 1.45 means the fixed F0 0.04, glTF's own default), and
+    /// dispersion only for glass.
+    fn features(&self, transm: f32) -> Vec<&'static str> {
+        let mut f = Vec::new();
+        if (self.ior - 1.45).abs() > 1e-4 || ((transm > 0.0 || self.spec_tint != [1.0; 3]) && self.ior != 1.5) { f.push("ior"); }
+        if self.coat > 0.0 { f.push("clearcoat"); }
+        if self.sheen > 0.0 { f.push("sheen"); }
+        if self.spec_tint != [1.0; 3] { f.push("specular_tint"); }
+        if self.aniso > 0.0 { f.push("anisotropy"); }
+        if self.thin_film > 0.0 { f.push("thin_film"); }
+        if self.dispersion > 1e-4 && transm > 0.0 { f.push("dispersion"); }
+        f
+    }
+
+    /// `(extension, object)` pairs for glTF, in a fixed order. Dispersion is not written: glTF applies it only to a
+    /// `KHR_materials_volume` with a thickness, which the renderer's glass does not have, so `lossy` reports it.
+    pub fn gltf_extensions(&self, transm: f32) -> Vec<(&'static str, Value)> {
+        let mut out = Vec::new();
+        let used = self.features(transm);
+        let has = |f: &str| used.contains(&f);
+        if has("ior") { out.push(("KHR_materials_ior", json!({"ior": self.ior}))); }
+        if has("clearcoat") {
+            out.push(("KHR_materials_clearcoat", json!({"clearcoatFactor": self.coat, "clearcoatRoughnessFactor": self.coat_rough})));
+        }
+        if has("sheen") {
+            // the renderer's sheen is a rim of `sheen × sheen_tint`; glTF has the color and a roughness (Blender's default)
+            let c = self.sheen_tint.map(|t| (t * self.sheen).clamp(0.0, 1.0));
+            out.push(("KHR_materials_sheen", json!({"sheenColorFactor": c, "sheenRoughnessFactor": 0.5})));
+        }
+        if has("specular_tint") { out.push(("KHR_materials_specular", json!({"specularColorFactor": self.spec_tint}))); }
+        if has("anisotropy") { out.push(("KHR_materials_anisotropy", json!({"anisotropyStrength": self.aniso}))); }
+        if has("thin_film") {
+            // one thickness (the renderer has no thickness map) on a film of IOR 1.38, as the path tracer models it
+            out.push((
+                "KHR_materials_iridescence",
+                json!({"iridescenceFactor": 1.0, "iridescenceIor": 1.38, "iridescenceThicknessMinimum": self.thin_film, "iridescenceThicknessMaximum": self.thin_film}),
+            ));
+        }
+        out
+    }
 }
 
 pub struct ExpObj {
@@ -60,8 +128,8 @@ pub struct Stats {
 }
 
 /// What a format drops from each material: `[{"material", "lost": [..]}]`, only for materials that lose something.
-/// It lists color and roughness always, the other features only when the material uses them. glTF keeps everything this
-/// exporter knows; MTL keeps factors, color/normal/emission maps and alpha; the other formats write geometry only.
+/// It lists color and roughness always, the other features only when the material uses them. glTF keeps everything but
+/// dispersion; MTL keeps factors, color/normal/emission maps and alpha; the other formats write geometry only.
 pub fn lossy(ext: &str, sc: &ExpScene) -> Vec<Value> {
     let used = |m: &ExpMat| -> Vec<&'static str> {
         // every material has a color and a roughness; the rest only when set
@@ -76,10 +144,11 @@ pub fn lossy(ext: &str, sc: &ExpScene) -> Vec<Value> {
         for (slot, name) in [(0, "color_map"), (1, "normal_map"), (2, "metal_rough_map"), (3, "emission_map")] {
             if m.img[slot].is_some() { f.push(name); }
         }
+        f.extend(m.pbr.features(m.transm));
         f
     };
     let kept: &[&str] = match ext {
-        "glb" => return Vec::new(),
+        "glb" => &["base_color", "alpha", "roughness", "metallic", "emission", "transmission", "alpha_blend", "alpha_mask", "nearest_sampling", "color_map", "normal_map", "metal_rough_map", "emission_map", "ior", "clearcoat", "sheen", "specular_tint", "anisotropy", "thin_film"],
         "obj" => &["base_color", "alpha", "roughness", "metallic", "emission", "alpha_blend", "color_map", "normal_map", "emission_map"],
         "ifc" => &["base_color", "alpha", "transmission"],
         _ => &[],
@@ -391,6 +460,14 @@ fn glb_opts(sc: &ExpScene, quantize: bool) -> Result<(Vec<u8>, Stats)> {
             mj["extensions"] = ex;
             if !ext_used.contains(&"KHR_materials_transmission") {
                 ext_used.push("KHR_materials_transmission");
+            }
+        }
+        for (name, ext) in m.pbr.gltf_extensions(m.transm) {
+            let mut ex = mj.get("extensions").cloned().unwrap_or(json!({}));
+            ex[name] = ext;
+            mj["extensions"] = ex;
+            if !ext_used.contains(&name) {
+                ext_used.push(name);
             }
         }
         if m.mask {
@@ -1044,8 +1121,8 @@ mod tests {
     fn scene() -> ExpScene {
         let bbox = Rc::new(crate::geom::make_box([1.0, 2.0, 3.0]));
         let mats = vec![
-            ExpMat { name: "bright green".into(), base: [0.2, 0.7, 0.3, 1.0], rough: 0.25, metal: 0.0, emit: [0.0; 3], transm: 0.0, blend: false, mask: false, nearest: false, img: [None; 4] },
-            ExpMat { name: "lâmpada".into(), base: [1.0, 1.0, 1.0, 0.5], rough: 0.6, metal: 0.4, emit: [4.0, 2.0, 0.0], transm: 0.0, blend: true, mask: false, nearest: false, img: [Some(0), None, None, None] }, // pt-ok: non-ASCII name
+            ExpMat { name: "bright green".into(), base: [0.2, 0.7, 0.3, 1.0], rough: 0.25, metal: 0.0, emit: [0.0; 3], transm: 0.0, blend: false, mask: false, nearest: false, img: [None; 4], pbr: PbrExt::default() },
+            ExpMat { name: "lâmpada".into(), base: [1.0, 1.0, 1.0, 0.5], rough: 0.6, metal: 0.4, emit: [4.0, 2.0, 0.0], transm: 0.0, blend: true, mask: false, nearest: false, img: [Some(0), None, None, None], pbr: PbrExt::default() }, // pt-ok: non-ASCII name
         ];
         let img = ImgSrc::Rgba { w: 2, h: 2, rgba: Rc::new(vec![255; 16]) };
         ExpScene {
@@ -1080,6 +1157,57 @@ mod tests {
             }
         });
         v
+    }
+
+    #[test]
+    fn principled_layers_become_gltf_extensions() {
+        let mut sc = scene();
+        sc.mats[0].transm = 0.5;
+        sc.mats[0].pbr = PbrExt {
+            ior: 1.6,
+            coat: 0.8,
+            coat_rough: 0.1,
+            sheen: 0.5,
+            sheen_tint: [1.0, 0.6, 0.4],
+            spec_tint: [0.9, 0.9, 1.0],
+            aniso: 0.4,
+            thin_film: 380.0,
+            dispersion: 0.2,
+        };
+        let d = tmpdir("glb_pbr");
+        let p = d.join("x.glb").to_string_lossy().to_string();
+        let (files, _) = write(&p, &sc).unwrap();
+        let bytes = &files.iter().find(|f| f.0 == p).unwrap().1;
+        let rep = validate_glb(bytes).unwrap();
+        assert_eq!(rep["ok"], json!(true), "{rep}");
+        // the JSON chunk follows the 12-byte header and the 8-byte chunk header
+        let n = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let doc: Value = serde_json::from_slice(&bytes[20..20 + n]).unwrap();
+        let ex = &doc["materials"][0]["extensions"];
+        assert_eq!(ex["KHR_materials_ior"]["ior"], json!(1.6f32));
+        assert_eq!(ex["KHR_materials_clearcoat"]["clearcoatFactor"], json!(0.8f32));
+        assert_eq!(ex["KHR_materials_sheen"]["sheenColorFactor"], json!([0.5f32, 0.3f32, 0.2f32]));
+        assert_eq!(ex["KHR_materials_specular"]["specularColorFactor"], json!([0.9f32, 0.9f32, 1.0f32]));
+        assert_eq!(ex["KHR_materials_anisotropy"]["anisotropyStrength"], json!(0.4f32));
+        assert_eq!(ex["KHR_materials_iridescence"]["iridescenceThicknessMaximum"], json!(380.0f32));
+        assert!(ex.get("KHR_materials_dispersion").is_none(), "dispersion needs a volume thickness glTF can't get");
+        // the neutral material writes none of them, and they are optional for readers
+        assert!(doc["materials"][1]["extensions"].get("KHR_materials_ior").is_none());
+        let used: Vec<&str> = doc["extensionsUsed"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        assert!(used.contains(&"KHR_materials_clearcoat") && used.contains(&"KHR_materials_iridescence"), "{used:?}");
+        assert!(doc.get("extensionsRequired").is_none());
+        // a format without these layers says so
+        let lost = lossy("obj", &sc);
+        let l0 = lost.iter().find(|m| m["material"] == "bright green").unwrap();
+        for f in ["ior", "clearcoat", "sheen", "specular_tint", "anisotropy", "thin_film", "dispersion"] {
+            assert!(l0["lost"].as_array().unwrap().iter().any(|v| v == f), "obj must report {f} as lost: {l0}");
+        }
+        assert_eq!(lossy("glb", &sc), vec![json!({"material": "bright green", "lost": ["dispersion"]})]);
+        // dispersion and the real IOR 1.45 count only for glass
+        let opaque = PbrExt { dispersion: 0.3, ..PbrExt::default() };
+        assert!(opaque.features(0.0).is_empty());
+        assert_eq!(opaque.features(1.0), vec!["ior", "dispersion"]);
+        assert_eq!(opaque.gltf_extensions(1.0), vec![("KHR_materials_ior", json!({"ior": 1.45f32}))]);
     }
 
     #[test]

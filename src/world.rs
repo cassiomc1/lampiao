@@ -1273,6 +1273,17 @@ impl World {
                     mask: u.g[0] > 0.5,
                     nearest: self.gmats[k].nearest,
                     img,
+                    pbr: crate::export::PbrExt {
+                        ior: u.p2[0],
+                        coat: u.p2[1],
+                        coat_rough: u.p2[2],
+                        sheen: u.p2[3],
+                        sheen_tint: [u.p3[0], u.p3[1], u.p3[2]],
+                        spec_tint: [u.p4[0], u.p4[1], u.p4[2]],
+                        aniso: u.p3[3],
+                        thin_film: u.p4[3],
+                        dispersion: u.x[2],
+                    },
                 });
                 made.insert(key, mats.len() - 1);
                 part.1 = mats.len() - 1;

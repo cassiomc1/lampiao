@@ -393,7 +393,7 @@ mod tests {
         let md = crate::geom::make_box([2.0, 1.0, 3.0]);
         let es = ExpScene {
             objs: vec![ExpObj { name: "Wall A".into(), parts: vec![(Rc::new(md), 0)], xf: vec![glam::Mat4::from_translation(Vec3::new(5.0, 0.0, 1.5))] }],
-            mats: vec![ExpMat { name: "concrete".into(), base: [0.5, 0.5, 0.5, 1.0], rough: 0.7, metal: 0.0, emit: [0.0; 3], transm: 0.0, blend: false, mask: false, nearest: false, img: [None; 4] }],
+            mats: vec![ExpMat { name: "concrete".into(), base: [0.5, 0.5, 0.5, 1.0], rough: 0.7, metal: 0.0, emit: [0.0; 3], transm: 0.0, blend: false, mask: false, nearest: false, img: [None; 4], pbr: Default::default() }],
             imgs: vec![],
         };
         let mut props = HashMap::new();

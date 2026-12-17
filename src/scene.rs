@@ -650,8 +650,9 @@ pub enum Prim {
         params: serde_json::Map<String, serde_json::Value>,
     },
     /// In-memory generated polygon mesh (e.g. Voronoi fracture shards); never deserialized directly from JSON.
+    /// `inner_mat`, when set, is the material of the faces in material slot 1 (fracture cut faces).
     #[serde(skip)]
-    Inline(Box<crate::mesh::Mesh>),
+    Inline { mesh: Box<crate::mesh::Mesh>, inner_mat: Option<String> },
 }
 
 fn d_patch_n() -> u32 { 16 }

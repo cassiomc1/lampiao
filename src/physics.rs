@@ -61,7 +61,7 @@ fn shape(sc: &Scene, i: usize) -> Option<(SharedShape, Isometry<f32>)> {
             Prim::Rock { radius, seed, detail, fractures } => Some(crate::geom::make_rock(*radius, *seed, *detail, *fractures)),
             Prim::Limb { points, k, res, smooth } => Some(crate::mesh_ops::make_limb_mesh(points, *k, *res, *smooth).to_meshdata()),
             Prim::SdfBlend { items, k, res, max_tris, smooth } => Some(crate::mesh_ops::make_sdf_blend_mesh(items, *k, *res, *max_tris, *smooth).to_meshdata()),
-            Prim::Inline(m) => Some(m.to_meshdata()),
+            Prim::Inline { mesh: m, .. } => Some(m.to_meshdata()),
             _ => None,
         };
         if let Some(md) = md {
@@ -107,7 +107,7 @@ fn shape(sc: &Scene, i: usize) -> Option<(SharedShape, Isometry<f32>)> {
             let sh = SharedShape::convex_hull(&pts).unwrap_or_else(|| SharedShape::ball(0.25 * s.max_element()));
             (sh, iso(None))
         }
-        Prim::Inline(m) => {
+        Prim::Inline { mesh: m, .. } => {
             let pts: Vec<Point<f32>> = m.pos.iter().map(|p| Point::new(p.x * s.x, p.y * s.y, p.z * s.z)).collect();
             let sh = SharedShape::convex_hull(&pts).unwrap_or_else(|| SharedShape::ball(0.1 * s.max_element()));
             (sh, iso(None))
@@ -599,6 +599,10 @@ pub fn simulate(sc: &Scene, frames: &[Frame]) -> Option<Sim> {
     let mut now = t0;
     let mut poses = HashMap::new();
     let mut events: Vec<PhysicsEvent> = Vec::new();
+    // Contact impulse of each touching pair on the previous substep. Only the rise over it counts as a shock:
+    // resting support (a heavy wall on the floor, a crate on a table) is a steady impulse, not an impact.
+    let mut prev_contact: HashMap<(usize, usize), f32> = HashMap::new();
+    let mut first_step = true;
     for (f, t) in fs {
         let mut frame_impacts: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
         while now + params.dt * 0.5 < t {
@@ -644,27 +648,34 @@ pub fn simulate(sc: &Scene, frames: &[Frame]) -> Option<Sim> {
                 .lock()
                 .map(|mut g| std::mem::take(&mut *g))
                 .unwrap_or_default();
+            let mut cur_contact: HashMap<(usize, usize), f32> = HashMap::with_capacity(hits.len());
             for hit in hits {
                 let (Some(&oa), Some(&ob)) = (col_to_obj.get(&hit.c1), col_to_obj.get(&hit.c2)) else {
                     continue;
                 };
                 let pkey = if oa < ob { (oa, ob) } else { (ob, oa) };
+                cur_contact.insert(pkey, hit.impulse);
+                // contacts already present when the simulation starts are the scene's resting state
+                if first_step {
+                    continue;
+                }
+                let shock = (hit.impulse - prev_contact.get(&pkey).copied().unwrap_or(0.0)).max(0.0);
                 if !bonded_pairs.contains(&pkey) {
                     for oid in [oa, ob] {
                         let e = ext_shock.entry(oid).or_insert((0.0, hit.pos, hit.normal));
-                        if hit.impulse > e.0 {
-                            *e = (hit.impulse, hit.pos, hit.normal);
+                        if shock > e.0 {
+                            *e = (shock, hit.pos, hit.normal);
                         }
                     }
                 }
-                if hit.impulse > 0.5 && frame_impacts.insert(pkey) {
+                if shock > 0.5 && !bonded_pairs.contains(&pkey) && frame_impacts.insert(pkey) {
                     events.push(PhysicsEvent {
                         kind: PhysicsEventKind::Impact,
                         frame: f,
                         time: next_t,
                         pos: hit.pos.to_array(),
                         normal: hit.normal.normalize_or_zero().to_array(),
-                        impulse: hit.impulse,
+                        impulse: shock,
                         object_a: oa,
                         object_b: ob,
                         name_a: sc.objects[oa].name.clone(),
@@ -672,6 +683,8 @@ pub fn simulate(sc: &Scene, frames: &[Frame]) -> Option<Sim> {
                     });
                 }
             }
+            prev_contact = cur_contact;
+            first_step = false;
 
             // 2. Check breakable fixed joints against solver impulse / force and external shock
             if !breakables.is_empty() {

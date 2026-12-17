@@ -587,16 +587,20 @@ pub fn simulate_smoke_with_events(
     let origin = -span * 0.5;
 
     let dt = 0.08f32;
-    let n_steps = steps.clamp(1, 80);
+    // A burst is a puff, not a steady source: left to run all `steps` it fades below the threshold and the mesh is
+    // empty. The mesh is the cloud a little after the last burst (a quarter of `steps`, at least 4).
+    let last_burst = injections.iter().map(|inj| inj.step.saturating_add(3)).max().unwrap_or(0);
+    let n_steps = steps.clamp(1, 80).min(last_burst.saturating_add((steps / 4).max(4)));
     for s in 0..n_steps {
         for inj in injections {
             // Inject over a short 3-step puff window starting at `inj.step`
             if s >= inj.step && s < inj.step.saturating_add(3) {
                 let u = ((inj.pos_local - origin) / span).clamp(Vec3::ZERO, Vec3::ONE);
-                let cx = (u.x * (n - 1) as f32).round() as isize;
-                let cy = (u.y * (n - 1) as f32).round() as isize;
-                let cz = (u.z * (n - 1) as f32).round() as isize;
                 let rad = inj.radius.clamp(1.0, 5.0).ceil() as isize;
+                // keep the whole puff inside the domain: an impact on the floor sits on its bottom face, where the
+                // boundary cells hold no density and would swallow a puff centred on them
+                let inner = |t: f32| ((t * (n - 1) as f32).round() as isize).clamp((rad + 1).min(n as isize / 2), (n as isize - 2 - rad).max(n as isize / 2));
+                let (cx, cy, cz) = (inner(u.x), inner(u.y), inner(u.z));
                 let r2 = (inj.radius.max(1.0)).powi(2);
                 let str_k = inj.strength.max(0.1);
                 for dz in -rad..=rad {
@@ -978,5 +982,15 @@ mod tests {
         after.mesh.validate().unwrap();
         let avg_x = after.mesh.pos.iter().map(|p| p.x).sum::<f32>() / after.mesh.pos.len() as f32;
         assert!(avg_x > 0.05, "smoke cloud should be centered near +X injection (+0.25), got avg_x={avg_x}");
+    }
+}
+#[cfg(test)]
+mod event_smoke_tests {
+    #[test]
+    fn a_burst_on_the_floor_still_makes_a_cloud_after_many_steps() {
+        // the impact sits on the domain's bottom face and the modifier asks for 24 steps
+        let inj = [super::SmokeInjection { pos_local: glam::Vec3::new(0.0, 0.0, -0.6), step: 0, radius: 2.0, strength: 1.5 }];
+        let r = super::simulate_smoke_with_events([1.6, 1.6, 1.2], 20, 24, 1.5, 0.2, &inj);
+        assert!(!r.mesh.faces.is_empty(), "the puff must not fade or vanish into the boundary: total {}", r.total_density);
     }
 }

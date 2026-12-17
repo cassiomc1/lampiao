@@ -546,6 +546,118 @@ pub fn simulate_soft_body_opts(
 // SMOKE & FIRE (3D Eulerian grid -> isodensity surface)
 // ============================================================================
 
+/// Discrete smoke/dust density injection triggered by a physics event (Break / Impact).
+#[derive(Clone, Copy, Debug)]
+pub struct SmokeInjection {
+    /// Local position inside the smoke domain `[-size/2, +size/2]`.
+    pub pos_local: Vec3,
+    /// Simulation step index when the burst begins.
+    pub step: u32,
+    /// Radius of the injected cloud in grid cells (default ~1.5).
+    pub radius: f32,
+    /// Peak density/temperature strength injected per burst step.
+    pub strength: f32,
+}
+
+/// Output of `simulate_smoke_with_events`: extracted isosurface mesh plus raw voxel density grid.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct SmokeFieldResult {
+    pub mesh: Mesh,
+    pub density: Vec<f32>,
+    pub res: usize,
+    pub total_density: f32,
+}
+
+/// Simulates a 3D Eulerian smoke grid driven by discrete `SmokeInjection` events (e.g. physics breaks/impacts).
+pub fn simulate_smoke_with_events(
+    size: [f32; 3],
+    res: u32,
+    steps: u32,
+    buoyancy: f32,
+    threshold: f32,
+    injections: &[SmokeInjection],
+) -> SmokeFieldResult {
+    let n = res.clamp(8, 32) as usize;
+    let mut dens = vec![0.0f32; n * n * n];
+    let mut temp = vec![0.0f32; n * n * n];
+    let mut vz = vec![0.0f32; n * n * n];
+    let idx = |x: usize, y: usize, z: usize| x + n * (y + n * z);
+    let span = Vec3::from(size).max(Vec3::splat(1e-3));
+    let origin = -span * 0.5;
+
+    let dt = 0.08f32;
+    let n_steps = steps.clamp(1, 80);
+    for s in 0..n_steps {
+        for inj in injections {
+            // Inject over a short 3-step puff window starting at `inj.step`
+            if s >= inj.step && s < inj.step.saturating_add(3) {
+                let u = ((inj.pos_local - origin) / span).clamp(Vec3::ZERO, Vec3::ONE);
+                let cx = (u.x * (n - 1) as f32).round() as isize;
+                let cy = (u.y * (n - 1) as f32).round() as isize;
+                let cz = (u.z * (n - 1) as f32).round() as isize;
+                let rad = inj.radius.clamp(1.0, 5.0).ceil() as isize;
+                let r2 = (inj.radius.max(1.0)).powi(2);
+                let str_k = inj.strength.max(0.1);
+                for dz in -rad..=rad {
+                    for dy in -rad..=rad {
+                        for dx in -rad..=rad {
+                            let d2 = (dx * dx + dy * dy + dz * dz) as f32;
+                            if d2 > r2 {
+                                continue;
+                            }
+                            let x = (cx + dx).clamp(1, n as isize - 2) as usize;
+                            let y = (cy + dy).clamp(1, n as isize - 2) as usize;
+                            let z = (cz + dz).clamp(1, n as isize - 2) as usize;
+                            let w = (1.0 - d2 / (r2 + 1e-4)).max(0.15);
+                            let i = idx(x, y, z);
+                            dens[i] = (dens[i] + 0.9 * str_k * w).min(2.5);
+                            temp[i] = (temp[i] + 1.2 * str_k * w).min(3.0);
+                        }
+                    }
+                }
+            }
+        }
+        for z in 1..n - 1 {
+            for y in 1..n - 1 {
+                for x in 1..n - 1 {
+                    let i = idx(x, y, z);
+                    vz[i] = (vz[i] + buoyancy * temp[i] * dt).clamp(0.0, 3.0);
+                }
+            }
+        }
+        let mut nd = vec![0.0f32; n * n * n];
+        let mut nt = vec![0.0f32; n * n * n];
+        for z in 1..n - 1 {
+            for y in 1..n - 1 {
+                for x in 1..n - 1 {
+                    let i = idx(x, y, z);
+                    let src_z = (z as f32 - vz[i] * dt * n as f32 * 0.25).clamp(0.0, (n - 1) as f32);
+                    let z0 = src_z.floor() as usize;
+                    let z1 = (z0 + 1).min(n - 1);
+                    let f = src_z - z0 as f32;
+                    let adv_d = dens[idx(x, y, z0)] * (1.0 - f) + dens[idx(x, y, z1)] * f;
+                    let adv_t = temp[idx(x, y, z0)] * (1.0 - f) + temp[idx(x, y, z1)] * f;
+                    let nbr_d = (dens[idx(x - 1, y, z)] + dens[idx(x + 1, y, z)] + dens[idx(x, y - 1, z)] + dens[idx(x, y + 1, z)]) * 0.25;
+                    nd[i] = (adv_d * 0.84 + nbr_d * 0.16) * 0.96;
+                    nt[i] = adv_t * 0.93;
+                }
+            }
+        }
+        dens = nd;
+        temp = nt;
+    }
+
+    let total_density: f32 = dens.iter().sum();
+    let mesh = scalar_field_to_mesh(&dens, n, span, threshold.max(0.05), true);
+    SmokeFieldResult {
+        mesh,
+        density: dens,
+        res: n,
+        total_density,
+    }
+}
+
 pub fn simulate_smoke_mesh(size: [f32; 3], res: u32, steps: u32, buoyancy: f32, threshold: f32) -> Mesh {
     let n = res.clamp(8, 32) as usize;
     let mut dens = vec![0.0f32; n * n * n];
@@ -844,5 +956,27 @@ mod tests {
         let q_true = Quat::from_rotation_z(std::f32::consts::FRAC_PI_4);
         let q_est = extract_rotation(Mat3::from_quat(q_true) * 2.5, Quat::IDENTITY, 12);
         assert!(q_true.dot(q_est).abs() > 0.9999, "polar rotation err: dot={}", q_true.dot(q_est));
+    }
+
+    #[test]
+    fn event_triggered_smoke_injects_density_at_break_step_and_location() {
+        let inj = [SmokeInjection {
+            pos_local: Vec3::new(0.25, -0.1, -0.2),
+            step: 6,
+            radius: 2.0,
+            strength: 1.5,
+        }];
+        // Before break step 6: zero smoke density
+        let before = simulate_smoke_with_events([2.0, 2.0, 2.0], 14, 5, 2.0, 0.15, &inj);
+        assert_eq!(before.total_density, 0.0, "no smoke should exist before break step 6");
+        assert!(before.mesh.faces.is_empty());
+
+        // After break step 6: substantial smoke density & valid isosurface mesh around the break point
+        let after = simulate_smoke_with_events([2.0, 2.0, 2.0], 14, 12, 2.0, 0.15, &inj);
+        assert!(after.total_density > 5.0, "smoke density should be injected after break: {}", after.total_density);
+        assert!(after.mesh.faces.len() > 12, "smoke mesh should have faces: {}", after.mesh.faces.len());
+        after.mesh.validate().unwrap();
+        let avg_x = after.mesh.pos.iter().map(|p| p.x).sum::<f32>() / after.mesh.pos.len() as f32;
+        assert!(avg_x > 0.05, "smoke cloud should be centered near +X injection (+0.25), got avg_x={avg_x}");
     }
 }

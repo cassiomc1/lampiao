@@ -472,6 +472,97 @@ fn ear_clip(p: &[Vec3], n: Vec3) -> Vec<[usize; 3]> {
     out
 }
 
+/// Computes per-vertex geometric masks `(curv, cavity, edges)` from 1-ring edge-normal divergence:
+/// - `curv`: signed mean curvature estimate (`1/m`, > 0 on convex ridges/corners, < 0 in concave creases/valleys, ~0 on flat planes)
+/// - `cavity`: normalized `[0, 1]` concavity / crease mask (high in valleys/crevices, 0 on flat/convex surfaces)
+/// - `edges`: normalized `[0, 1]` convex edge mask (high on sharp convex edges, 0 on flat/concave surfaces)
+pub fn compute_vertex_geometric_masks(mesh: &Mesh) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    let nv = mesh.pos.len();
+    if nv == 0 {
+        return (Vec::new(), Vec::new(), Vec::new());
+    }
+    // 1. Area-weighted smooth vertex normals (using welded positions so flat-shaded boxes/creases still have smooth ring normals)
+    let mut vnrm = vec![Vec3::ZERO; nv];
+    let mut nbrs: Vec<Vec<usize>> = vec![Vec::new(); nv];
+    for f in 0..mesh.faces.len() {
+        let r = mesh.face_corners(f);
+        let len = r.end - r.start;
+        if len < 3 {
+            continue;
+        }
+        let p0 = mesh.pos[mesh.corner_vert[r.start] as usize];
+        let mut area_n = Vec3::ZERO;
+        for k in 1..len - 1 {
+            let p1 = mesh.pos[mesh.corner_vert[r.start + k] as usize];
+            let p2 = mesh.pos[mesh.corner_vert[r.start + k + 1] as usize];
+            area_n += (p1 - p0).cross(p2 - p0);
+        }
+        for k in 0..len {
+            let va = mesh.corner_vert[r.start + k] as usize;
+            let vb = mesh.corner_vert[r.start + (k + 1) % len] as usize;
+            vnrm[va] += area_n;
+            if va != vb {
+                nbrs[va].push(vb);
+                nbrs[vb].push(va);
+            }
+        }
+    }
+    for n in &mut vnrm {
+        let l = n.length();
+        if l > 1e-8 {
+            *n /= l;
+        } else {
+            *n = Vec3::Z;
+        }
+    }
+    for nb in &mut nbrs {
+        nb.sort_unstable();
+        nb.dedup();
+    }
+
+    let mut curv = vec![0.0f32; nv];
+    let mut cavity = vec![0.0f32; nv];
+    let mut edges = vec![0.0f32; nv];
+    for i in 0..nv {
+        if nbrs[i].is_empty() {
+            continue;
+        }
+        let pi = mesh.pos[i];
+        let ni = vnrm[i];
+        let mut sum_metric = 0.0f32;
+        let mut sum_ang = 0.0f32;
+        let mut cnt = 0.0f32;
+        for &j in &nbrs[i] {
+            let e = mesh.pos[j] - pi;
+            let len = e.length();
+            if len < 1e-7 {
+                continue;
+            }
+            let e_hat = e / len;
+            let dn = vnrm[j] - ni;
+            let proj = dn.dot(e_hat);
+            sum_metric += proj / len;
+            sum_ang += proj;
+            cnt += 1.0;
+        }
+        if cnt > 0.0 {
+            let k_m = sum_metric / cnt;
+            let k_a = sum_ang / cnt;
+            curv[i] = k_m;
+            cavity[i] = (-k_a * 1.6).clamp(0.0, 1.0);
+            edges[i] = (k_a * 1.6).clamp(0.0, 1.0);
+        }
+    }
+    (curv, cavity, edges)
+}
+
+/// Computes per-vertex `(curv, cavity)` masks for `mesh`.
+#[allow(dead_code)]
+pub fn compute_vertex_curvature_cavity(mesh: &Mesh) -> (Vec<f32>, Vec<f32>) {
+    let (curv, cavity, _) = compute_vertex_geometric_masks(mesh);
+    (curv, cavity)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -628,5 +719,58 @@ mod tests {
         let mut m = Mesh::from_meshdata(&geom::make_plane([1.0, 1.0]));
         m.groups.push(VertexGroup { name: "g".into(), w: vec![1.0] });
         assert!(m.validate().is_err());
+    }
+
+    #[test]
+    fn curvature_cavity_edges_distinguish_plane_convex_and_concave_crease() {
+        // 1. Flat plane: curv ≈ 0, cavity == 0, edges == 0
+        let plane = Mesh::from_meshdata(&geom::make_plane([2.0, 2.0]));
+        let (pc, pcav, pedge) = compute_vertex_geometric_masks(&plane);
+        assert!(pc.iter().all(|&c| c.abs() < 1e-5), "plane curv: {pc:?}");
+        assert!(pcav.iter().all(|&c| c.abs() < 1e-5), "plane cavity: {pcav:?}");
+        assert!(pedge.iter().all(|&c| c.abs() < 1e-5), "plane edges: {pedge:?}");
+
+        // 2. Convex cube: curv > 0, edges > 0, cavity == 0
+        let cube = Mesh::from_meshdata(&geom::make_box([1.0, 1.0, 1.0]));
+        let (bc, bcav, bedge) = compute_vertex_geometric_masks(&cube);
+        assert!(bc.iter().all(|&c| c > 0.5), "cube curv should be positive: {bc:?}");
+        assert!(bedge.iter().all(|&e| e > 0.5), "cube edges should be positive: {bedge:?}");
+        assert!(bcav.iter().all(|&c| c < 1e-5), "cube cavity should be zero: {bcav:?}");
+
+        // 3. Convex unit sphere: curv ≈ +1.0 > 0
+        let sph = Mesh::from_meshdata(&geom::make_sphere(1.0, 24));
+        let (sc, scav) = compute_vertex_curvature_cavity(&sph);
+        let eq_curv: Vec<f32> = sph
+            .pos
+            .iter()
+            .zip(&sc)
+            .filter(|(p, _)| p.z.abs() < 0.3)
+            .map(|(_, &c)| c)
+            .collect();
+        let mean_eq = eq_curv.iter().sum::<f32>() / eq_curv.len() as f32;
+        assert!(mean_eq > 0.7 && mean_eq < 1.3, "unit sphere mean curv ≈ 1.0, got {mean_eq}");
+        assert!(scav.iter().all(|&c| c < 0.05), "sphere should have ~0 cavity");
+
+        // 4. Concave L-bracket inner crease (two perpendicular quads meeting along x=0, z=0)
+        // Face A on z=0 (normal +Z): (0,0,0), (1,0,0), (1,1,0), (0,1,0)
+        // Face B on x=0 (normal +X): (0,0,0), (0,1,0), (0,1,1), (0,0,1)
+        let mut lmesh = Mesh {
+            pos: vec![
+                Vec3::new(0.0, 0.0, 0.0), // 0: crease
+                Vec3::new(1.0, 0.0, 0.0), // 1
+                Vec3::new(1.0, 1.0, 0.0), // 2
+                Vec3::new(0.0, 1.0, 0.0), // 3: crease
+                Vec3::new(0.0, 1.0, 1.0), // 4
+                Vec3::new(0.0, 0.0, 1.0), // 5
+            ],
+            gen: vec![Vec3::ZERO; 6],
+            ..Default::default()
+        };
+        lmesh.add_face(&[0, 1, 2, 3], &[Vec2::ZERO; 4], &[Vec3::Z; 4], 0, false);
+        lmesh.add_face(&[0, 3, 4, 5], &[Vec2::ZERO; 4], &[Vec3::X; 4], 0, false);
+        let (lc, lcav, ledge) = compute_vertex_geometric_masks(&lmesh);
+        assert!(lc[0] < -0.2 && lc[3] < -0.2, "L-bracket crease curv should be negative: {lc:?}");
+        assert!(lcav[0] > 0.5 && lcav[3] > 0.5, "L-bracket crease cavity should be > 0.5: {lcav:?}");
+        assert!(ledge[0] < 1e-5 && ledge[3] < 1e-5, "L-bracket crease edges should be 0: {ledge:?}");
     }
 }

@@ -353,7 +353,9 @@ fn srgb_u8(v: f32) -> u8 {
     (s * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
-/// Bakes a pass (`albedo`, `normal`, `ao`, `rough`, `emit`, `orm`) of an object's mesh into a UV PNG texture.
+/// Bakes a pass (`albedo`, `normal`, `ao`, `rough`, `emit`, `orm`, `curv`, `cavity`, `edges`)
+/// of an object's mesh into a UV PNG texture. Evaluates `mat.shader` / `mat.nodes` on CPU with
+/// interpolated per-vertex geometric masks (`curv`, `cavity`, `edges`, `up`).
 pub fn bake_mesh(
     md: &crate::geom::MeshData,
     occluders: &[(Vec3, Vec3, Vec3)],
@@ -361,16 +363,53 @@ pub fn bake_mesh(
     pass: &str,
     size: u32,
 ) -> anyhow::Result<Vec<u8>> {
-    ensure!(matches!(pass, "albedo" | "normal" | "ao" | "rough" | "emit" | "orm"), "bake: invalid pass \"{pass}\" (use albedo, normal, ao, rough, emit or orm)");
+    ensure!(
+        matches!(pass, "albedo" | "normal" | "ao" | "rough" | "emit" | "orm" | "curv" | "cavity" | "edges"),
+        "bake: invalid pass \"{pass}\" (use albedo, normal, ao, rough, emit, orm, curv, cavity or edges)"
+    );
     let n = size.clamp(16, 4096) as usize;
     let mut img = vec![0u8; n * n * 4];
     let mut mask = vec![false; n * n];
 
+    // Precompute per-vertex geometric curvature / cavity / edges from welded polygon topology
+    let poly = Mesh::from_meshdata(md);
+    let (m_curv, m_cav, m_edge) = crate::mesh::compute_vertex_geometric_masks(&poly);
+    let mut pos_to_mask: HashMap<[u32; 3], (f32, f32, f32)> = HashMap::with_capacity(poly.pos.len());
+    for (vi, p) in poly.pos.iter().enumerate() {
+        pos_to_mask.insert(
+            [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()],
+            (m_curv[vi], m_cav[vi], m_edge[vi]),
+        );
+    }
+    let v_masks: Vec<(f32, f32, f32)> = md
+        .v
+        .iter()
+        .map(|v| {
+            let k = [v.pos[0].to_bits(), v.pos[1].to_bits(), v.pos[2].to_bits()];
+            pos_to_mask.get(&k).copied().unwrap_or((0.0, 0.0, 0.0))
+        })
+        .collect();
+
+    // Compile shader shorthand or reuse precompiled node graph for CPU per-pixel shading
+    let compiled_graph = if let (Some(nodes), Some(out)) = (&mat.nodes, &mat.out) {
+        Some((nodes.clone(), out.clone()))
+    } else if let Some(src) = &mat.shader {
+        Some(crate::presets::compile_shader_shorthand(src, mat)?)
+    } else {
+        None
+    };
+
     let ntris = md.i.len() / 3;
     for ti in 0..ntris {
-        let v0 = &md.v[md.i[ti * 3] as usize];
-        let v1 = &md.v[md.i[ti * 3 + 1] as usize];
-        let v2 = &md.v[md.i[ti * 3 + 2] as usize];
+        let i0 = md.i[ti * 3] as usize;
+        let i1 = md.i[ti * 3 + 1] as usize;
+        let i2 = md.i[ti * 3 + 2] as usize;
+        let v0 = &md.v[i0];
+        let v1 = &md.v[i1];
+        let v2 = &md.v[i2];
+        let m0 = v_masks[i0];
+        let m1 = v_masks[i1];
+        let m2 = v_masks[i2];
         let u0 = Vec2::from(v0.uv) * n as f32;
         let u1 = Vec2::from(v1.uv) * n as f32;
         let u2 = Vec2::from(v2.uv) * n as f32;
@@ -390,23 +429,69 @@ pub fn bake_mesh(
                 let w2 = 1.0 - w0 - w1;
                 if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 { continue; }
                 let pos = Vec3::from(v0.pos) * w0 + Vec3::from(v1.pos) * w1 + Vec3::from(v2.pos) * w2;
+                let opos = Vec3::from(v0.opos) * w0 + Vec3::from(v1.opos) * w1 + Vec3::from(v2.opos) * w2;
+                let gen = Vec3::from(v0.gen) * w0 + Vec3::from(v1.gen) * w1 + Vec3::from(v2.gen) * w2;
+                let uv = Vec2::from(v0.uv) * w0 + Vec2::from(v1.uv) * w1 + Vec2::from(v2.uv) * w2;
                 let nrm = (Vec3::from(v0.nrm) * w0 + Vec3::from(v1.nrm) * w1 + Vec3::from(v2.nrm) * w2).normalize_or_zero();
+                let curv = m0.0 * w0 + m1.0 * w1 + m2.0 * w2;
+                let cavity = (m0.1 * w0 + m1.1 * w1 + m2.1 * w2).clamp(0.0, 1.0);
+                let edges = (m0.2 * w0 + m1.2 * w1 + m2.2 * w2).clamp(0.0, 1.0);
+                let up = nrm.z.clamp(0.0, 1.0);
+
+                let eval_mat = || -> crate::nodes::CpuOut {
+                    if let Some((ref nodes, ref out_map)) = compiled_graph {
+                        let ctx = crate::nodes::EvalCtx {
+                            pos,
+                            obj: opos,
+                            gen,
+                            nrm,
+                            uv,
+                            curv,
+                            cavity,
+                            edges,
+                            up,
+                            time: 0.0,
+                        };
+                        crate::nodes::eval_graph_cpu(nodes, out_map, mat, &ctx)
+                            .unwrap_or_else(|_| crate::nodes::CpuOut::from_material(mat))
+                    } else {
+                        crate::nodes::CpuOut::from_material(mat)
+                    }
+                };
+
                 let rgb: [u8; 3] = match pass {
-                    "albedo" => [srgb_u8(mat.base[0]), srgb_u8(mat.base[1]), srgb_u8(mat.base[2])],
+                    "albedo" => {
+                        let c = eval_mat();
+                        [srgb_u8(c.base[0]), srgb_u8(c.base[1]), srgb_u8(c.base[2])]
+                    }
                     "normal" => [
                         ((nrm.x * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8,
                         ((nrm.y * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8,
                         ((nrm.z * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8,
                     ],
+                    "curv" => {
+                        // Signed curvature encoded around 0.5 (128 = flat, >128 = convex, <128 = concave)
+                        let s = (0.5 + 0.5 * (curv * 0.25).clamp(-1.0, 1.0)).clamp(0.0, 1.0);
+                        let v = (s * 255.0).round() as u8;
+                        [v, v, v]
+                    }
+                    "cavity" => {
+                        let v = (cavity * 255.0).round() as u8;
+                        [v, v, v]
+                    }
+                    "edges" => {
+                        let v = (edges * 255.0).round() as u8;
+                        [v, v, v]
+                    }
                     "rough" => {
-                        let r = (mat.rough.clamp(0.0, 1.0) * 255.0).round() as u8;
+                        let c = eval_mat();
+                        let r = (c.rough.clamp(0.0, 1.0) * 255.0).round() as u8;
                         [r, r, r]
                     }
-                    "emit" => [
-                        srgb_u8(mat.emit[0] * mat.emit_k),
-                        srgb_u8(mat.emit[1] * mat.emit_k),
-                        srgb_u8(mat.emit[2] * mat.emit_k),
-                    ],
+                    "emit" => {
+                        let c = eval_mat();
+                        [srgb_u8(c.emit[0]), srgb_u8(c.emit[1]), srgb_u8(c.emit[2])]
+                    }
                     "ao" | "orm" => {
                         let aux = if nrm.z.abs() < 0.9 { Vec3::Z } else { Vec3::Y };
                         let t = aux.cross(nrm).normalize();
@@ -429,8 +514,9 @@ pub fn bake_mesh(
                         let ao = 1.0 - hits as f32 / ns as f32;
                         let v = (ao.clamp(0.0, 1.0) * 255.0).round() as u8;
                         if pass == "orm" {
-                            let r = (mat.rough.clamp(0.0, 1.0) * 255.0).round() as u8;
-                            let m = (mat.metal.clamp(0.0, 1.0) * 255.0).round() as u8;
+                            let c = eval_mat();
+                            let r = (c.rough.clamp(0.0, 1.0) * 255.0).round() as u8;
+                            let m = (c.metal.clamp(0.0, 1.0) * 255.0).round() as u8;
                             [v, r, m]
                         } else {
                             [v, v, v]
@@ -634,5 +720,64 @@ mod tests {
         assert!(filled > 500, "too few texels filled: {filled}");
         let bright_ao = ao.chunks_exact(4).filter(|p| p[3] == 255 && p[0] > 180).count();
         assert!(bright_ao > 400, "an isolated box should have high AO: {bright_ao}");
+    }
+
+    #[test]
+    fn bake_curv_cavity_and_shader_masks_produce_expected_output() {
+        // Convex cube: curv pass > 128, cavity pass == 0
+        let mut cube = Mesh::from_meshdata(&crate::geom::make_box([1.0, 1.0, 1.0]));
+        uv_unwrap(&mut cube, 66f32.to_radians(), 0.02);
+        let cube_md = cube.to_meshdata();
+        let mat_plain: crate::scene::Material = serde_json::from_str(r#"{"base": [0.5, 0.5, 0.5]}"#).unwrap();
+        let curv_img = bake_mesh(&cube_md, &[], &mat_plain, "curv", 32).unwrap();
+        let cav_img = bake_mesh(&cube_md, &[], &mat_plain, "cavity", 32).unwrap();
+        let filled_curv: Vec<u8> = curv_img.chunks_exact(4).filter(|p| p[3] == 255).map(|p| p[0]).collect();
+        assert!(!filled_curv.is_empty());
+        assert!(filled_curv.iter().all(|&v| v > 140), "convex cube curv pixels should be > 140");
+        let filled_cav: Vec<u8> = cav_img.chunks_exact(4).filter(|p| p[3] == 255).map(|p| p[0]).collect();
+        assert!(filled_cav.iter().all(|&v| v == 0), "convex cube cavity pixels should be 0");
+
+        // Concave L-bracket (2 segments per arm so outer region is flat and inner corner is a crease)
+        let mut lmesh = Mesh {
+            pos: vec![
+                Vec3::new(0.0, 0.0, 0.0), // 0: crease
+                Vec3::new(1.0, 0.0, 0.0), // 1
+                Vec3::new(2.0, 0.0, 0.0), // 2: flat outer
+                Vec3::new(2.0, 1.0, 0.0), // 3: flat outer
+                Vec3::new(1.0, 1.0, 0.0), // 4
+                Vec3::new(0.0, 1.0, 0.0), // 5: crease
+                Vec3::new(0.0, 1.0, 1.0), // 6
+                Vec3::new(0.0, 0.0, 1.0), // 7
+                Vec3::new(0.0, 1.0, 2.0), // 8: flat outer
+                Vec3::new(0.0, 0.0, 2.0), // 9: flat outer
+            ],
+            gen: vec![Vec3::ZERO; 10],
+            ..Default::default()
+        };
+        lmesh.add_face(&[0, 1, 4, 5], &[Vec2::ZERO; 4], &[Vec3::Z; 4], 0, false);
+        lmesh.add_face(&[1, 2, 3, 4], &[Vec2::ZERO; 4], &[Vec3::Z; 4], 0, false);
+        lmesh.add_face(&[0, 5, 6, 7], &[Vec2::ZERO; 4], &[Vec3::X; 4], 0, false);
+        lmesh.add_face(&[7, 6, 8, 9], &[Vec2::ZERO; 4], &[Vec3::X; 4], 0, false);
+        uv_unwrap(&mut lmesh, 45f32.to_radians(), 0.04);
+        let l_md = lmesh.to_meshdata();
+        let l_cav = bake_mesh(&l_md, &[], &mat_plain, "cavity", 32).unwrap();
+        let max_cav = l_cav.chunks_exact(4).filter(|p| p[3] == 255).map(|p| p[0]).max().unwrap_or(0);
+        assert!(max_cav > 100, "L-bracket cavity pass should have bright crease texels, max={max_cav}");
+
+        // Shader expression using cavity and up baked into albedo & rough
+        let mat_shader: crate::scene::Material = serde_json::from_str(
+            r#"{"base": [0.2, 0.2, 0.2], "rough": 0.5, "shader": "base = mix(rgb(0.1, 0.1, 0.1), rgb(0.9, 0.9, 0.9), up); rough = clamp(0.1 + cavity * 0.8, 0.0, 1.0)"}"#,
+        )
+        .unwrap();
+        let alb = bake_mesh(&l_md, &[], &mat_shader, "albedo", 32).unwrap();
+        let rgh = bake_mesh(&l_md, &[], &mat_shader, "rough", 32).unwrap();
+        let alb_vals: Vec<u8> = alb.chunks_exact(4).filter(|p| p[3] == 255).map(|p| p[0]).collect();
+        let min_a = *alb_vals.iter().min().unwrap();
+        let max_a = *alb_vals.iter().max().unwrap();
+        assert!(max_a - min_a > 100, "up-masked albedo should contrast horizontal vs vertical faces: {min_a}..{max_a}");
+        let rgh_vals: Vec<u8> = rgh.chunks_exact(4).filter(|p| p[3] == 255).map(|p| p[0]).collect();
+        let min_r = *rgh_vals.iter().min().unwrap();
+        let max_r = *rgh_vals.iter().max().unwrap();
+        assert!(max_r - min_r > 80, "cavity-masked rough should vary from crease to flat: {min_r}..{max_r}");
     }
 }

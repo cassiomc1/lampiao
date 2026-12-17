@@ -245,6 +245,7 @@ impl World {
         // Expands calibrated PBR presets (`preset:*`), inline shaders (`Material.shader`) and relational placement (`Object.place`)
         crate::presets::expand_scene(&mut sc)?;
         crate::place::resolve_placements(&mut sc, base_dir)?;
+        crate::fracture::expand_fractures(&mut sc, base_dir)?;
         // material nodes: each graph becomes WGSL, compiled together with the shaders of both engines
         let graphs = {
             let mut names: Vec<&String> = sc.materials.keys().collect();
@@ -669,7 +670,8 @@ impl World {
                         if !imp_parts.contains_key(&key) {
                             let mut pm = im.mesh.clone();
                             if !modifiers.is_empty() {
-                                crate::modifiers::apply_with(&mut pm, &crate::modifiers::resolve_paths(modifiers, &resolve), Some(&height)).map_err(|e| anyhow::anyhow!("object \"{}\": {e}", o.name))?;
+                                let sim_ev = sim.as_ref().map(|s| s.events.as_slice()).unwrap_or(&[]);
+                                crate::modifiers::apply_with_events(&mut pm, &crate::modifiers::resolve_paths(modifiers, &resolve), Some(&height), sim_ev, world[i].inverse()).map_err(|e| anyhow::anyhow!("object \"{}\": {e}", o.name))?;
                             }
                             let v: Vec<(u32, Rc<MeshData>)> = pm.mat_slots().into_iter().map(|k| (k, Rc::new(pm.to_meshdata_where(Some(k))))).collect();
                             imp_parts.insert(key.clone(), Rc::new(v));
@@ -694,7 +696,8 @@ impl World {
                         if !modifiers.is_empty() && !prim_cache.contains_key(&key) {
                             let base = prim_mesh(mesh, &resolve);
                             let mut pm = crate::mesh::Mesh::from_meshdata(&base);
-                            crate::modifiers::apply_with(&mut pm, &crate::modifiers::resolve_paths(modifiers, &resolve), Some(&height)).map_err(|e| anyhow::anyhow!("object \"{}\": {e}", o.name))?;
+                            let sim_ev = sim.as_ref().map(|s| s.events.as_slice()).unwrap_or(&[]);
+                            crate::modifiers::apply_with_events(&mut pm, &crate::modifiers::resolve_paths(modifiers, &resolve), Some(&height), sim_ev, world[i].inverse()).map_err(|e| anyhow::anyhow!("object \"{}\": {e}", o.name))?;
                             prim_cache.insert(key.clone(), Rc::new(pm.to_meshdata()));
                         }
                         let md = prim_cache
@@ -894,7 +897,8 @@ impl World {
                         let p = resolve(cp);
                         crate::particles::load_cache(std::path::Path::new(&p))?
                     } else {
-                        crate::particles::simulate(spec, sc.fps, sc.post.gravity, &fts)
+                        let sim_ev = sim.as_ref().map(|s| s.events.as_slice()).unwrap_or(&[]);
+                        crate::particles::simulate_with_events(spec, sc.fps, sc.post.gravity, &fts, sim_ev, world[i].inverse())
                     };
                     let mut v = Vec::new();
                     if let Some(of) = spec.of {
@@ -2063,6 +2067,9 @@ fn prim_mesh(mesh: &Prim, resolve: &dyn Fn(&str) -> String) -> MeshData {
         Prim::Sphere { r, segs } => geom::make_sphere(*r, *segs),
         Prim::QuadSphere { r, segs } => geom::make_quad_sphere(*r, *segs),
         Prim::Rock { radius, seed, detail, fractures } => geom::make_rock(*radius, *seed, *detail, *fractures),
+        Prim::Limb { points, k, res, smooth } => crate::mesh_ops::make_limb_mesh(points, *k, *res, *smooth).to_meshdata(),
+        Prim::SdfBlend { items, k, res, max_tris, smooth } => crate::mesh_ops::make_sdf_blend_mesh(items, *k, *res, *max_tris, *smooth).to_meshdata(),
+        Prim::Inline(m) => m.to_meshdata(),
         Prim::Patch { curves, u, v } => crate::patch::make_patch(curves, *u, *v).unwrap_or_else(|e| {
             eprintln!("{}", serde_json::json!({"ev": "warn", "msg": format!("{e:#}")}));
             MeshData::default()

@@ -379,9 +379,26 @@ impl SceneDoc {
     }
 
     /// Builds the `frame.set` map with transforms/visibility/energy of every object for ~1 ms updates.
+    /// Evaluates `"params"` on a clone first so `=` expressions in `loc`/`rot`/`scale`/`energy` stay live.
     pub fn build_frame_set(&self) -> std::collections::HashMap<String, crate::scene::Delta> {
         let mut map = std::collections::HashMap::new();
-        for (i, o) in self.objects().iter().enumerate() {
+        let evaluated_root;
+        let objects: &[Value] = if self.root.get("params").is_some() {
+            let mut tmp = self.root.clone();
+            if crate::params::apply(&mut tmp).is_ok() {
+                evaluated_root = tmp;
+                evaluated_root
+                    .get("objects")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.as_slice())
+                    .unwrap_or(&[])
+            } else {
+                self.objects()
+            }
+        } else {
+            self.objects()
+        };
+        for (i, o) in objects.iter().enumerate() {
             let loc = arr3(o.get("loc"), [0.0; 3]).to_array();
             let rot = arr3(o.get("rot"), [0.0; 3]).to_array();
             let scale = arr3(o.get("scale"), [1.0; 3]).to_array();
@@ -400,6 +417,71 @@ impl SceneDoc {
             );
         }
         map
+    }
+
+    /// Extracts editable and formula-computed `"params"` entries from the raw scene JSON.
+    pub fn params_entries(&self) -> Vec<crate::params::ParamEntry> {
+        crate::params::extract_params(&self.root)
+    }
+
+    /// Updates a numeric scalar parameter and marks the scene for live rebuild.
+    pub fn set_param_scalar(&mut self, name: &str, value: f64, is_int: bool, push_undo: bool) -> bool {
+        if push_undo {
+            self.push_undo();
+        }
+        if crate::params::set_param_scalar(&mut self.root, name, value, is_int) {
+            self.mark_changed();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Updates one component of a numeric vector parameter and marks the scene for live rebuild.
+    pub fn set_param_vec_elem(&mut self, name: &str, idx: usize, value: f64, push_undo: bool) -> bool {
+        if push_undo {
+            self.push_undo();
+        }
+        if crate::params::set_param_vec_elem(&mut self.root, name, idx, value) {
+            self.mark_changed();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Adds or overwrites a parameter in `root["params"]` with Undo support.
+    pub fn add_param(&mut self, name: &str, value: Value) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        self.push_undo();
+        if !self.root.get("params").map(|v| v.is_object()).unwrap_or(false) {
+            self.root["params"] = json!({});
+        }
+        if let Some(m) = self.root["params"].as_object_mut() {
+            m.insert(name.to_string(), value);
+        }
+        self.mark_changed();
+        self.log(format!("Parameter '{name}' updated"));
+    }
+
+    /// Removes a parameter from `root["params"]` with Undo support.
+    pub fn remove_param(&mut self, name: &str) {
+        if let Some(m) = self.root.get("params").and_then(|v| v.as_object()) {
+            if !m.contains_key(name) {
+                return;
+            }
+        } else {
+            return;
+        }
+        self.push_undo();
+        if let Some(m) = self.root.get_mut("params").and_then(|v| v.as_object_mut()) {
+            m.remove(name);
+        }
+        self.mark_changed();
+        self.log(format!("Parameter '{name}' removed"));
     }
 
     /// Creates a new object from a preset (covers all primitives, lights, curve, hair, particles, fog, text, etc.).
@@ -693,5 +775,41 @@ mod tests {
             serde_json::from_value::<crate::compositor::CompNode>(n.clone())
                 .unwrap_or_else(|e| panic!("default node {n} does not parse: {e}"));
         }
+    }
+
+    #[test]
+    fn scene_doc_params_edit_reeval_and_frame_set() {
+        let mut doc = SceneDoc::default_scene();
+        doc.root["params"] = json!({
+            "LEN": 2.0,
+            "HALF": "=LEN * 0.5",
+            "BOX": [1.0, 0.5, 0.5]
+        });
+        doc.objects_mut()[1]["loc"] = json!(["=HALF", 0.0, 0.5]);
+        doc.objects_mut()[1]["mesh"]["size"] = json!("=BOX");
+        assert!(doc.validate_scene().is_ok());
+
+        let v0 = doc.version;
+        let fs0 = doc.build_frame_set();
+        assert!((fs0["1"].loc.unwrap()[0] - 1.0).abs() < 1e-5);
+
+        assert!(doc.set_param_scalar("LEN", 4.0, false, true));
+        assert_eq!(doc.version, v0 + 1);
+        let entries = doc.params_entries();
+        let half = entries.iter().find(|e| e.name == "HALF").unwrap();
+        assert!(matches!(
+            half.kind,
+            crate::params::ParamKind::Formula { evaluated: Some(ref v), .. }
+            if (v.as_f64().unwrap() - 2.0).abs() < 1e-9
+        ));
+        let fs1 = doc.build_frame_set();
+        assert!((fs1["1"].loc.unwrap()[0] - 2.0).abs() < 1e-5);
+
+        assert!(doc.set_param_vec_elem("BOX", 0, 2.5, true));
+        assert!(doc.validate_scene().is_ok());
+        assert!(doc.undo());
+        assert!(doc.undo());
+        let fs_undo = doc.build_frame_set();
+        assert!((fs_undo["1"].loc.unwrap()[0] - 1.0).abs() < 1e-5);
     }
 }

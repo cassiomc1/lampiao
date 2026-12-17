@@ -58,6 +58,21 @@ pub struct ParticleSpec {
     /// binary cache file written by `lampiao bake-sim` (optional)
     #[serde(default)]
     pub cache: Option<String>,
+    /// trigger debris bursts on rigid-body Impact physics events
+    #[serde(default)]
+    pub on_impact: bool,
+    /// trigger debris bursts on breakable-joint Break physics events
+    #[serde(default)]
+    pub on_break: bool,
+    /// optional object name filter (matches exact name or `<source_object>_shard_*` prefix)
+    #[serde(default)]
+    pub source_object: Option<String>,
+    /// minimum impulse threshold for event-triggered emission
+    #[serde(default)]
+    pub min_impulse: f32,
+    /// particles spawned per matching physics event (defaults to distributing `count`)
+    #[serde(default)]
+    pub burst_count: Option<u32>,
 }
 
 /// State of every live particle at each frame `f` (position, scale, rotation).
@@ -87,6 +102,45 @@ fn turb(p: Vec3, t: f32) -> Vec3 {
 
 /// Deterministically simulates the object's particles for every requested frame.
 pub fn simulate(spec: &ParticleSpec, fps: f32, world_gravity: f32, frame_times: &[(i64, f32)]) -> ParticleCache {
+    simulate_with_events(spec, fps, world_gravity, frame_times, &[], Mat4::IDENTITY)
+}
+
+/// Checks whether a `PhysicsEvent` matches an emitter's event-trigger filter.
+pub fn event_matches_filter(
+    ev: &crate::physics::PhysicsEvent,
+    on_impact: bool,
+    on_break: bool,
+    source_object: Option<&str>,
+    min_impulse: f32,
+) -> bool {
+    let kind_ok = match ev.kind {
+        crate::physics::PhysicsEventKind::Impact => on_impact,
+        crate::physics::PhysicsEventKind::Break => on_break,
+    };
+    if !kind_ok || ev.impulse < min_impulse {
+        return false;
+    }
+    if let Some(src) = source_object {
+        let matches_name = |n: &str| {
+            n == src || n.strip_prefix(src).is_some_and(|rest| rest.starts_with('_'))
+        };
+        if !matches_name(&ev.name_a) && !matches_name(&ev.name_b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Deterministically simulates the object's particles, spawning bursts at matching `PhysicsEvent`
+/// positions and times when `on_impact` or `on_break` is enabled.
+pub fn simulate_with_events(
+    spec: &ParticleSpec,
+    fps: f32,
+    world_gravity: f32,
+    frame_times: &[(i64, f32)],
+    events: &[crate::physics::PhysicsEvent],
+    obj_world_inv: Mat4,
+) -> ParticleCache {
     let mut sorted = frame_times.to_vec();
     sorted.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
     let n = spec.count.min(65536) as usize;
@@ -104,28 +158,73 @@ pub fn simulate(spec: &ParticleSpec, fps: f32, world_gravity: f32, frame_times: 
         alive: bool,
         spawned: bool,
     }
-    let mut ps: Vec<P> = Vec::with_capacity(n);
-    let span = (spec.end - spec.start).max(0.0);
-    for i in 0..n {
-        let u = if n > 1 { i as f32 / (n - 1) as f32 } else { 0.0 };
-        let born = spec.start + u * span;
-        let rx = rng(spec.seed, i as u32 * 6 + 1) - 0.5;
-        let ry = rng(spec.seed, i as u32 * 6 + 2) - 0.5;
-        let rz = rng(spec.seed, i as u32 * 6 + 3) - 0.5;
-        let vx = (rng(spec.seed, i as u32 * 6 + 4) - 0.5) * 2.0 * spec.vel_rand;
-        let vy = (rng(spec.seed, i as u32 * 6 + 5) - 0.5) * 2.0 * spec.vel_rand;
-        let vz = (rng(spec.seed, i as u32 * 6 + 6) - 0.5) * 2.0 * spec.vel_rand;
-        ps.push(P {
-            born,
-            die: born + spec.lifetime.max(1e-3),
-            pos: Vec3::new(rx * emit_s.x, ry * emit_s.y, rz * emit_s.z),
-            vel: vel0 + Vec3::new(vx, vy, vz),
-            alive: false,
-            spawned: false,
-        });
+    let mut ps: Vec<P> = Vec::new();
+    let event_mode = spec.on_impact || spec.on_break;
+    if event_mode {
+        let matched: Vec<&crate::physics::PhysicsEvent> = events
+            .iter()
+            .filter(|ev| event_matches_filter(ev, spec.on_impact, spec.on_break, spec.source_object.as_deref(), spec.min_impulse))
+            .collect();
+        if !matched.is_empty() {
+            let per_ev = spec
+                .burst_count
+                .map(|c| c as usize)
+                .unwrap_or_else(|| (n / matched.len()).max(1))
+                .min(4096);
+            let mut idx = 0u32;
+            for ev in matched {
+                let local_p = obj_world_inv.transform_point3(Vec3::from(ev.pos));
+                let nrm = Vec3::from(ev.normal).normalize_or_zero();
+                let burst_speed = (spec.vel_rand.max(0.8) + (ev.impulse * 0.15).min(4.0)).min(12.0);
+                for _ in 0..per_ev {
+                    if ps.len() >= 65536 {
+                        break;
+                    }
+                    let rx = rng(spec.seed, idx * 6 + 1) - 0.5;
+                    let ry = rng(spec.seed, idx * 6 + 2) - 0.5;
+                    let rz = rng(spec.seed, idx * 6 + 3) - 0.5;
+                    let vx = (rng(spec.seed, idx * 6 + 4) - 0.5) * 2.0 * burst_speed;
+                    let vy = (rng(spec.seed, idx * 6 + 5) - 0.5) * 2.0 * burst_speed;
+                    let vz = (rng(spec.seed, idx * 6 + 6) - 0.5) * 2.0 * burst_speed;
+                    idx = idx.wrapping_add(1);
+                    let jitter = Vec3::new(rx * emit_s.x, ry * emit_s.y, rz * emit_s.z);
+                    let born = ev.time;
+                    ps.push(P {
+                        born,
+                        die: born + spec.lifetime.max(1e-3),
+                        pos: local_p + jitter,
+                        vel: vel0 + nrm * (burst_speed * 0.5) + Vec3::new(vx, vy, vz),
+                        alive: false,
+                        spawned: false,
+                    });
+                }
+            }
+        }
+    } else {
+        ps.reserve(n);
+        let span = (spec.end - spec.start).max(0.0);
+        for i in 0..n {
+            let u = if n > 1 { i as f32 / (n - 1) as f32 } else { 0.0 };
+            let born = spec.start + u * span;
+            let rx = rng(spec.seed, i as u32 * 6 + 1) - 0.5;
+            let ry = rng(spec.seed, i as u32 * 6 + 2) - 0.5;
+            let rz = rng(spec.seed, i as u32 * 6 + 3) - 0.5;
+            let vx = (rng(spec.seed, i as u32 * 6 + 4) - 0.5) * 2.0 * spec.vel_rand;
+            let vy = (rng(spec.seed, i as u32 * 6 + 5) - 0.5) * 2.0 * spec.vel_rand;
+            let vz = (rng(spec.seed, i as u32 * 6 + 6) - 0.5) * 2.0 * spec.vel_rand;
+            ps.push(P {
+                born,
+                die: born + spec.lifetime.max(1e-3),
+                pos: Vec3::new(rx * emit_s.x, ry * emit_s.y, rz * emit_s.z),
+                vel: vel0 + Vec3::new(vx, vy, vz),
+                alive: false,
+                spawned: false,
+            });
+        }
     }
 
-    let mut now = sorted.first().map(|x| x.1.min(spec.start)).unwrap_or(0.0);
+    let min_born = ps.iter().map(|p| p.born).fold(spec.start, f32::min);
+    let mut now = sorted.first().map(|x| x.1.min(min_born)).unwrap_or(0.0);
     let mut out = ParticleCache::default();
     for (f, target_t) in sorted {
         while now + dt * 0.5 < target_t {
@@ -273,5 +372,37 @@ mod tests {
         let avg_x: f32 = a.frames[&24].iter().map(|p| p[0]).sum::<f32>() / a.frames[&24].len() as f32;
         assert!(avg_x > 0.1, "avg_x={avg_x}");
         assert!(a.frames[&24].iter().all(|p| p[2] >= -1e-4));
+    }
+
+    #[test]
+    fn event_triggered_debris_spawns_at_break_frame_and_location() {
+        let spec: ParticleSpec = serde_json::from_str(r#"{
+            "count": 24, "lifetime": 2.0, "emit_size": [0.05, 0.05, 0.05],
+            "vel_rand": 1.2, "on_break": true, "source_object": "wall", "seed": 11
+        }"#).unwrap();
+        let events = vec![crate::physics::PhysicsEvent {
+            kind: crate::physics::PhysicsEventKind::Break,
+            frame: 10,
+            time: 10.0 / 24.0,
+            pos: [1.5, -0.5, 2.0],
+            normal: [0.0, 1.0, 0.0],
+            impulse: 8.5,
+            object_a: 1,
+            object_b: 2,
+            name_a: "wall_shard_0".into(),
+            name_b: "wall_shard_1".into(),
+        }];
+        let fts: Vec<(i64, f32)> = (0..=20).map(|f| (f, f as f32 / 24.0)).collect();
+        let cache = simulate_with_events(&spec, 24.0, 1.0, &fts, &events, Mat4::IDENTITY);
+        assert!(cache.frames[&5].is_empty(), "no debris should exist before break frame 10");
+        assert_eq!(cache.frames[&10].len(), 24, "burst of 24 debris particles should spawn at break frame");
+        let mean_p = cache.frames[&10]
+            .iter()
+            .fold(Vec3::ZERO, |acc, p| acc + Vec3::new(p[0], p[1], p[2]))
+            / cache.frames[&10].len() as f32;
+        assert!(
+            mean_p.distance(Vec3::new(1.5, -0.5, 2.0)) < 0.25,
+            "debris should spawn near event pos [1.5,-0.5,2.0], got {mean_p:?}"
+        );
     }
 }

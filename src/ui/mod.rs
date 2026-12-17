@@ -18,7 +18,7 @@ use crate::ui::state::SceneDoc;
 use crate::ui::viewport::{
     composite_selection_outline, compute_modal_transform, draw_agent_presence_and_pins, draw_gizmo,
     draw_grid_overlay, draw_nav_gizmo, draw_object_markers, pick_object_by_id, pick_object_fallback,
-    write_selection_scope, AxisConstraint, EditMode, ModalTransform, OrbitCam, ShadingMode, TransformOp,
+    write_selection_scope, AxisConstraint, EditMode, MarkupState, ModalTransform, OrbitCam, ShadingMode, TransformOp,
 };
 use glam::Vec3;
 use std::path::PathBuf;
@@ -72,6 +72,8 @@ struct App {
     fullscreen_vp: bool,
     /// note being written (C): text, frame, object
     note: Option<(String, i64, Option<usize>)>,
+    /// freehand visual markup mode over the viewport (M)
+    markup: MarkupState,
     vp_tex: Option<egui::TextureHandle>,
     vp_rgba_base: Vec<u8>,
     vp_obj_ids: Vec<u16>,
@@ -111,6 +113,7 @@ impl App {
             prefs,
             fullscreen_vp: false,
             note: None,
+            markup: MarkupState::default(),
             vp_tex: None,
             vp_rgba_base: Vec::new(),
             vp_obj_ids: Vec::new(),
@@ -481,6 +484,12 @@ impl App {
                 ui.separator();
                 if ui.button("Render / Video").clicked() { self.dock.show_render_dialog = true; }
                 if ui.button("Bake UV").clicked() { self.dock.show_bake_dialog = true; }
+                if ui.selectable_label(self.markup.active, "Markup (M)").on_hover_text("Draw visual feedback strokes onto the viewport and save to review.json").clicked() {
+                    self.markup.active = !self.markup.active;
+                    if self.markup.active {
+                        self.modal = None;
+                    }
+                }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // UI scale control saved in preferences
@@ -639,21 +648,24 @@ impl App {
                     write_selection_scope(scene_dir, self.doc.objects(), &self.selected);
                 }
 
-                // Mesh Edit Mode overlay or Object Gizmo
+                // Mesh Edit Mode overlay or Object Gizmo (suppressed during Markup Mode)
                 if let Some(sess) = &self.mesh_edit {
                     sess.draw_overlay(&painter, &self.cam, rect);
-                } else if let Some(&sel_idx) = self.selected.first() {
-                    if sel_idx < self.doc.objects().len() {
-                        let origin = self.doc.object_loc(sel_idx);
-                        let hover = resp.hover_pos();
-                        let hit_axis = draw_gizmo(&painter, &self.cam, rect, origin, self.gizmo_op, hover);
-                        if resp.drag_started_by(egui::PointerButton::Primary) && self.modal.is_none() {
-                            if let Some(ax) = hit_axis {
-                                self.start_modal(self.gizmo_op, ax, hover.unwrap_or(rect.center()), true);
+                } else if !self.markup.active {
+                    if let Some(&sel_idx) = self.selected.first() {
+                        if sel_idx < self.doc.objects().len() {
+                            let origin = self.doc.object_loc(sel_idx);
+                            let hover = resp.hover_pos();
+                            let hit_axis = draw_gizmo(&painter, &self.cam, rect, origin, self.gizmo_op, hover);
+                            if resp.drag_started_by(egui::PointerButton::Primary) && self.modal.is_none() {
+                                if let Some(ax) = hit_axis {
+                                    self.start_modal(self.gizmo_op, ax, hover.unwrap_or(rect.center()), true);
+                                }
                             }
                         }
                     }
                 }
+                self.markup.draw_overlay(&painter, rect);
 
                 // Interactive 3D navigation cube (top-right corner)
                 let nav_clicked = draw_nav_gizmo(ui, &painter, &mut self.cam, rect);
@@ -698,6 +710,12 @@ impl App {
                                         self.cam.ortho = !self.cam.ortho;
                                         self.vp_dirty = true;
                                     }
+                                    if ui.selectable_label(self.markup.active, "🖍").on_hover_text("Markup Mode (M)").clicked() {
+                                        self.markup.active = !self.markup.active;
+                                        if self.markup.active {
+                                            self.modal = None;
+                                        }
+                                    }
                                 });
                             });
                     });
@@ -706,8 +724,10 @@ impl App {
                     self.handle_viewport_input(ui, &resp, rect);
                 }
 
-                // Discreet floating HUD only while a modal transform or Edit Mode is active
-                let pill_text = if let Some(mt) = &self.modal {
+                // Discreet floating HUD only while a modal transform, Edit Mode, or Markup Mode is active
+                let pill_text = if self.markup.active {
+                    Some(format!("MARKUP · {} stroke(s) · Drag LMB to draw · MMB orbit · M exit", self.markup.strokes.len()))
+                } else if let Some(mt) = &self.modal {
                     Some(format!("{:?} · {} · {} (Enter confirms · Esc cancels)", mt.op, mt.axis.label(), if mt.num_input.is_empty() { "mouse" } else { &mt.num_input }))
                 } else if let Some(sess) = &self.mesh_edit {
                     Some(format!("EDIT ({:?}) · V:{} F:{} · E extrude · I inset · Cmd+B bevel · M weld · U unwrap · Tab exit", sess.mode, sess.mesh.pos.len(), sess.mesh.faces.len()))
@@ -720,6 +740,56 @@ impl App {
                     let pill_rect = egui::Rect::from_center_size(pill_pos + egui::vec2(0.0, 10.0), galley.size() + egui::vec2(18.0, 10.0));
                     painter.rect(pill_rect, egui::Rounding::same(12.0), theme::BG_FLOATING, egui::Stroke::new(1.0_f32, theme::ACCENT));
                     painter.galley(pill_rect.left_top() + egui::vec2(9.0, 5.0), galley, theme::TEXT_PRIMARY);
+                }
+
+                // Floating Markup controls bar (bottom-center of viewport)
+                if self.markup.active {
+                    let mut do_save = false;
+                    let mut do_exit = false;
+                    egui::Area::new(egui::Id::new("vp_markup_controls"))
+                        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -34.0))
+                        .show(ctx, |ui| {
+                            egui::Frame::none()
+                                .fill(theme::BG_FLOATING)
+                                .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
+                                .rounding(egui::Rounding::same(8.0))
+                                .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        for (lbl, rgb) in [("●", [255, 72, 52]), ("●", [255, 200, 52]), ("●", [64, 210, 255])] {
+                                            let col = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                                            let sel = self.markup.stroke_rgb == rgb;
+                                            if ui.selectable_label(sel, egui::RichText::new(lbl).color(col)).clicked() {
+                                                self.markup.stroke_rgb = rgb;
+                                            }
+                                        }
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.markup.note_text)
+                                                .hint_text("Markup feedback note...")
+                                                .desired_width(220.0),
+                                        );
+                                        if ui.add_enabled(!self.markup.strokes.is_empty(), egui::Button::new("Undo")).clicked() {
+                                            self.markup.undo_stroke();
+                                        }
+                                        if ui.add_enabled(!self.markup.strokes.is_empty(), egui::Button::new("Clear")).clicked() {
+                                            self.markup.clear();
+                                        }
+                                        let can_save = !self.markup.strokes.is_empty() || !self.markup.note_text.trim().is_empty();
+                                        if ui.add_enabled(can_save, egui::Button::new("Save Note")).clicked() {
+                                            do_save = true;
+                                        }
+                                        if ui.button("Close").clicked() {
+                                            do_exit = true;
+                                        }
+                                    });
+                                });
+                        });
+                    if do_save {
+                        self.save_markup_note();
+                    }
+                    if do_exit {
+                        self.markup.active = false;
+                    }
                 }
             });
 
@@ -816,6 +886,9 @@ impl App {
             if i.key_pressed(egui::Key::C) && !cmd && self.modal.is_none() && self.mesh_edit.is_none() && self.note.is_none() {
                 self.note = Some((String::new(), self.dock.current_frame as i64, self.selected.first().copied()));
             }
+            if i.key_pressed(egui::Key::M) && !cmd && self.modal.is_none() && self.mesh_edit.is_none() && self.note.is_none() {
+                self.markup.active = !self.markup.active;
+            }
             if i.key_pressed(egui::Key::F) && self.modal.is_none() {
                 if let Some(&idx) = self.selected.first() {
                     self.cam.frame_point(self.doc.object_loc(idx));
@@ -884,6 +957,29 @@ impl App {
                 self.is_interacting = true;
                 self.vp_dirty = true;
             }
+        }
+
+        // Markup mode: freehand highlight strokes on primary drag
+        if self.markup.active {
+            if !ui.input(|i| i.modifiers.alt) {
+                if resp.drag_started_by(egui::PointerButton::Primary) {
+                    if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
+                        self.markup.push_screen_point(p, rect);
+                    }
+                } else if resp.dragged_by(egui::PointerButton::Primary) {
+                    if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
+                        self.markup.push_screen_point(p, rect);
+                    }
+                } else if resp.drag_stopped_by(egui::PointerButton::Primary) {
+                    self.markup.finish_stroke();
+                } else if resp.clicked_by(egui::PointerButton::Primary) {
+                    if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
+                        self.markup.push_screen_point(p, rect);
+                        self.markup.finish_stroke();
+                    }
+                }
+            }
+            return;
         }
 
         // Starts a modal G/R/S transform in Object Mode
@@ -1011,6 +1107,71 @@ impl App {
                 o["mesh"] = serde_json::json!({"prim": "raw", "path": rel});
                 self.doc.mark_changed();
                 self.vp_dirty = true;
+            }
+        }
+    }
+
+    fn save_markup_note(&mut self) {
+        self.markup.finish_stroke();
+        let strokes = self.markup.all_strokes();
+        let text = {
+            let trimmed = self.markup.note_text.trim();
+            if trimmed.is_empty() {
+                "Visual markup".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let scene_dir = self
+            .doc
+            .path
+            .as_deref()
+            .and_then(|p| p.parent())
+            .unwrap_or(&self.doc.base_dir)
+            .to_path_buf();
+        let (rel_img, full_img) = crate::review::next_markup_image_path(&scene_dir);
+        let bbox = crate::review::compute_strokes_bbox(&strokes);
+        let base = if !self.vp_rgba_base.is_empty()
+            && self.vp_rgba_base.len() == (self.vp_size.0 as usize) * (self.vp_size.1 as usize) * 4
+        {
+            Some((self.vp_rgba_base.as_slice(), self.vp_size.0, self.vp_size.1))
+        } else {
+            None
+        };
+        if let Err(e) = crate::review::render_markup_overlay(
+            base,
+            self.vp_size,
+            &strokes,
+            bbox,
+            self.markup.stroke_rgb,
+            &full_img,
+        ) {
+            self.doc.last_error = Some(format!("Markup PNG save failed: {e:#}"));
+            return;
+        }
+        let obj = self.selected.first().copied().filter(|&i| i < self.doc.objects().len());
+        let obj_name = obj
+            .and_then(|i| self.doc.objects().get(i))
+            .and_then(|o| o.get("name"))
+            .and_then(|n| n.as_str())
+            .map(str::to_string);
+        let pos = obj.map(|i| self.doc.object_loc(i)).unwrap_or(self.cam.target);
+        let frame = self.dock.current_frame as i64;
+        let rev_path = scene_dir.join("review.json");
+        let extras = crate::review::NoteExtras {
+            source: Some("markup"),
+            image: Some(&rel_img),
+            bbox,
+            strokes: if strokes.is_empty() { None } else { Some(&strokes) },
+        };
+        match crate::review::add_note_ext(&rev_path, pos.into(), Some(frame), obj_name.as_deref(), &text, &extras) {
+            Ok(n) => {
+                self.doc.log(format!("Saved markup pin #{n} -> {rel_img}"));
+                self.markup.clear();
+                self.markup.note_text.clear();
+            }
+            Err(e) => {
+                self.doc.last_error = Some(format!("Markup review.json write failed: {e:#}"));
             }
         }
     }

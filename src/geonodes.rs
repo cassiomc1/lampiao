@@ -586,6 +586,27 @@ pub fn eval_graph(input: &Mesh, nodes: &BTreeMap<String, Value>, out_name: &str)
                 }
                 Geo::Mesh(join_meshes(&acc))
             }
+            "limb" => {
+                let pts: Vec<[f32; 4]> = spec
+                    .get("points")
+                    .ok_or_else(|| anyhow!("geonodes.{name}: missing \"points\" (array of [x, y, z, r])"))
+                    .and_then(|v| serde_json::from_value(v.clone()).map_err(|e| anyhow!("geonodes.{name}.points: {e}")))?;
+                let k = f_opt(spec, "k", 0.08);
+                let res = u_opt(spec, "res", 48);
+                let smooth = spec.get("smooth").and_then(|v| v.as_bool()).unwrap_or(true);
+                Geo::Mesh(crate::mesh_ops::make_limb_mesh(&pts, k, res, smooth))
+            }
+            "sdf_blend" => {
+                let items: Vec<crate::scene::SdfItem> = spec
+                    .get("items")
+                    .ok_or_else(|| anyhow!("geonodes.{name}: missing \"items\""))
+                    .and_then(|v| serde_json::from_value(v.clone()).map_err(|e| anyhow!("geonodes.{name}.items: {e}")))?;
+                let k = f_opt(spec, "k", 0.08);
+                let res = u_opt(spec, "res", 48);
+                let max_tris = spec.get("max_tris").and_then(|v| v.as_u64()).map(|n| n as usize);
+                let smooth = spec.get("smooth").and_then(|v| v.as_bool()).unwrap_or(true);
+                Geo::Mesh(crate::mesh_ops::make_sdf_blend_mesh(&items, k, res, max_tris, smooth))
+            }
             "voronoi_fracture" => {
                 let m = get_mesh("geometry", cache, attrs, visiting)?;
                 let pieces = crate::geonodes_extra::voronoi_fracture(

@@ -580,6 +580,35 @@ pub enum Prim {
         #[serde(default = "d_rock_frac")]
         fractures: u32,
     },
+    /// organic smooth-blended chain of tapered capsules extracted via Surface Nets SDF
+    Limb {
+        /// control points `[x, y, z, radius]`
+        points: Vec<[f32; 4]>,
+        /// smooth-min fillet radius (m, default 0.08)
+        #[serde(default = "d_sdf_k")]
+        k: f32,
+        /// voxel grid resolution along the longest axis (default 48)
+        #[serde(default = "d_sdf_res")]
+        res: u32,
+        #[serde(default = "d_true")]
+        smooth: bool,
+    },
+    /// organic smooth-CSG blend of SDF shapes (`limb`, `sphere`, `box`, `cyl`, `capsule`)
+    #[serde(rename = "sdf_blend")]
+    SdfBlend {
+        items: Vec<SdfItem>,
+        /// default polynomial smooth-min fillet radius (m, default 0.08)
+        #[serde(default = "d_sdf_k")]
+        k: f32,
+        /// voxel grid resolution along the longest axis (default 48)
+        #[serde(default = "d_sdf_res")]
+        res: u32,
+        /// optional triangle budget (decimates with QEM if exceeded)
+        #[serde(default)]
+        max_tris: Option<usize>,
+        #[serde(default = "d_true")]
+        smooth: bool,
+    },
     /// raw mesh (Blender bridge): u32 nv, u32 ni, nv×(pos3, nrm3, uv2) f32, ni×u32 — little-endian
     Raw { path: String },
     /// OBJ (+MTL): Y up in the file, like Blender's importer
@@ -620,6 +649,9 @@ pub enum Prim {
         #[serde(default)]
         params: serde_json::Map<String, serde_json::Value>,
     },
+    /// In-memory generated polygon mesh (e.g. Voronoi fracture shards); never deserialized directly from JSON.
+    #[serde(skip)]
+    Inline(Box<crate::mesh::Mesh>),
 }
 
 fn d_patch_n() -> u32 { 16 }
@@ -627,6 +659,53 @@ fn d_up_y() -> crate::import::Up { crate::import::Up::Y }
 fn d_rock_r() -> f32 { 0.6 }
 fn d_rock_detail() -> u32 { 2 }
 fn d_rock_frac() -> u32 { 3 }
+fn d_sdf_k() -> f32 { 0.08 }
+fn d_sdf_res() -> u32 { 48 }
+fn d_sdf_sphere() -> String { "sphere".into() }
+fn d_sdf_union() -> String { "union".into() }
+
+/// One SDF primitive inside `Prim::SdfBlend`.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct SdfItem {
+    /// "limb" | "sphere" | "box" | "cyl" | "capsule"
+    #[serde(alias = "type", alias = "shape", default = "d_sdf_sphere")]
+    pub prim: String,
+    /// "union" | "cut" | "sub" | "difference" | "intersect"
+    #[serde(default = "d_sdf_union")]
+    pub op: String,
+    /// optional per-item smooth blend radius (overrides parent `k` when set)
+    #[serde(default)]
+    pub k: Option<f32>,
+    /// optional mirror axis or axes: "x" | "y" | "z" (e.g. "x", "xy")
+    #[serde(default)]
+    pub mirror: Option<String>,
+    #[serde(default)]
+    pub loc: [f32; 3],
+    #[serde(default)]
+    pub rot: [f32; 3],
+    #[serde(default = "ones3")]
+    pub scale: [f32; 3],
+    /// control points `[x, y, z, radius]` for `limb`
+    #[serde(default)]
+    pub points: Vec<[f32; 4]>,
+    /// radius for `sphere`, `cyl`, `capsule`
+    #[serde(default)]
+    pub r: Option<f32>,
+    /// optional top radius for tapered `cyl` or `capsule`
+    #[serde(default)]
+    pub r2: Option<f32>,
+    /// height along local Z for `cyl` or `capsule`
+    #[serde(default)]
+    pub h: Option<f32>,
+    /// full size `[sx, sy, sz]` for `box`
+    #[serde(default)]
+    pub size: Option<[f32; 3]>,
+    /// optional start/end points for `capsule`
+    #[serde(default)]
+    pub a: Option<[f32; 3]>,
+    #[serde(default)]
+    pub b: Option<[f32; 3]>,
+}
 
 impl Prim {
     /// Imported file (path, format, up axis).
@@ -682,6 +761,9 @@ pub struct Object {
     /// text only: one object per letter (children of this one), with an optional staggered entrance
     #[serde(default)]
     pub split: Option<crate::textfx::SplitSpec>,
+    /// Voronoi fracture into watertight rigid shards + optional breakable fixed joints
+    #[serde(default)]
+    pub fracture: Option<crate::fracture::FractureSpec>,
     #[serde(flatten)]
     pub kind: Kind,
 }
@@ -878,6 +960,12 @@ pub struct JointSpec {
     /// position motor (revolute, prismatic, spherical)
     #[serde(default)]
     pub motor: Option<Motor>,
+    /// break threshold in impulse units (N·s) for breakable fixed joints
+    #[serde(default)]
+    pub break_impulse: Option<f32>,
+    /// break threshold in force units (N) for breakable fixed joints
+    #[serde(default)]
+    pub break_force: Option<f32>,
 }
 
 // ------------------------------------------------------------------ frames

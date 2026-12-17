@@ -965,6 +965,420 @@ pub fn tube_graph(m: &Mesh, radius: f32, radii: &[f32], blend: f32, voxel_size: 
     surface_nets(origin, step, [nx, ny, nz], &sdf, smooth)
 }
 
+/// Polynomial C1 smooth minimum (fillet union) with smoothing radius `k`.
+fn sdf_smin(a: f32, b: f32, k: f32) -> f32 {
+    if k <= 1e-6 {
+        return a.min(b);
+    }
+    let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
+    b * (1.0 - h) + a * h - k * h * (1.0 - h)
+}
+
+/// Polynomial C1 smooth maximum (fillet intersection / subtraction).
+fn sdf_smax(a: f32, b: f32, k: f32) -> f32 {
+    -sdf_smin(-a, -b, k)
+}
+
+/// Exact Euclidean SDF of a tapered capsule (round cone) from `a` (radius `r1`) to `b` (radius `r2`).
+fn sd_round_cone(p: Vec3, a: Vec3, b: Vec3, r1: f32, r2: f32) -> f32 {
+    let r1 = r1.max(1e-4);
+    let r2 = r2.max(1e-4);
+    let ba = b - a;
+    let l2 = ba.length_squared();
+    if l2 < 1e-12 {
+        return p.distance(a) - r1.max(r2);
+    }
+    let rr = r1 - r2;
+    let a2 = l2 - rr * rr;
+    if a2 <= 1e-10 {
+        return (p.distance(a) - r1).min(p.distance(b) - r2);
+    }
+    let il2 = 1.0 / l2;
+    let pa = p - a;
+    let y = pa.dot(ba);
+    let z = y - l2;
+    let x2 = (pa * l2 - ba * y).length_squared();
+    let y2 = y * y * l2;
+    let z2 = z * z * l2;
+    let k = rr.signum() * rr * rr * x2;
+    if z.signum() * a2 * z2 > k {
+        (x2 + z2).sqrt() * il2 - r2
+    } else if y.signum() * a2 * y2 < k {
+        (x2 + y2).sqrt() * il2 - r1
+    } else {
+        ((x2 * a2 * il2).sqrt() + y * rr) * il2 - r1
+    }
+}
+
+/// Exact SDF of an axis-aligned box centered at the origin with full dimensions `size`.
+fn sd_box(p: Vec3, size: Vec3) -> f32 {
+    let half = size.abs() * 0.5;
+    let q = p.abs() - half;
+    q.max(Vec3::ZERO).length() + q.x.max(q.y).max(q.z).min(0.0)
+}
+
+/// Exact SDF of a vertical (Z-aligned) cylinder or tapered capped cone centered at the origin.
+fn sd_cyl(p: Vec3, r1: f32, r2: f32, h: f32) -> f32 {
+    let r1 = r1.max(1e-4);
+    let r2 = r2.max(1e-4);
+    let hh = (h * 0.5).max(1e-4);
+    let q = Vec2::new(Vec2::new(p.x, p.y).length(), p.z);
+    if (r1 - r2).abs() < 1e-5 {
+        let d = Vec2::new(q.x - r1, q.y.abs() - hh);
+        return d.max(Vec2::ZERO).length() + d.x.max(d.y).min(0.0);
+    }
+    let k1 = Vec2::new(r2, hh);
+    let k2 = Vec2::new(r2 - r1, 2.0 * hh);
+    let ca = Vec2::new(q.x - q.x.min(if q.y < 0.0 { r1 } else { r2 }), q.y.abs() - hh);
+    let t = ((k1 - q).dot(k2) / k2.length_squared().max(1e-12)).clamp(0.0, 1.0);
+    let cb = q - k1 + k2 * t;
+    let s = if cb.x < 0.0 && ca.y < 0.0 { -1.0 } else { 1.0 };
+    s * ca.length_squared().min(cb.length_squared()).sqrt()
+}
+
+/// Evaluates the smooth-min union of tapered capsules along consecutive `[x, y, z, radius]` points.
+fn eval_limb_sdf(p: Vec3, points: &[[f32; 4]], k: f32) -> f32 {
+    if points.is_empty() {
+        return f32::MAX;
+    }
+    if points.len() == 1 {
+        let q = Vec3::new(points[0][0], points[0][1], points[0][2]);
+        return p.distance(q) - points[0][3].max(1e-4);
+    }
+    let mut d = f32::MAX;
+    for w in points.windows(2) {
+        let a = Vec3::new(w[0][0], w[0][1], w[0][2]);
+        let b = Vec3::new(w[1][0], w[1][1], w[1][2]);
+        let di = sd_round_cone(p, a, b, w[0][3], w[1][3]);
+        d = if d == f32::MAX { di } else { sdf_smin(d, di, k) };
+    }
+    d
+}
+
+/// Approximate AABB for `Prim::Limb`.
+pub fn limb_bounds(points: &[[f32; 4]], k: f32) -> Option<(Vec3, Vec3)> {
+    if points.is_empty() {
+        return None;
+    }
+    let mut lo = Vec3::splat(f32::MAX);
+    let mut hi = Vec3::splat(f32::MIN);
+    for &[x, y, z, r] in points {
+        let c = Vec3::new(x, y, z);
+        let rv = Vec3::splat(r.max(1e-4) + k.max(0.0) * 0.5);
+        lo = lo.min(c - rv);
+        hi = hi.max(c + rv);
+    }
+    Some((lo, hi))
+}
+
+/// Builds a smooth, watertight mesh for `Prim::Limb` via Surface Nets over the tapered-capsule SDF.
+pub fn make_limb_mesh(points: &[[f32; 4]], k: f32, res: u32, smooth: bool) -> Mesh {
+    let Some((lo, hi)) = limb_bounds(points, k) else {
+        return Mesh::default();
+    };
+    let k = k.max(0.0);
+    let res = res.clamp(8, 128) as usize;
+    let raw_span = (hi - lo).max(Vec3::splat(1e-3));
+    let max_side = raw_span.max_element();
+    let vs = (max_side / res as f32).max(1e-4);
+    let pad = Vec3::splat(k * 0.5 + vs * 2.5);
+    let origin = lo - pad;
+    let span = (hi + pad) - origin;
+    let cells = |d: f32| ((d / vs).ceil() as usize + 1).clamp(8, 132);
+    let (nx, ny, nz) = (cells(span.x), cells(span.y), cells(span.z));
+    let step = Vec3::new(
+        span.x / (nx - 1) as f32,
+        span.y / (ny - 1) as f32,
+        span.z / (nz - 1) as f32,
+    );
+    let mut sdf = vec![0.0f32; nx * ny * nz];
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                let p = origin + Vec3::new(x as f32 * step.x, y as f32 * step.y, z as f32 * step.z);
+                sdf[x + nx * (y + ny * z)] = eval_limb_sdf(p, points, k);
+            }
+        }
+    }
+    let mut m = surface_nets(origin, step, [nx, ny, nz], &sdf, smooth);
+    normalize_mesh_gen(&mut m);
+    m
+}
+
+struct PreparedSdfItem<'a> {
+    item: &'a crate::scene::SdfItem,
+    loc: Vec3,
+    inv_rot: glam::Quat,
+    rot: glam::Quat,
+    scale: Vec3,
+    min_scale: f32,
+    op: &'static str,
+    k: f32,
+    mirror_mask: u8, // bit 0 = x, bit 1 = y, bit 2 = z
+}
+
+impl<'a> PreparedSdfItem<'a> {
+    fn from_item(item: &'a crate::scene::SdfItem, default_k: f32) -> Self {
+        let loc = Vec3::from(item.loc);
+        let r = Vec3::from(item.rot);
+        let rot = glam::Quat::from_euler(glam::EulerRot::ZYX, r.z, r.y, r.x);
+        let inv_rot = rot.inverse();
+        let scale = Vec3::new(
+            item.scale[0].abs().max(1e-4),
+            item.scale[1].abs().max(1e-4),
+            item.scale[2].abs().max(1e-4),
+        );
+        let min_scale = scale.min_element();
+        let op = match item.op.to_ascii_lowercase().as_str() {
+            "cut" | "sub" | "subtract" | "difference" => "cut",
+            "intersect" | "intersection" => "intersect",
+            _ => "union",
+        };
+        let mut mirror_mask = 0u8;
+        if let Some(ms) = &item.mirror {
+            let ml = ms.to_ascii_lowercase();
+            if ml.contains('x') { mirror_mask |= 1; }
+            if ml.contains('y') { mirror_mask |= 2; }
+            if ml.contains('z') { mirror_mask |= 4; }
+        }
+        Self {
+            item,
+            loc,
+            inv_rot,
+            rot,
+            scale,
+            min_scale,
+            op,
+            k: item.k.unwrap_or(default_k).max(0.0),
+            mirror_mask,
+        }
+    }
+
+    fn eval_local(&self, q: Vec3) -> f32 {
+        match self.item.prim.to_ascii_lowercase().as_str() {
+            "limb" => eval_limb_sdf(q, &self.item.points, self.k),
+            "box" | "cube" => sd_box(q, Vec3::from(self.item.size.unwrap_or([1.0, 1.0, 1.0]))),
+            "cyl" | "cylinder" | "cone" => {
+                let r1 = self.item.r.unwrap_or(0.5);
+                let r2 = self.item.r2.unwrap_or(r1);
+                let h = self.item.h.unwrap_or(1.0);
+                sd_cyl(q, r1, r2, h)
+            }
+            "capsule" => {
+                let r1 = self.item.r.unwrap_or(0.25);
+                let r2 = self.item.r2.unwrap_or(r1);
+                let (a, b) = match (self.item.a, self.item.b) {
+                    (Some(aa), Some(bb)) => (Vec3::from(aa), Vec3::from(bb)),
+                    _ => {
+                        let hh = self.item.h.unwrap_or(1.0) * 0.5;
+                        (Vec3::new(0.0, 0.0, -hh), Vec3::new(0.0, 0.0, hh))
+                    }
+                };
+                sd_round_cone(q, a, b, r1, r2)
+            }
+            _ => {
+                // default: sphere
+                let r = self.item.r.unwrap_or(0.5).max(1e-4);
+                q.length() - r
+            }
+        }
+    }
+
+    fn eval_single(&self, p: Vec3) -> f32 {
+        let q = (self.inv_rot * (p - self.loc)) / self.scale;
+        self.eval_local(q) * self.min_scale
+    }
+
+    fn eval(&self, p: Vec3) -> f32 {
+        if self.mirror_mask == 0 {
+            return self.eval_single(p);
+        }
+        let mut d = self.eval_single(p);
+        let xs: &[f32] = if self.mirror_mask & 1 != 0 { &[1.0, -1.0] } else { &[1.0] };
+        let ys: &[f32] = if self.mirror_mask & 2 != 0 { &[1.0, -1.0] } else { &[1.0] };
+        let zs: &[f32] = if self.mirror_mask & 4 != 0 { &[1.0, -1.0] } else { &[1.0] };
+        for &sx in xs {
+            for &sy in ys {
+                for &sz in zs {
+                    if sx == 1.0 && sy == 1.0 && sz == 1.0 {
+                        continue;
+                    }
+                    let pm = Vec3::new(p.x * sx, p.y * sy, p.z * sz);
+                    d = d.min(self.eval_single(pm));
+                }
+            }
+        }
+        d
+    }
+
+    fn local_bounds(&self) -> (Vec3, Vec3) {
+        match self.item.prim.to_ascii_lowercase().as_str() {
+            "limb" => limb_bounds(&self.item.points, self.k).unwrap_or((Vec3::splat(-0.5), Vec3::splat(0.5))),
+            "box" | "cube" => {
+                let h = Vec3::from(self.item.size.unwrap_or([1.0, 1.0, 1.0])).abs() * 0.5;
+                (-h, h)
+            }
+            "cyl" | "cylinder" | "cone" => {
+                let r = self.item.r.unwrap_or(0.5).max(self.item.r2.unwrap_or(0.0)).max(1e-4);
+                let hh = self.item.h.unwrap_or(1.0) * 0.5;
+                (Vec3::new(-r, -r, -hh), Vec3::new(r, r, hh))
+            }
+            "capsule" => {
+                let r = self.item.r.unwrap_or(0.25).max(self.item.r2.unwrap_or(0.0)).max(1e-4);
+                let (a, b) = match (self.item.a, self.item.b) {
+                    (Some(aa), Some(bb)) => (Vec3::from(aa), Vec3::from(bb)),
+                    _ => {
+                        let hh = self.item.h.unwrap_or(1.0) * 0.5;
+                        (Vec3::new(0.0, 0.0, -hh), Vec3::new(0.0, 0.0, hh))
+                    }
+                };
+                (a.min(b) - Vec3::splat(r), a.max(b) + Vec3::splat(r))
+            }
+            _ => {
+                let r = self.item.r.unwrap_or(0.5).max(1e-4);
+                (Vec3::splat(-r), Vec3::splat(r))
+            }
+        }
+    }
+
+    fn world_bounds(&self) -> (Vec3, Vec3) {
+        let (llo, lhi) = self.local_bounds();
+        let mut lo = Vec3::splat(f32::MAX);
+        let mut hi = Vec3::splat(f32::MIN);
+        for xi in 0..2 {
+            for yi in 0..2 {
+                for zi in 0..2 {
+                    let c = Vec3::new(
+                        if xi == 0 { llo.x } else { lhi.x },
+                        if yi == 0 { llo.y } else { lhi.y },
+                        if zi == 0 { llo.z } else { lhi.z },
+                    );
+                    let w = self.loc + self.rot * (c * self.scale);
+                    lo = lo.min(w);
+                    hi = hi.max(w);
+                }
+            }
+        }
+        if self.mirror_mask != 0 {
+            let (base_lo, base_hi) = (lo, hi);
+            let xs: &[f32] = if self.mirror_mask & 1 != 0 { &[1.0, -1.0] } else { &[1.0] };
+            let ys: &[f32] = if self.mirror_mask & 2 != 0 { &[1.0, -1.0] } else { &[1.0] };
+            let zs: &[f32] = if self.mirror_mask & 4 != 0 { &[1.0, -1.0] } else { &[1.0] };
+            for &sx in xs {
+                for &sy in ys {
+                    for &sz in zs {
+                        let a = Vec3::new(base_lo.x * sx, base_lo.y * sy, base_lo.z * sz);
+                        let b = Vec3::new(base_hi.x * sx, base_hi.y * sy, base_hi.z * sz);
+                        lo = lo.min(a).min(b);
+                        hi = hi.max(a).max(b);
+                    }
+                }
+            }
+        }
+        (lo, hi)
+    }
+}
+
+/// Approximate AABB for `Prim::SdfBlend`.
+pub fn sdf_blend_bounds(items: &[crate::scene::SdfItem], k: f32) -> Option<(Vec3, Vec3)> {
+    if items.is_empty() {
+        return None;
+    }
+    let mut lo = Vec3::splat(f32::MAX);
+    let mut hi = Vec3::splat(f32::MIN);
+    let mut any_pos = false;
+    for it in items {
+        let p = PreparedSdfItem::from_item(it, k);
+        if p.op == "cut" {
+            continue;
+        }
+        let (ilo, ihi) = p.world_bounds();
+        lo = lo.min(ilo);
+        hi = hi.max(ihi);
+        any_pos = true;
+    }
+    if !any_pos {
+        return None;
+    }
+    let pad = Vec3::splat(k.max(0.0) * 0.5);
+    Some((lo - pad, hi + pad))
+}
+
+/// Builds a smooth, watertight mesh for `Prim::SdfBlend` via polynomial smooth CSG + Surface Nets,
+/// optionally decimating to `max_tris` with QEM.
+pub fn make_sdf_blend_mesh(
+    items: &[crate::scene::SdfItem],
+    k: f32,
+    res: u32,
+    max_tris: Option<usize>,
+    smooth: bool,
+) -> Mesh {
+    let Some((lo, hi)) = sdf_blend_bounds(items, k) else {
+        return Mesh::default();
+    };
+    let prepared: Vec<PreparedSdfItem> = items.iter().map(|it| PreparedSdfItem::from_item(it, k)).collect();
+    let max_k = prepared.iter().map(|p| p.k).fold(k.max(0.0), f32::max);
+    let res = res.clamp(8, 128) as usize;
+    let raw_span = (hi - lo).max(Vec3::splat(1e-3));
+    let max_side = raw_span.max_element();
+    let vs = (max_side / res as f32).max(1e-4);
+    let pad = Vec3::splat(max_k * 0.5 + vs * 2.5);
+    let origin = lo - pad;
+    let span = (hi + pad) - origin;
+    let cells = |d: f32| ((d / vs).ceil() as usize + 1).clamp(8, 132);
+    let (nx, ny, nz) = (cells(span.x), cells(span.y), cells(span.z));
+    let step = Vec3::new(
+        span.x / (nx - 1) as f32,
+        span.y / (ny - 1) as f32,
+        span.z / (nz - 1) as f32,
+    );
+    let mut sdf = vec![0.0f32; nx * ny * nz];
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                let p = origin + Vec3::new(x as f32 * step.x, y as f32 * step.y, z as f32 * step.z);
+                let mut d = f32::MAX;
+                for it in &prepared {
+                    let di = it.eval(p);
+                    if d == f32::MAX {
+                        d = if it.op == "cut" { -di } else { di };
+                    } else {
+                        d = match it.op {
+                            "cut" => sdf_smax(d, -di, it.k),
+                            "intersect" => sdf_smax(d, di, it.k),
+                            _ => sdf_smin(d, di, it.k),
+                        };
+                    }
+                }
+                sdf[x + nx * (y + ny * z)] = d;
+            }
+        }
+    }
+    let mut m = surface_nets(origin, step, [nx, ny, nz], &sdf, smooth);
+    if let Some(budget) = max_tris {
+        let cur_tris: usize = m.faces.iter().map(|f| (f.len as usize).saturating_sub(2)).sum();
+        if budget > 0 && cur_tris > budget {
+            let ratio = (budget as f32 / cur_tris as f32).clamp(0.01, 1.0);
+            m = decimate(&m, ratio);
+        }
+    }
+    normalize_mesh_gen(&mut m);
+    m
+}
+
+fn normalize_mesh_gen(m: &mut Mesh) {
+    if m.pos.is_empty() {
+        return;
+    }
+    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for &p in &m.pos {
+        lo = lo.min(p);
+        hi = hi.max(p);
+    }
+    let d = (hi - lo).max(Vec3::splat(1e-6));
+    m.gen = m.pos.iter().map(|&p| (p - lo) / d).collect();
+}
+
 pub fn skin(m: &Mesh, radius: f32) -> Mesh {
     let r = radius.max(1e-4);
     let mut edges: HashSet<(usize, usize)> = HashSet::new();
@@ -1132,5 +1546,61 @@ mod tests {
         let offs = vec![[0.0, 0.0, 0.5]; 8];
         let lt = lattice(&bx, [2, 2, 2], &offs);
         assert!((lt.pos[0].z - (bx.pos[0].z + 0.5)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn organic_sdf_limb_and_blend_are_watertight_with_valid_normals_and_bounds() {
+        // 1. Limb primitive: tapered 3-point chain
+        let pts = vec![
+            [0.0, 0.0, 0.0, 0.25],
+            [0.0, 0.0, 0.8, 0.18],
+            [0.5, 0.0, 1.3, 0.10],
+        ];
+        let limb = make_limb_mesh(&pts, 0.08, 32, true);
+        assert!(limb.faces.len() > 80, "limb should have faces, got {}", limb.faces.len());
+        limb.validate().unwrap();
+        let topo = limb.topo();
+        assert_eq!(topo.boundary_edges(), 0, "limb must be watertight");
+        assert_eq!(topo.nonmanifold_edges(), 0, "limb must be manifold");
+        assert!(
+            limb.corner_nrm.iter().all(|n| n.is_finite() && n.length() > 0.5),
+            "limb must have valid unit normals"
+        );
+        let lo = limb.pos.iter().fold(Vec3::splat(f32::MAX), |a, &b| a.min(b));
+        let hi = limb.pos.iter().fold(Vec3::splat(f32::MIN), |a, &b| a.max(b));
+        assert!(lo.z < -0.15 && hi.z > 1.3 && hi.x > 0.5, "limb bounds unexpected: lo={lo:?} hi={hi:?}");
+
+        // 2. SdfBlend with union + cut + mirror
+        let items: Vec<crate::scene::SdfItem> = serde_json::from_str(
+            r#"[
+                {"prim": "sphere", "r": 0.6, "op": "union"},
+                {"prim": "capsule", "loc": [0.45, 0.0, 0.0], "r": 0.22, "h": 0.5, "mirror": "x", "op": "union"},
+                {"prim": "box", "loc": [0.0, 0.0, 0.45], "size": [0.5, 0.5, 0.5], "op": "cut"}
+            ]"#,
+        )
+        .unwrap();
+        let blended = make_sdf_blend_mesh(&items, 0.08, 32, None, true);
+        assert!(blended.faces.len() > 100, "blended faces={}", blended.faces.len());
+        blended.validate().unwrap();
+        let btopo = blended.topo();
+        assert_eq!(btopo.boundary_edges(), 0, "sdf_blend must be watertight");
+        assert_eq!(btopo.nonmanifold_edges(), 0, "sdf_blend must be manifold");
+        let blo = blended.pos.iter().fold(Vec3::splat(f32::MAX), |a, &b| a.min(b));
+        let bhi = blended.pos.iter().fold(Vec3::splat(f32::MIN), |a, &b| a.max(b));
+        // Mirror along X must make the mesh symmetric on -X and +X
+        assert!((blo.x + bhi.x).abs() < 0.08, "mirrored blend should be X-symmetric: lo.x={} hi.x={}", blo.x, bhi.x);
+        // Cut at +Z should carve into the top of the 0.6 sphere
+        let top_center = blended
+            .pos
+            .iter()
+            .filter(|p| p.x.abs() < 0.12 && p.y.abs() < 0.12 && p.z > 0.0)
+            .map(|p| p.z)
+            .fold(0.0f32, f32::max);
+        assert!(top_center < 0.35, "cut box should carve top center below 0.35, got {top_center}");
+
+        // 3. SdfBlend with max_tris decimation
+        let dec = make_sdf_blend_mesh(&items, 0.08, 28, Some(300), true);
+        let dec_tris: usize = dec.faces.iter().map(|f| (f.len as usize).saturating_sub(2)).sum();
+        assert!(dec_tris <= 360 && dec_tris > 20, "decimated tris={dec_tris}");
     }
 }

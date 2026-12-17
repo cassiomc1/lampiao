@@ -187,6 +187,149 @@ pub fn needed(txt: &str) -> bool {
     txt.contains("\"params\"") || txt.contains("\"geofunc\"") || txt.contains("\"geometry_script\"")
 }
 
+/// Alias for `evaluate` exposed for UI and tools.
+#[allow(dead_code)]
+pub fn eval_params(params: &Map<String, Value>) -> Result<BTreeMap<String, Value>> {
+    evaluate(params)
+}
+
+/// Classification of a raw `"params"` entry in `scene.json`.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq)]
+pub enum ParamKind {
+    Scalar { value: f64, is_int: bool },
+    Vec { values: Vec<f64> },
+    Formula { expr: String, evaluated: Option<Value>, error: Option<String> },
+    Other(Value),
+}
+
+/// One parameter entry extracted from raw `scene.json`, distinguishing editable base
+/// values from `=` formula-computed values.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParamEntry {
+    pub name: String,
+    pub kind: ParamKind,
+}
+
+/// Extracts all `"params"` entries from a raw scene JSON document and evaluates `=` formulas.
+#[allow(dead_code)]
+pub fn extract_params(root: &Value) -> Vec<ParamEntry> {
+    let Some(map) = root.get("params").and_then(|v| v.as_object()) else {
+        return Vec::new();
+    };
+    let (eval_map, global_err) = match eval_params(map) {
+        Ok(m) => (m, None),
+        Err(e) => (BTreeMap::new(), Some(format!("{e:#}"))),
+    };
+    let mut keys: Vec<&String> = map.keys().collect();
+    keys.sort();
+    let mut entries = Vec::with_capacity(keys.len());
+    for k in keys {
+        let v = &map[k];
+        let kind = match v {
+            Value::Number(n) => ParamKind::Scalar {
+                value: n.as_f64().unwrap_or(0.0),
+                is_int: n.is_i64() || n.is_u64(),
+            },
+            Value::Array(arr) if !arr.is_empty() && arr.iter().all(|x| x.is_number()) => {
+                let values = arr.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect();
+                ParamKind::Vec { values }
+            }
+            Value::String(s) if s.starts_with('=') => {
+                let evaluated = eval_map.get(k).cloned();
+                let error = if evaluated.is_none() {
+                    // Try evaluating this single formula against numeric params for a specific error
+                    let mut sub = Map::new();
+                    for (pk, pv) in map {
+                        if pk == k || pv.is_number() || pv.as_str().is_some_and(|st| st.starts_with('=')) {
+                            sub.insert(pk.clone(), pv.clone());
+                        }
+                    }
+                    eval_params(&sub).err().map(|e| format!("{e:#}")).or_else(|| global_err.clone())
+                } else {
+                    None
+                };
+                ParamKind::Formula {
+                    expr: s.clone(),
+                    evaluated,
+                    error,
+                }
+            }
+            other => ParamKind::Other(other.clone()),
+        };
+        entries.push(ParamEntry {
+            name: k.clone(),
+            kind,
+        });
+    }
+    entries
+}
+
+/// Updates a numeric scalar parameter in raw `scene.json`. Returns `true` if modified.
+#[allow(dead_code)]
+pub fn set_param_scalar(root: &mut Value, name: &str, value: f64, is_int: bool) -> bool {
+    if !value.is_finite() {
+        return false;
+    }
+    let Some(map) = root.get_mut("params").and_then(|v| v.as_object_mut()) else {
+        return false;
+    };
+    let new_val = if is_int {
+        Value::from(value.round() as i64)
+    } else {
+        Value::from(value)
+    };
+    if map.get(name) == Some(&new_val) {
+        return false;
+    }
+    map.insert(name.to_string(), new_val);
+    true
+}
+
+/// Updates one element of a numeric vector parameter in raw `scene.json`. Returns `true` if modified.
+#[allow(dead_code)]
+pub fn set_param_vec_elem(root: &mut Value, name: &str, idx: usize, value: f64) -> bool {
+    if !value.is_finite() {
+        return false;
+    }
+    let Some(arr) = root
+        .get_mut("params")
+        .and_then(|v| v.as_object_mut())
+        .and_then(|m| m.get_mut(name))
+        .and_then(|v| v.as_array_mut())
+    else {
+        return false;
+    };
+    let Some(slot) = arr.get_mut(idx) else {
+        return false;
+    };
+    let new_val = Value::from(value);
+    if *slot == new_val {
+        return false;
+    }
+    *slot = new_val;
+    true
+}
+
+/// Computes a sensible dynamic slider range `(min, max)` for a parameter value.
+#[allow(dead_code)]
+pub fn slider_range_for(value: f64, is_int: bool) -> (f64, f64) {
+    if is_int {
+        if value >= 0.0 {
+            (0.0, (value * 2.0).max(16.0))
+        } else {
+            ((value * 2.0).min(-16.0), (-value * 2.0).max(16.0))
+        }
+    } else if value.abs() < 1e-6 {
+        (-1.0, 1.0)
+    } else if value > 0.0 {
+        (0.0, (value * 2.5).max(1.0))
+    } else {
+        (value * 2.5, -value * 2.5)
+    }
+}
+
 /// Everything a scene document needs before it is deserialized: parameters, then (with the scene folder) the
 /// GeoFunc primitives built into cached GLBs.
 pub fn prepare(doc: &mut Value, base: Option<&Path>) -> Result<()> {
@@ -254,5 +397,58 @@ mod tests {
         prepare(&mut d, None).unwrap();
         let sc: crate::scene::Scene = serde_json::from_value(d).unwrap();
         assert_eq!(sc.objects.len(), 1);
+    }
+
+    #[test]
+    fn extract_mutate_and_reevaluate_params() {
+        let mut doc = json!({
+            "width": 64,
+            "height": 64,
+            "params": {
+                "R": 0.25,
+                "SEGS": 16,
+                "SIZE": [1.0, 2.0, 0.5],
+                "DIAM": "=R * 2.0",
+                "LABEL": "wheel"
+            },
+            "objects": []
+        });
+        let entries = extract_params(&doc);
+        assert_eq!(entries.len(), 5);
+        assert!(matches!(
+            entries.iter().find(|e| e.name == "R").unwrap().kind,
+            ParamKind::Scalar { value, is_int: false } if (value - 0.25).abs() < 1e-9
+        ));
+        assert!(matches!(
+            entries.iter().find(|e| e.name == "SEGS").unwrap().kind,
+            ParamKind::Scalar { value, is_int: true } if (value - 16.0).abs() < 1e-9
+        ));
+        assert!(matches!(
+            entries.iter().find(|e| e.name == "SIZE").unwrap().kind,
+            ParamKind::Vec { ref values } if values == &[1.0, 2.0, 0.5]
+        ));
+        assert!(matches!(
+            entries.iter().find(|e| e.name == "DIAM").unwrap().kind,
+            ParamKind::Formula { ref expr, evaluated: Some(ref v), error: None }
+            if expr == "=R * 2.0" && (v.as_f64().unwrap() - 0.5).abs() < 1e-9
+        ));
+        assert!(matches!(
+            entries.iter().find(|e| e.name == "LABEL").unwrap().kind,
+            ParamKind::Other(ref v) if v == &json!("wheel")
+        ));
+
+        // Mutate R and verify formula DIAM re-evaluates automatically
+        assert!(set_param_scalar(&mut doc, "R", 0.75, false));
+        assert!(set_param_scalar(&mut doc, "SEGS", 24.4, true));
+        assert!(set_param_vec_elem(&mut doc, "SIZE", 1, 3.5));
+
+        let entries2 = extract_params(&doc);
+        assert!(matches!(
+            entries2.iter().find(|e| e.name == "DIAM").unwrap().kind,
+            ParamKind::Formula { evaluated: Some(ref v), error: None, .. }
+            if (v.as_f64().unwrap() - 1.5).abs() < 1e-9
+        ));
+        assert_eq!(doc["params"]["SEGS"], json!(24));
+        assert_eq!(doc["params"]["SIZE"][1], json!(3.5));
     }
 }

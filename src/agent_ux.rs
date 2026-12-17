@@ -54,7 +54,7 @@ Input: `scene.json` (static scene) + `frames.jsonl` (1 JSON line per frame, only
 {"f": 1, "cam": {"pos": [3.5, -4.0, 2.5], "target": [0, 0, 0.5], "lens": 50}}
 
 ## Object Kinds
-mesh (prim: box|plane|cyl|sphere|rock|loft|sweep|raw|glb|geofunc, or file: .glb/.obj/.ply/.stl/.usda/.fbx),
+mesh (prim: box|plane|cyl|sphere|quadsphere|rock|limb|sdf_blend|patch|loft|sweep|raw|glb|geofunc, or file: .glb/.obj/.ply/.stl/.usda/.fbx),
 light (POINT|SPOT|SUN|AREA), instance (grid/transforms), curve, hair, splat (.ply 3DGS), fog, empty.
 
 ## Fast Agent Loop
@@ -87,10 +87,11 @@ const SPEC_MODIFIERS: &str = r#"# Lampião Topic: modifiers
 - `remesh` (Surface Nets SDF; `target_faces` sizes it by a face count instead of `voxel_size`), `screw`, `shrinkwrap` (target: primitive or mesh file), `lattice` (FFD), `curve`, `skin`,
 - `tube_graph` (fused watertight branching tubes from edges or inline `points`/`edges`, per-vertex `radii`, `blend`; `method: "rings"` for flow-aligned quad rings with `sides` and hull junctions),
 - `uv_unwrap` (`method`: `planar` default | `lscm` angle-preserving charts),
-- `nodes` (Geometry Nodes CPU DAG: `rock`, `set_position`, `extrude`, `inset`, `delete`, `subdivide`, `boolean`, `volume_remesh`, `distribute_points_on_faces`, `instance_on_points`, `curve_to_mesh`, `repeat`),
+- `nodes` (Geometry Nodes CPU DAG: `rock`, `limb`, `sdf_blend`, `set_position`, `extrude`, `inset`, `delete`, `subdivide`, `boolean`, `volume_remesh`, `distribute_points_on_faces`, `instance_on_points`, `curve_to_mesh`, `repeat`),
 - `cloth`, `soft_body`, `smoke`, `liquid`.
 Relational placement: `"place": {"on": "floor", "align": {"x": "center", "y": "min"}, "offset": [0,0,0]}`.
 Parametric primitives: `{"prim": "loft", "sections": [...], "closed": false}` and `{"prim": "sweep", "profile": [...], "rail": [...]}`.
+Organic SDF primitives: `{"prim": "limb", "points": [[x,y,z,r], ...], "k": 0.08, "res": 48}` (smooth tapered capsules via Surface Nets) and `{"prim": "sdf_blend", "items": [{"prim": "limb|sphere|box|cyl|capsule", "op": "union|cut|intersect", "mirror": "x", "loc": [0,0,0], ...}], "k": 0.08, "res": 48, "max_tris": 4000}`.
 Patch retopology: `{"prim": "patch", "curves": [c0, c1, c2, c3], "u": 16, "v": 16}` (Coons quad patch from 4 boundary polylines going around a loop) + a `shrinkwrap` onto the reference mesh.
 "#;
 
@@ -299,7 +300,7 @@ pub fn format_scene_error(raw: &str) -> String {
         hints.push("Fix: check valid fields with `lampiao spec --topic core` (e.g., on objects use loc/rot/scale/mat/place/modifiers).");
     }
     if raw.contains("unknown variant") {
-        hints.push("Fix: valid `kind`: mesh, light, instance, curve, hair, splat, fog, empty; valid `prim`: box, plane, cyl, sphere, rock, loft, sweep, raw.");
+        hints.push("Fix: valid `kind`: mesh, light, instance, curve, hair, splat, fog, empty; valid `prim`: box, plane, cyl, sphere, quadsphere, rock, limb, sdf_blend, patch, loft, sweep, raw.");
     }
     if raw.contains("invalid type: map, expected a sequence") && raw.contains("objects") {
         hints.push("Fix: `objects` must be a JSON array `[ {...}, ... ]`, not an object `{}`.");

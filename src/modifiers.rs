@@ -354,7 +354,7 @@ pub enum Modifier {
         #[serde(default)]
         friction: f32,
     },
-    /// 3D Eulerian smoke/fire simulation -> isosurface
+    /// 3D Eulerian smoke/fire simulation -> isosurface (optionally triggered by physics Impact/Break events)
     Smoke {
         #[serde(default = "d_ones3")]
         size: [f32; 3],
@@ -366,6 +366,14 @@ pub enum Modifier {
         buoyancy: f32,
         #[serde(default = "d_smoke_thr")]
         threshold: f32,
+        #[serde(default)]
+        on_impact: bool,
+        #[serde(default)]
+        on_break: bool,
+        #[serde(default)]
+        source_object: Option<String>,
+        #[serde(default)]
+        min_impulse: f32,
     },
     /// SPH liquid simulation -> Surface Nets surface
     Liquid {
@@ -419,6 +427,17 @@ pub fn apply(m: &mut Mesh, mods: &[Modifier]) -> anyhow::Result<()> {
 
 /// Like `apply`, with the `displace` height evaluator.
 pub fn apply_with(m: &mut Mesh, mods: &[Modifier], height: Option<HeightFn>) -> anyhow::Result<()> {
+    apply_with_events(m, mods, height, &[], glam::Mat4::IDENTITY)
+}
+
+/// Like `apply_with`, also forwarding rigid-body physics events (for event-triggered smoke emitters).
+pub fn apply_with_events(
+    m: &mut Mesh,
+    mods: &[Modifier],
+    height: Option<HeightFn>,
+    events: &[crate::physics::PhysicsEvent],
+    obj_world_inv: glam::Mat4,
+) -> anyhow::Result<()> {
     if !mods.is_empty() {
         merge_by_distance(m, PRE_WELD, None);
     }
@@ -616,8 +635,26 @@ pub fn apply_with(m: &mut Mesh, mods: &[Modifier], height: Option<HeightFn>) -> 
                 *m = crate::sim::simulate_soft_body_opts(m, *steps, *dt, *gravity, *stiffness, *floor_z, *polar, *volume_preserve, *friction);
                 Ok(())
             }
-            Modifier::Smoke { size, res, steps, buoyancy, threshold } => {
-                *m = crate::sim::simulate_smoke_mesh(*size, *res, *steps, *buoyancy, *threshold);
+            Modifier::Smoke { size, res, steps, buoyancy, threshold, on_impact, on_break, source_object, min_impulse } => {
+                if *on_impact || *on_break {
+                    let matched: Vec<&crate::physics::PhysicsEvent> = events
+                        .iter()
+                        .filter(|ev| crate::particles::event_matches_filter(ev, *on_impact, *on_break, source_object.as_deref(), *min_impulse))
+                        .collect();
+                    let min_f = matched.iter().map(|e| e.frame).min().unwrap_or(0);
+                    let injections: Vec<crate::sim::SmokeInjection> = matched
+                        .iter()
+                        .map(|ev| crate::sim::SmokeInjection {
+                            pos_local: obj_world_inv.transform_point3(Vec3::from(ev.pos)),
+                            step: ((ev.frame - min_f).max(0) as u32).min((*steps).saturating_sub(3)),
+                            radius: 2.0,
+                            strength: (1.0 + (ev.impulse * 0.08).min(1.5)).clamp(0.5, 2.5),
+                        })
+                        .collect();
+                    *m = crate::sim::simulate_smoke_with_events(*size, *res, *steps, *buoyancy, *threshold, &injections).mesh;
+                } else {
+                    *m = crate::sim::simulate_smoke_mesh(*size, *res, *steps, *buoyancy, *threshold);
+                }
                 Ok(())
             }
             Modifier::Liquid { size, count, steps, res } => {
@@ -638,6 +675,9 @@ fn prim_to_local_mesh(prim: &crate::scene::Prim, loc: [f32; 3], rot: [f32; 3], s
         Prim::Cyl { r, r2, h, v } => crate::geom::make_cyl(*r, r2.unwrap_or(*r), *h, *v),
         Prim::Sphere { r, segs } => crate::geom::make_sphere(*r, *segs),
         Prim::Rock { radius, seed, detail, fractures } => crate::geom::make_rock(*radius, *seed, *detail, *fractures),
+        Prim::Limb { points, k, res, smooth } => crate::mesh_ops::make_limb_mesh(points, *k, *res, *smooth).to_meshdata(),
+        Prim::SdfBlend { items, k, res, max_tris, smooth } => crate::mesh_ops::make_sdf_blend_mesh(items, *k, *res, *max_tris, *smooth).to_meshdata(),
+        Prim::Inline(m) => m.to_meshdata(),
         Prim::QuadSphere { r, segs } => crate::geom::make_quad_sphere(*r, *segs),
         Prim::Patch { curves, u, v } => crate::patch::make_patch(curves, *u, *v)?,
         Prim::Raw { path } => crate::geom::load_raw(path)?,

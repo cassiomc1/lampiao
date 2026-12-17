@@ -10,10 +10,34 @@ use rapier3d::na::{Quaternion, Translation3, Unit, UnitQuaternion};
 use rapier3d::prelude::*;
 use std::collections::HashMap;
 
-/// pose (position, XYZ Euler) of each active body per frame (`f`)
+/// Kind of discrete physics event recorded during rigid-body simulation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhysicsEventKind {
+    Break,
+    Impact,
+}
+
+/// Event emitted when a breakable joint detaches or a significant rigid-body impact occurs.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct PhysicsEvent {
+    pub kind: PhysicsEventKind,
+    pub frame: i64,
+    pub time: f32,
+    pub pos: [f32; 3],
+    pub normal: [f32; 3],
+    pub impulse: f32,
+    pub object_a: usize,
+    pub object_b: usize,
+    pub name_a: String,
+    pub name_b: String,
+}
+
+/// pose (position, XYZ Euler) of each active body per frame (`f`), plus recorded physics events
 pub struct Sim {
     pub poses: HashMap<i64, Vec<(usize, Vec3, Vec3)>>,
     pub active: Vec<usize>,
+    pub events: Vec<PhysicsEvent>,
 }
 
 fn shape(sc: &Scene, i: usize) -> Option<(SharedShape, Isometry<f32>)> {
@@ -35,6 +59,9 @@ fn shape(sc: &Scene, i: usize) -> Option<(SharedShape, Isometry<f32>)> {
             Prim::Sphere { r, segs } => Some(crate::geom::make_sphere(*r, *segs)),
             Prim::Cyl { r, r2, h, v } => Some(crate::geom::make_cyl(*r, r2.unwrap_or(*r), *h, *v)),
             Prim::Rock { radius, seed, detail, fractures } => Some(crate::geom::make_rock(*radius, *seed, *detail, *fractures)),
+            Prim::Limb { points, k, res, smooth } => Some(crate::mesh_ops::make_limb_mesh(points, *k, *res, *smooth).to_meshdata()),
+            Prim::SdfBlend { items, k, res, max_tris, smooth } => Some(crate::mesh_ops::make_sdf_blend_mesh(items, *k, *res, *max_tris, *smooth).to_meshdata()),
+            Prim::Inline(m) => Some(m.to_meshdata()),
             _ => None,
         };
         if let Some(md) = md {
@@ -66,6 +93,23 @@ fn shape(sc: &Scene, i: usize) -> Option<(SharedShape, Isometry<f32>)> {
             let md = crate::geom::make_rock(*radius, *seed, *detail, *fractures);
             let pts: Vec<Point<f32>> = md.v.iter().map(|v| Point::new(v.pos[0] * s.x, v.pos[1] * s.y, v.pos[2] * s.z)).collect();
             let sh = SharedShape::convex_hull(&pts).unwrap_or_else(|| SharedShape::ball(radius * s.max_element()));
+            (sh, iso(None))
+        }
+        Prim::Limb { points, k, res, smooth } => {
+            let md = crate::mesh_ops::make_limb_mesh(points, *k, (*res).min(24), *smooth).to_meshdata();
+            let pts: Vec<Point<f32>> = md.v.iter().map(|v| Point::new(v.pos[0] * s.x, v.pos[1] * s.y, v.pos[2] * s.z)).collect();
+            let sh = SharedShape::convex_hull(&pts).unwrap_or_else(|| SharedShape::ball(0.25 * s.max_element()));
+            (sh, iso(None))
+        }
+        Prim::SdfBlend { items, k, res, max_tris, smooth } => {
+            let md = crate::mesh_ops::make_sdf_blend_mesh(items, *k, (*res).min(24), *max_tris, *smooth).to_meshdata();
+            let pts: Vec<Point<f32>> = md.v.iter().map(|v| Point::new(v.pos[0] * s.x, v.pos[1] * s.y, v.pos[2] * s.z)).collect();
+            let sh = SharedShape::convex_hull(&pts).unwrap_or_else(|| SharedShape::ball(0.25 * s.max_element()));
+            (sh, iso(None))
+        }
+        Prim::Inline(m) => {
+            let pts: Vec<Point<f32>> = m.pos.iter().map(|p| Point::new(p.x * s.x, p.y * s.y, p.z * s.z)).collect();
+            let sh = SharedShape::convex_hull(&pts).unwrap_or_else(|| SharedShape::ball(0.1 * s.max_element()));
             (sh, iso(None))
         }
         Prim::Raw { .. } | Prim::Patch { .. } | Prim::Obj { .. } | Prim::Ply { .. } | Prim::Stl { .. } | Prim::Usda { .. } | Prim::Fbx { .. } | Prim::Glb { .. } | Prim::Geofunc { .. } => return None,
@@ -329,6 +373,7 @@ pub fn simulate(sc: &Scene, frames: &[Frame]) -> Option<Sim> {
     let mut active = Vec::new();
     let mut kin_handles: Vec<(usize, RigidBodyHandle)> = Vec::new();
     let mut by_obj: HashMap<usize, RigidBodyHandle> = HashMap::new();
+    let mut col_to_obj: HashMap<ColliderHandle, usize> = HashMap::new();
     for &i in &ids {
         let o = &sc.objects[i];
         let b = o.rigid.as_ref().unwrap();
@@ -354,8 +399,16 @@ pub fn simulate(sc: &Scene, frames: &[Frame]) -> Option<Sim> {
             .build();
         let h = bodies.insert(rb);
         by_obj.insert(i, h);
-        let col = ColliderBuilder::new(sh).position(off).restitution(b.bounce).friction(b.friction).density(b.mass.max(1e-3) / 1.0).build();
-        colliders.insert_with_parent(col, h, &mut bodies);
+        let col = ColliderBuilder::new(sh)
+            .position(off)
+            .restitution(b.bounce)
+            .friction(b.friction)
+            .mass(b.mass.max(1e-3))
+            .active_events(ActiveEvents::CONTACT_FORCE_EVENTS)
+            .contact_force_event_threshold(0.0)
+            .build();
+        let ch = colliders.insert_with_parent(col, h, &mut bodies);
+        col_to_obj.insert(ch, i);
         if is_active {
             handles.push((i, h));
             active.push(i);
@@ -372,8 +425,22 @@ pub fn simulate(sc: &Scene, frames: &[Frame]) -> Option<Sim> {
     kin_ids.extend(followers.iter().map(|f| f.0));
     let kin_tr = kinematic_tracks(sc, frames, &kin_ids);
 
+    struct BreakableJoint {
+        jh: ImpulseJointHandle,
+        a: usize,
+        b: usize,
+        ha: RigidBodyHandle,
+        hb: RigidBodyHandle,
+        anchor_a: Point<f32>,
+        break_impulse: Option<f32>,
+        break_force: Option<f32>,
+        broken: bool,
+    }
+
     let mut ij = ImpulseJointSet::new();
     let mut motors: Vec<(ImpulseJointHandle, &'static [JointAxis], crate::scene::Motor)> = Vec::new();
+    let mut breakables: Vec<BreakableJoint> = Vec::new();
+    let mut bonded_pairs: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
     for j in &sc.joints {
         let (Some(&ha), Some(&hb)) = (by_obj.get(&j.a), by_obj.get(&j.b)) else {
             eprintln!("{{\"ev\":\"warn\",\"msg\":\"physics: joint ({} ↔ {}) needs two rigid bodies\"}}", j.a, j.b);
@@ -384,7 +451,15 @@ pub fn simulate(sc: &Scene, frames: &[Frame]) -> Option<Sim> {
         let ax_v = vector![j.axis[0], j.axis[1], j.axis[2]];
         let ax = Unit::try_new(ax_v, 1e-6).unwrap_or_else(Vector::z_axis);
         let mut joint: GenericJoint = match j.kind.as_str() {
-            "fixed" => FixedJointBuilder::new().local_anchor1(aa).local_anchor2(ab).build().into(),
+            "fixed" => {
+                // Preserve exact initial relative orientation so bonded bodies rest with zero sag
+                let rel_rot = bodies[ha].rotation().inverse() * bodies[hb].rotation();
+                FixedJointBuilder::new()
+                    .local_frame1(Isometry::from_parts(Translation3::from(aa.coords), rel_rot))
+                    .local_frame2(Isometry::from_parts(Translation3::from(ab.coords), UnitQuaternion::identity()))
+                    .build()
+                    .into()
+            }
             "revolute" => {
                 let mut jb = RevoluteJointBuilder::new(ax).local_anchor1(aa).local_anchor2(ab);
                 if let Some(lim) = j.limits { jb = jb.limits(lim); }
@@ -430,11 +505,29 @@ pub fn simulate(sc: &Scene, frames: &[Frame]) -> Option<Sim> {
                 motors.push((jh, axes, m.clone()));
             }
         }
+        if j.kind == "fixed" && (j.break_impulse.is_some() || j.break_force.is_some()) {
+            let pair = if j.a < j.b { (j.a, j.b) } else { (j.b, j.a) };
+            bonded_pairs.insert(pair);
+            breakables.push(BreakableJoint {
+                jh,
+                a: j.a,
+                b: j.b,
+                ha,
+                hb,
+                anchor_a: aa,
+                break_impulse: j.break_impulse,
+                break_force: j.break_force,
+                broken: false,
+            });
+        }
     }
 
     let gravity = vector![0.0, 0.0, -9.81 * sc.post.gravity];
     let sub = 4.0;
-    let params = IntegrationParameters { dt: 1.0 / (sc.fps * sub), ..Default::default() };
+    let mut params = IntegrationParameters { dt: 1.0 / (sc.fps * sub), ..Default::default() };
+    if !breakables.is_empty() {
+        params.num_solver_iterations = std::num::NonZeroUsize::new(12).unwrap();
+    }
     let mut pipe = PhysicsPipeline::new();
     let mut islands = IslandManager::new();
     let mut broad = DefaultBroadPhase::new();
@@ -442,12 +535,72 @@ pub fn simulate(sc: &Scene, frames: &[Frame]) -> Option<Sim> {
     let mut mj = MultibodyJointSet::new();
     let mut ccd = CCDSolver::new();
     let mut qp = QueryPipeline::new();
+    struct ContactHit {
+        c1: ColliderHandle,
+        c2: ColliderHandle,
+        impulse: f32,
+        pos: Vec3,
+        normal: Vec3,
+    }
+    struct ContactCollector(std::sync::Mutex<Vec<ContactHit>>);
+    impl EventHandler for ContactCollector {
+        fn handle_collision_event(
+            &self,
+            _bodies: &RigidBodySet,
+            _colliders: &ColliderSet,
+            _event: CollisionEvent,
+            _contact_pair: Option<&ContactPair>,
+        ) {
+        }
+        fn handle_contact_force_event(
+            &self,
+            dt: Real,
+            _bodies: &RigidBodySet,
+            colliders: &ColliderSet,
+            pair: &ContactPair,
+            total_force_magnitude: Real,
+        ) {
+            let imp = (total_force_magnitude * dt).abs();
+            if imp <= 1e-4 {
+                return;
+            }
+            let mut best_imp = -1.0f32;
+            let mut best_pos = Vec3::ZERO;
+            let mut best_nrm = Vec3::Z;
+            let p1 = colliders.get(pair.collider1).map(|c| *c.position()).unwrap_or_else(Isometry::identity);
+            for man in &pair.manifolds {
+                let n_world = Vec3::new(man.data.normal.x, man.data.normal.y, man.data.normal.z);
+                for pt in &man.points {
+                    let pi = pt.data.impulse.abs();
+                    if pi > best_imp {
+                        best_imp = pi;
+                        let wp = p1.transform_point(&pt.local_p1);
+                        best_pos = Vec3::new(wp.x, wp.y, wp.z);
+                        best_nrm = n_world;
+                    }
+                }
+            }
+            if let Ok(mut guard) = self.0.lock() {
+                guard.push(ContactHit {
+                    c1: pair.collider1,
+                    c2: pair.collider2,
+                    impulse: imp,
+                    pos: best_pos,
+                    normal: best_nrm,
+                });
+            }
+        }
+    }
+
+    let collector = ContactCollector(std::sync::Mutex::new(Vec::new()));
     let mut fs: Vec<(i64, f32)> = frames.iter().map(|f| (f.f, f.t.unwrap_or(f.f as f32 / sc.fps))).collect();
     fs.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
     let t0 = fs.first().map(|x| x.1).unwrap_or(0.0);
     let mut now = t0;
     let mut poses = HashMap::new();
+    let mut events: Vec<PhysicsEvent> = Vec::new();
     for (f, t) in fs {
+        let mut frame_impacts: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
         while now + params.dt * 0.5 < t {
             let next_t = now + params.dt;
             for &(ki, kh) in &kin_handles {
@@ -479,7 +632,109 @@ pub fn simulate(sc: &Scene, frames: &[Frame]) -> Option<Sim> {
                 let gain = 1.0 - (-std::f32::consts::LN_2 * dt / fo.halflife.max(1e-4)).exp();
                 pull(&mut bodies[*fh], (l, q_a), (l2, q_b), dt, gain, s);
             }
-            pipe.step(&gravity, &params, &mut islands, &mut broad, &mut narrow, &mut bodies, &mut colliders, &mut ij, &mut mj, &mut ccd, Some(&mut qp), &(), &());
+            if let Ok(mut guard) = collector.0.lock() {
+                guard.clear();
+            }
+            pipe.step(&gravity, &params, &mut islands, &mut broad, &mut narrow, &mut bodies, &mut colliders, &mut ij, &mut mj, &mut ccd, Some(&mut qp), &(), &collector);
+
+            // 1. Inspect solver-reported contact impulses for Impact events and external shock loads on bonded bodies
+            let mut ext_shock: HashMap<usize, (f32, Vec3, Vec3)> = HashMap::new();
+            let hits: Vec<ContactHit> = collector
+                .0
+                .lock()
+                .map(|mut g| std::mem::take(&mut *g))
+                .unwrap_or_default();
+            for hit in hits {
+                let (Some(&oa), Some(&ob)) = (col_to_obj.get(&hit.c1), col_to_obj.get(&hit.c2)) else {
+                    continue;
+                };
+                let pkey = if oa < ob { (oa, ob) } else { (ob, oa) };
+                if !bonded_pairs.contains(&pkey) {
+                    for oid in [oa, ob] {
+                        let e = ext_shock.entry(oid).or_insert((0.0, hit.pos, hit.normal));
+                        if hit.impulse > e.0 {
+                            *e = (hit.impulse, hit.pos, hit.normal);
+                        }
+                    }
+                }
+                if hit.impulse > 0.5 && frame_impacts.insert(pkey) {
+                    events.push(PhysicsEvent {
+                        kind: PhysicsEventKind::Impact,
+                        frame: f,
+                        time: next_t,
+                        pos: hit.pos.to_array(),
+                        normal: hit.normal.normalize_or_zero().to_array(),
+                        impulse: hit.impulse,
+                        object_a: oa,
+                        object_b: ob,
+                        name_a: sc.objects[oa].name.clone(),
+                        name_b: sc.objects[ob].name.clone(),
+                    });
+                }
+            }
+
+            // 2. Check breakable fixed joints against solver impulse / force and external shock
+            if !breakables.is_empty() {
+                for bj in &mut breakables {
+                    if bj.broken {
+                        continue;
+                    }
+                    let Some(joint) = ij.get(bj.jh) else {
+                        bj.broken = true;
+                        continue;
+                    };
+                    let j_lin = Vec3::new(joint.impulses[0], joint.impulses[1], joint.impulses[2]).length();
+                    let j_ang = Vec3::new(joint.impulses[3], joint.impulses[4], joint.impulses[5]).length();
+                    let joint_imp = j_lin.max(j_ang);
+                    let shock_a = ext_shock.get(&bj.a).map(|x| x.0).unwrap_or(0.0);
+                    let shock_b = ext_shock.get(&bj.b).map(|x| x.0).unwrap_or(0.0);
+                    let shock_max = shock_a.max(shock_b);
+                    let eff_imp = joint_imp.max(shock_max);
+
+                    let mut should_break = false;
+                    if let Some(th) = bj.break_impulse {
+                        if eff_imp > th {
+                            should_break = true;
+                        }
+                    }
+                    if let Some(bf) = bj.break_force {
+                        let force_est = eff_imp / params.dt.max(1e-6);
+                        if force_est > bf {
+                            should_break = true;
+                        }
+                    }
+
+                    if should_break {
+                        let wp = bodies[bj.ha].position().transform_point(&bj.anchor_a);
+                        let pos = Vec3::new(wp.x, wp.y, wp.z);
+                        let nrm = (Vec3::new(
+                            bodies[bj.hb].translation().x - bodies[bj.ha].translation().x,
+                            bodies[bj.hb].translation().y - bodies[bj.ha].translation().y,
+                            bodies[bj.hb].translation().z - bodies[bj.ha].translation().z,
+                        ))
+                        .normalize_or_zero();
+                        let nrm = if nrm.length_squared() > 1e-4 { nrm } else { Vec3::Z };
+                        ij.remove(bj.jh, true);
+                        bodies[bj.ha].wake_up(true);
+                        bodies[bj.hb].wake_up(true);
+                        bj.broken = true;
+                        let pkey = if bj.a < bj.b { (bj.a, bj.b) } else { (bj.b, bj.a) };
+                        bonded_pairs.remove(&pkey);
+                        events.push(PhysicsEvent {
+                            kind: PhysicsEventKind::Break,
+                            frame: f,
+                            time: next_t,
+                            pos: pos.to_array(),
+                            normal: nrm.to_array(),
+                            impulse: eff_imp,
+                            object_a: bj.a,
+                            object_b: bj.b,
+                            name_a: sc.objects[bj.a].name.clone(),
+                            name_b: sc.objects[bj.b].name.clone(),
+                        });
+                    }
+                }
+            }
             now = next_t;
         }
         let v: Vec<(usize, Vec3, Vec3)> = handles
@@ -495,7 +750,7 @@ pub fn simulate(sc: &Scene, frames: &[Frame]) -> Option<Sim> {
             .collect();
         poses.insert(f, v);
     }
-    Some(Sim { poses, active })
+    Some(Sim { poses, active, events })
 }
 
 #[cfg(test)]
@@ -661,5 +916,50 @@ mod tests {
         let sim = simulate(&sc, &frames).unwrap();
         let p = sim.poses[&12][0].1;
         assert!(p.x > 0.6, "the ball should be pushed towards +x, ended at {}", p.x);
+    }
+
+    #[test]
+    fn breakable_fixed_joint_holds_at_rest_and_breaks_on_high_impulse() {
+        // 1. Resting bonded block attached to a passive wall: stays intact with zero sag under gravity
+        let rest_sc: Scene = serde_json::from_str(r#"{
+            "width": 64, "height": 64, "fps": 24,
+            "objects": [
+                {"name": "anchor", "kind": "mesh", "mesh": {"prim": "box", "size": [1.0, 1.0, 1.0]}, "loc": [0, 0, 2.0], "rigid": {"type": "passive"}},
+                {"name": "block", "kind": "mesh", "mesh": {"prim": "box", "size": [1.0, 1.0, 1.0]}, "loc": [1.0, 0, 2.0], "rigid": {"type": "active", "mass": 1.0}}
+            ],
+            "joints": [
+                {"type": "fixed", "a": 0, "b": 1, "anchor_a": [0.5, 0, 0], "anchor_b": [-0.5, 0, 0], "break_impulse": 2.5}
+            ]
+        }"#).unwrap();
+        let frames: Vec<Frame> = (0..=24).map(|f| Frame { f, ..Default::default() }).collect();
+        let sim_rest = simulate(&rest_sc, &frames).unwrap();
+        let p_rest = sim_rest.poses[&24].iter().find(|x| x.0 == 1).unwrap().1;
+        assert!((p_rest.z - 2.0).abs() < 0.03, "bonded block should have near-zero sag at rest: z={}", p_rest.z);
+        assert!(
+            !sim_rest.events.iter().any(|e| e.kind == PhysicsEventKind::Break),
+            "resting joint should not break, got {:?}",
+            sim_rest.events
+        );
+
+        // 2. Fast projectile hits the bonded block above break_impulse: joint snaps and records Break event
+        let hit_sc: Scene = serde_json::from_str(r#"{
+            "width": 64, "height": 64, "fps": 24,
+            "objects": [
+                {"name": "anchor", "kind": "mesh", "mesh": {"prim": "box", "size": [1.0, 1.0, 1.0]}, "loc": [0, 0, 2.0], "rigid": {"type": "passive"}},
+                {"name": "block", "kind": "mesh", "mesh": {"prim": "box", "size": [1.0, 1.0, 1.0]}, "loc": [1.0, 0, 2.0], "rigid": {"type": "active", "mass": 1.0}},
+                {"name": "bullet", "kind": "mesh", "mesh": {"prim": "sphere", "r": 0.3}, "loc": [1.0, -1.2, 2.0], "rigid": {"type": "active", "mass": 3.0, "vel": [0, 14.0, 0]}}
+            ],
+            "joints": [
+                {"type": "fixed", "a": 0, "b": 1, "anchor_a": [0.5, 0, 0], "anchor_b": [-0.5, 0, 0], "break_impulse": 2.5}
+            ]
+        }"#).unwrap();
+        let sim_hit = simulate(&hit_sc, &frames).unwrap();
+        let breaks: Vec<&PhysicsEvent> = sim_hit.events.iter().filter(|e| e.kind == PhysicsEventKind::Break).collect();
+        assert!(!breaks.is_empty(), "fast projectile should break the fixed joint, events={:?}", sim_hit.events);
+        assert_eq!(breaks[0].object_a, 0);
+        assert_eq!(breaks[0].object_b, 1);
+        assert!(breaks[0].impulse > 2.5);
+        let p_after = sim_hit.poses[&24].iter().find(|x| x.0 == 1).unwrap().1;
+        assert!(p_after.y > 0.5 || p_after.z < 1.5, "detached block should fly away/fall: {p_after:?}");
     }
 }

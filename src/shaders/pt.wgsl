@@ -22,7 +22,7 @@ struct U {
     mb3: vec4f,     // target at shutter close
     ink: vec4f,     // ink outline: color, w = threshold (0 = no outline)
     fogs: array<Fog, 4>,
-    proj: vec4f,    // camera: x = 0 pinhole, 1 equirectangular, 2 equidistant fisheye; y = fisheye half fov (rad)
+    proj: vec4f,    // camera: x = 0 pinhole, 1 equirectangular, 2 equidistant fisheye; y = fisheye half fov (rad); z = outline boil (px), w = boil step
     air0: vec4f,    // analytic exponential air: base_z, aerosol_ext, low_ext, low_scale_h
     air1: vec4f,    // analytic exponential air: horizon_rgb, aerosol_scale_h
 };
@@ -1960,6 +1960,22 @@ fn aov_main_pano(@builtin(global_invocation_id) gid: vec3u) {
 
 // ink outline (like raster's `post.outline`): depth discontinuity at the pixel center (pass
 // aov_main run before), 4 neighbours at `prm2.w` px; the sky counts as very far
+fn boil_hash(c: vec2f, step: f32) -> vec2f {
+    let p = vec3f(c.x, c.y, step);
+    let h1 = fract(sin(dot(p, vec3f(127.1, 311.7, 74.7))) * 43758.5453);
+    let h2 = fract(sin(dot(p, vec3f(269.5, 183.3, 246.1))) * 43758.5453);
+    return vec2f(h1, h2) * 2.0 - vec2f(1.0);
+}
+fn boil_noise(p: vec2f, step: f32) -> vec2f {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (vec2f(3.0) - 2.0 * f);
+    let a = boil_hash(i, step);
+    let b = boil_hash(i + vec2f(1.0, 0.0), step);
+    let c = boil_hash(i + vec2f(0.0, 1.0), step);
+    let d = boil_hash(i + vec2f(1.0, 1.0), step);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
 fn ink_z(p: vec2i) -> f32 {
     let q = clamp(p, vec2i(0), vec2i(i32(u.res.x) - 1, i32(u.res.y) - 1));
     let z = aovb[(u32(q.y) * u32(u.res.x) + u32(q.x)) * 6u].x;
@@ -1967,7 +1983,10 @@ fn ink_z(p: vec2i) -> f32 {
 }
 fn ink(g: vec2u, c: vec3f) -> vec3f {
     if (u.ink.w <= 0.0) { return c; }
-    let pc = vec2i(g);
+    var pc = vec2i(g);
+    if (u.proj.z > 0.0) {
+        pc = pc + vec2i(round(boil_noise(vec2f(pc) * (1.0 / 16.0), u.proj.w) * u.proj.z));
+    }
     let o = i32(max(u.prm2.w, 1.0));
     let zc = ink_z(pc);
     var e = 0.0;

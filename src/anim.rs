@@ -8,15 +8,186 @@ fn d_one() -> f32 { 1.0 }
 fn d_replace() -> String { "replace".into() }
 fn d_ik_len() -> usize { 2 }
 
+/// NLA strip start/end time in seconds: a number or a relative timeline expression
+/// (`"+=0.5"`, `"-=0.2"`, `"<"`, `">"`, `"<+0.5"`, `">-0.2"`).
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum StripTime {
+    Num(f32),
+    Expr(String),
+}
+
+impl Default for StripTime {
+    fn default() -> Self {
+        Self::Num(0.0)
+    }
+}
+
+impl From<f32> for StripTime {
+    fn from(v: f32) -> Self {
+        Self::Num(v)
+    }
+}
+
+impl StripTime {
+    pub fn resolve(&self, prev_start: f32, prev_end: f32, cur_base: f32) -> f32 {
+        match self {
+            StripTime::Num(v) => *v,
+            StripTime::Expr(s) => parse_rel_time(s, prev_start, prev_end, cur_base).unwrap_or(cur_base),
+        }
+    }
+}
+
+/// Parses a relative timeline expression against `(prev_start, prev_end, cur_base)`:
+/// - `"+=N"` / `"-=N"`: relative to `cur_base`
+/// - `"<"` / `"<+N"` / `"<-N"` / `"<+=N"` / `"<-=N"`: relative to `prev_start`
+/// - `">"` / `">+N"` / `">-N"` / `">+=N"` / `">-=N"`: relative to `prev_end`
+pub fn parse_rel_time(expr: &str, prev_start: f32, prev_end: f32, cur_base: f32) -> anyhow::Result<f32> {
+    let s = expr.trim();
+    let parse_num = |txt: &str| -> anyhow::Result<f32> {
+        let v: f32 = txt.trim().parse().map_err(|_| anyhow::anyhow!("relative time \"{expr}\": invalid offset \"{txt}\""))?;
+        anyhow::ensure!(v.is_finite(), "relative time \"{expr}\" is not finite");
+        Ok(v)
+    };
+    if let Some(rest) = s.strip_prefix("+=") {
+        return Ok(cur_base + parse_num(rest)?);
+    }
+    if let Some(rest) = s.strip_prefix("-=") {
+        return Ok(cur_base - parse_num(rest)?);
+    }
+    if let Some(rest) = s.strip_prefix('<') {
+        let r = rest.trim();
+        if r.is_empty() {
+            return Ok(prev_start);
+        }
+        if let Some(v) = r.strip_prefix("+=") {
+            return Ok(prev_start + parse_num(v)?);
+        }
+        if let Some(v) = r.strip_prefix("-=") {
+            return Ok(prev_start - parse_num(v)?);
+        }
+        if let Some(v) = r.strip_prefix('+') {
+            return Ok(prev_start + parse_num(v)?);
+        }
+        if let Some(v) = r.strip_prefix('-') {
+            return Ok(prev_start - parse_num(v)?);
+        }
+        anyhow::bail!("relative time \"{expr}\": expected \"<\", \"<+N\" or \"<-N\"");
+    }
+    if let Some(rest) = s.strip_prefix('>') {
+        let r = rest.trim();
+        if r.is_empty() {
+            return Ok(prev_end);
+        }
+        if let Some(v) = r.strip_prefix("+=") {
+            return Ok(prev_end + parse_num(v)?);
+        }
+        if let Some(v) = r.strip_prefix("-=") {
+            return Ok(prev_end - parse_num(v)?);
+        }
+        if let Some(v) = r.strip_prefix('+') {
+            return Ok(prev_end + parse_num(v)?);
+        }
+        if let Some(v) = r.strip_prefix('-') {
+            return Ok(prev_end - parse_num(v)?);
+        }
+        anyhow::bail!("relative time \"{expr}\": expected \">\", \">+N\" or \">-N\"");
+    }
+    anyhow::bail!("relative time \"{expr}\": use \"+=N\", \"-=N\", \"<\", \">\", \"<+N\" or \">-N\"")
+}
+
+/// Default ramp fraction for trapezoidal velocity ramp (`14%` accel, `72%` cruise, `14%` decel).
+pub const DEFAULT_RAMP_FRACTION: f64 = 0.14;
+
+/// Trapezoidal velocity ramp over normalized `t` in `[0, 1]` with ramp fraction `r` in `[0, 0.5]`:
+/// smooth quadratic accelerate on `[0, r]`, constant cruise velocity `1/(1-r)` on `[r, 1-r]`,
+/// and smooth quadratic decelerate on `[1-r, 1]`. `r <= 0` reduces to linear.
+pub fn trapezoidal_ramp(t: f64, r: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    let r = r.clamp(0.0, 0.5);
+    if r <= 1e-9 {
+        return t;
+    }
+    let denom = 1.0 - r;
+    if t < r {
+        (t * t) / (2.0 * r * denom)
+    } else if t <= 1.0 - r {
+        (t - 0.5 * r) / denom
+    } else {
+        let u = 1.0 - t;
+        1.0 - (u * u) / (2.0 * r * denom)
+    }
+}
+
+/// Normalized Back ease-in (Penner, overshoot `c1 = 1.70158`).
+pub fn ease_back_in(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    const C1: f64 = 1.70158;
+    const C3: f64 = C1 + 1.0;
+    C3 * t * t * t - C1 * t * t
+}
+
+/// Normalized Back ease-out.
+pub fn ease_back_out(t: f64) -> f64 {
+    1.0 - ease_back_in(1.0 - t.clamp(0.0, 1.0))
+}
+
+/// Normalized Back ease-in-out.
+pub fn ease_back_in_out(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    const C2: f64 = 1.70158 * 1.525;
+    if t < 0.5 {
+        let u = 2.0 * t;
+        (u * u * ((C2 + 1.0) * u - C2)) * 0.5
+    } else {
+        let u = 2.0 * t - 2.0;
+        (u * u * ((C2 + 1.0) * u + C2) + 2.0) * 0.5
+    }
+}
+
+/// Normalized Elastic ease-in (Penner).
+pub fn ease_elastic_in(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 || t >= 1.0 {
+        return t;
+    }
+    const C4: f64 = (2.0 * std::f64::consts::PI) / 3.0;
+    -(2.0f64.powf(10.0 * t - 10.0)) * ((t * 10.0 - 10.75) * C4).sin()
+}
+
+/// Normalized Elastic ease-out (Penner).
+pub fn ease_elastic_out(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 || t >= 1.0 {
+        return t;
+    }
+    const C4: f64 = (2.0 * std::f64::consts::PI) / 3.0;
+    2.0f64.powf(-10.0 * t) * ((t * 10.0 - 0.75) * C4).sin() + 1.0
+}
+
+/// Normalized Elastic ease-in-out (Penner).
+pub fn ease_elastic_in_out(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 || t >= 1.0 {
+        return t;
+    }
+    const C5: f64 = (2.0 * std::f64::consts::PI) / 4.5;
+    if t < 0.5 {
+        -(2.0f64.powf(20.0 * t - 10.0) * ((20.0 * t - 11.125) * C5).sin()) * 0.5
+    } else {
+        (2.0f64.powf(-20.0 * t + 10.0) * ((20.0 * t - 11.125) * C5).sin()) * 0.5 + 1.0
+    }
+}
+
 /// NLA strip: combines several actions per GLB with blend in/out, influence, repeat and additive mode.
 #[derive(Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct NlaStrip {
     pub action: String,
     #[serde(default)]
-    pub start: f32,
+    pub start: StripTime,
     #[serde(default)]
-    pub end: Option<f32>,
+    pub end: Option<StripTime>,
     #[serde(default = "d_one")]
     pub speed: f32,
     #[serde(default = "d_one")]
@@ -236,17 +407,25 @@ impl Rig {
             self.find(name).and_then(|i| self.anims.get(i))
         };
         if !nla.is_empty() {
+            let mut prev_start = 0.0f32;
+            let mut prev_end = 0.0f32;
             for st in nla {
                 let Some(an) = all_anims(&st.action) else { continue };
                 let dur = an.dur.max(1e-4);
                 let spd = st.speed.abs().max(1e-4);
-                let end = st.end.unwrap_or(st.start + dur * st.repeat.max(1.0) / spd);
-                if t < st.start || t > end {
+                let start = st.start.resolve(prev_start, prev_end, prev_end);
+                let end = match &st.end {
+                    Some(e) => e.resolve(prev_start, prev_end, start),
+                    None => start + dur * st.repeat.max(1.0) / spd,
+                };
+                prev_start = start;
+                prev_end = end;
+                if t < start || t > end {
                     continue;
                 }
                 let mut w = st.influence.clamp(0.0, 1.0);
                 if st.blend_in > 0.0 {
-                    w *= ((t - st.start) / st.blend_in).clamp(0.0, 1.0);
+                    w *= ((t - start) / st.blend_in).clamp(0.0, 1.0);
                 }
                 if st.blend_out > 0.0 {
                     w *= ((end - t) / st.blend_out).clamp(0.0, 1.0);
@@ -254,7 +433,7 @@ impl Rig {
                 if w <= 1e-5 {
                     continue;
                 }
-                let local_t = ((t - st.start) * st.speed).rem_euclid(dur);
+                let local_t = ((t - start) * st.speed).rem_euclid(dur);
                 let additive = st.blend == "add";
                 for c in &an.chans {
                     if c.path == Path::W {
@@ -959,17 +1138,267 @@ pub fn bollo_inertialize(x0: f32, v0: f32, t: f32, duration: f32) -> f32 {
     sign * s
 }
 
+fn is_foot_name(name: &str) -> bool {
+    let c = canonical_bone(name);
+    let lo = name.to_ascii_lowercase();
+    c.ends_with("foot") || c.ends_with("toe") || lo.contains("foot") || lo.contains("ankle") || lo.contains("toe")
+}
+
+fn is_hinge_joint_name(name: &str) -> bool {
+    let c = canonical_bone(name);
+    let lo = name.to_ascii_lowercase();
+    c.ends_with("lowerarm")
+        || c.ends_with("lowerleg")
+        || lo.contains("elbow")
+        || lo.contains("knee")
+        || lo.contains("forearm")
+        || lo.contains("shin")
+        || lo.contains("calf")
+}
+
+fn is_extremity_name(name: &str) -> bool {
+    let c = canonical_bone(name);
+    let lo = name.to_ascii_lowercase();
+    is_foot_name(name)
+        || c.ends_with("hand")
+        || lo.contains("hand")
+        || lo.contains("wrist")
+        || lo.contains("paw")
+        || lo.contains("claw")
+}
+
+/// Physical kinematic audit over a posed `Rig` across frames:
+/// - `FOOT_SLIDING`: horizontal displacement of low/planted foot bones during stance frames.
+/// - `JOINT_FLIP`: elbow/knee bend angle inversion relative to rest/expected bend direction.
+/// - `IK_OVERREACH`: limb target distance exceeding total bone chain length.
+/// - `EXTREMITY_JUMP`: sudden frame-to-frame jump in hand/foot position on non-cut frames.
+pub fn audit_rig_kinematics(
+    obj_name: &str,
+    rig: &Rig,
+    obj_world: &[Mat4],
+    poses: &[Vec<Mat4>],
+    frame_nums: &[i64],
+    iks_per_frame: &[Vec<IkSolved>],
+    cuts: &[bool],
+) -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let nf = poses.len();
+    if nf < 2 || rig.nodes.is_empty() {
+        return Vec::new();
+    }
+    let mut issues = Vec::new();
+    let rest_trs: Vec<(Vec3, Quat, Vec3)> = rig.nodes.iter().map(|n| (n.t, n.r, n.s)).collect();
+    let rest_g = rig.compute_globals(&rest_trs);
+
+    // 1. FOOT_SLIDING on planted foot/toe/ankle bones
+    for (bi, nd) in rig.nodes.iter().enumerate() {
+        if !is_foot_name(&nd.name) {
+            continue;
+        }
+        let world_p: Vec<Vec3> = (0..nf).map(|f| (obj_world[f] * poses[f][bi]).w_axis.truncate()).collect();
+        let z_floor = world_p.iter().map(|p| p.z).fold(f32::MAX, f32::min);
+        for f in 1..nf {
+            if cuts.get(f).copied().unwrap_or(false) {
+                continue;
+            }
+            let (p0, p1) = (world_p[f - 1], world_p[f]);
+            let planted = p0.z <= z_floor + 0.05 && p1.z <= z_floor + 0.05 && (p1.z - p0.z).abs() < 0.015;
+            if planted {
+                let horiz = (p1.x - p0.x).hypot(p1.y - p0.y);
+                if horiz > 0.015 {
+                    issues.push(json!({
+                        "code": "FOOT_SLIDING",
+                        "frame": frame_nums[f],
+                        "object": obj_name,
+                        "bone": nd.name,
+                        "slide_m": (horiz * 1000.0).round() / 1000.0,
+                        "hint": "planted foot slides horizontally during stance; pin foot with IK or match root velocity to stride"
+                    }));
+                }
+            }
+        }
+    }
+
+    // 2. JOINT_FLIP on hinge joints (elbows / knees)
+    for (ji, nd) in rig.nodes.iter().enumerate() {
+        if !is_hinge_joint_name(&nd.name) {
+            continue;
+        }
+        let Some(pi) = nd.parent else { continue };
+        let Some(ci) = rig.nodes.iter().position(|n| n.parent == Some(ji)) else { continue };
+        let u0 = (rest_g[ji].w_axis.truncate() - rest_g[pi].w_axis.truncate()).normalize_or_zero();
+        let v0 = (rest_g[ci].w_axis.truncate() - rest_g[ji].w_axis.truncate()).normalize_or_zero();
+        let cr0 = u0.cross(v0);
+        let mut ref_local: Option<Vec3> = if cr0.length() > 0.05 {
+            let pr0 = rest_g[pi].to_scale_rotation_translation().1;
+            Some((pr0.conjugate() * cr0.normalize()).normalize_or_zero())
+        } else {
+            None
+        };
+        for f in 0..nf {
+            let pa = poses[f][pi].w_axis.truncate();
+            let pb = poses[f][ji].w_axis.truncate();
+            let pc = poses[f][ci].w_axis.truncate();
+            let u = (pb - pa).normalize_or_zero();
+            let v = (pc - pb).normalize_or_zero();
+            let cr = u.cross(v);
+            if cr.length() > 0.15 {
+                let pr = poses[f][pi].to_scale_rotation_translation().1;
+                let cur_local = (pr.conjugate() * cr.normalize()).normalize_or_zero();
+                if let Some(rl) = ref_local {
+                    let d = cur_local.dot(rl);
+                    if d < -0.5 {
+                        issues.push(json!({
+                            "code": "JOINT_FLIP",
+                            "frame": frame_nums[f],
+                            "object": obj_name,
+                            "bone": nd.name,
+                            "dot": (d * 1000.0).round() / 1000.0,
+                            "hint": "elbow/knee bend inverted relative to rest/expected bend direction; add or adjust an IK pole target"
+                        }));
+                    }
+                } else {
+                    ref_local = Some(cur_local);
+                }
+            }
+        }
+    }
+
+    // 3. IK_OVERREACH when target distance exceeds total bone chain length
+    for (f, iks) in iks_per_frame.iter().enumerate().take(nf) {
+        for ik in iks {
+            if ik.influence <= 1e-5 || ik.chain_len < 2 || ik.stretch {
+                continue;
+            }
+            let Some(eff) = rig.nodes.iter().position(|n| n.name == ik.bone) else { continue };
+            let mut chain = vec![eff];
+            let mut cur = eff;
+            for _ in 0..ik.chain_len {
+                let Some(p) = rig.nodes[cur].parent else { break };
+                chain.push(p);
+                cur = p;
+            }
+            if chain.len() < 3 {
+                continue;
+            }
+            chain.reverse();
+            let total_len: f32 = chain
+                .windows(2)
+                .map(|w| (rest_g[w[1]].w_axis.truncate() - rest_g[w[0]].w_axis.truncate()).length())
+                .sum();
+            let root_p = poses[f][chain[0]].w_axis.truncate();
+            let dist = (ik.target - root_p).length();
+            if total_len > 1e-4 && dist > total_len * 1.02 {
+                issues.push(json!({
+                    "code": "IK_OVERREACH",
+                    "frame": frame_nums[f],
+                    "object": obj_name,
+                    "bone": ik.bone,
+                    "target_dist_m": (dist * 1000.0).round() / 1000.0,
+                    "chain_len_m": (total_len * 1000.0).round() / 1000.0,
+                    "overreach_m": ((dist - total_len) * 1000.0).round() / 1000.0,
+                    "hint": "IK target distance exceeds bone chain length; move target closer, advance root, or enable stretch"
+                }));
+            }
+        }
+    }
+
+    // 4. EXTREMITY_JUMP on hands/feet across non-cut frames
+    for (bi, nd) in rig.nodes.iter().enumerate() {
+        if !is_extremity_name(&nd.name) {
+            continue;
+        }
+        let world_p: Vec<Vec3> = (0..nf).map(|f| (obj_world[f] * poses[f][bi]).w_axis.truncate()).collect();
+        let sp: Vec<f32> = (0..nf).map(|f| if f == 0 { 0.0 } else { (world_p[f] - world_p[f - 1]).length() }).collect();
+        for f in 1..nf {
+            if cuts.get(f).copied().unwrap_or(false) {
+                continue;
+            }
+            let prev_sp = if f > 1 && !cuts.get(f - 1).copied().unwrap_or(false) { sp[f - 1] } else { 0.0 };
+            let next_sp = if f + 1 < nf && !cuts.get(f + 1).copied().unwrap_or(false) { sp[f + 1] } else { 0.0 };
+            let nbr = prev_sp.max(next_sp);
+            if sp[f] > 0.35 && (sp[f] > 3.5 * nbr.max(0.05) || sp[f] > 0.80) {
+                issues.push(json!({
+                    "code": "EXTREMITY_JUMP",
+                    "frame": frame_nums[f],
+                    "object": obj_name,
+                    "bone": nd.name,
+                    "jump_m": (sp[f] * 1000.0).round() / 1000.0,
+                    "hint": "sudden single-frame extremity jump on a non-cut frame; add in-betweens or check for IK/pose popping"
+                }));
+            }
+        }
+    }
+
+    issues
+}
+
 /// Deterministic animation lint (BoneDry `animsmith`-style): emits clean `{"ok": true}` when defect-free.
-/// Detects: `QUAT_FLIP` (>170 deg between consecutive frames), `LOOP_CLOSURE` / `LOOP_SEAM_VEL`, and `SWEPT_COLLISION`.
+/// Detects: `QUAT_FLIP` (>170 deg between consecutive frames), `LOOP_CLOSURE`, `SWEPT_COLLISION`,
+/// and physical kinematic defects (`FOOT_SLIDING`, `JOINT_FLIP`, `IK_OVERREACH`, `EXTREMITY_JUMP`).
+#[allow(dead_code)]
 pub fn lint_animation(sc: &crate::scene::Scene, frames: &[crate::scene::Frame]) -> serde_json::Value {
+    lint_animation_with_base(sc, frames, None)
+}
+
+/// Same as `lint_animation`, additionally loading GLB skeletons relative to `base_dir` for full rig kinematic auditing.
+pub fn lint_animation_with_base(
+    sc: &crate::scene::Scene,
+    frames: &[crate::scene::Frame],
+    base_dir: Option<&std::path::Path>,
+) -> serde_json::Value {
     let mut issues: Vec<serde_json::Value> = Vec::new();
     let n_obj = sc.objects.len();
     if frames.len() < 2 || n_obj == 0 {
         return serde_json::json!({"ok": true, "frames": frames.len()});
     }
 
+    let nf = frames.len();
+    let fnum: Vec<i64> = frames.iter().map(|f| f.f).collect();
     let mut cur_loc: Vec<Vec3> = sc.objects.iter().map(|o| Vec3::from(o.loc)).collect();
     let mut cur_rot: Vec<Vec3> = sc.objects.iter().map(|o| Vec3::from(o.rot)).collect();
+    let mut cur_scale: Vec<Vec3> = sc.objects.iter().map(|o| Vec3::from(o.scale)).collect();
+    let mut cur_hide: Vec<bool> = sc.objects.iter().map(|o| o.hide).collect();
+    let mut cur_anim_t: Vec<Option<f32>> = vec![None; n_obj];
+    let mut cur_pose: Vec<Over> = vec![Over::default(); n_obj];
+
+    // Apply initial object variations if set
+    for (i, o) in sc.objects.iter().enumerate() {
+        if let Some(vname) = o.variation.as_deref().filter(|s| !s.is_empty()) {
+            if let Some(vs) = o.variations.get(vname) {
+                if let Some(l) = vs.loc { cur_loc[i] = Vec3::from(l); }
+                if let Some(r) = vs.rot { cur_rot[i] = Vec3::from(r); }
+                if let Some(s) = vs.scale { cur_scale[i] = Vec3::from(s); }
+                if let Some(h) = vs.hide { cur_hide[i] = h; }
+                if let Some(b) = &vs.bones {
+                    for (bn, bp) in b {
+                        cur_pose[i].bones.insert(bn.clone(), (Vec3::from(bp.rot), Vec3::from(bp.loc), bp.scale.map(Vec3::from)));
+                    }
+                }
+                if let Some(m) = &vs.morph {
+                    for (mk, mv) in m {
+                        cur_pose[i].morph.insert(mk.clone(), *mv);
+                    }
+                }
+            }
+        }
+    }
+
+    // Topological order for parent hierarchy
+    let mut parent_order = Vec::with_capacity(n_obj);
+    let mut vis_ord = vec![false; n_obj];
+    fn visit_p(i: usize, objs: &[crate::scene::Object], vis: &mut [bool], out: &mut Vec<usize>) {
+        if vis[i] { return; }
+        vis[i] = true;
+        if let Some(p) = objs[i].parent.filter(|&p| p < objs.len()) {
+            visit_p(p, objs, vis, out);
+        }
+        out.push(i);
+    }
+    for i in 0..n_obj {
+        visit_p(i, &sc.objects, &mut vis_ord, &mut parent_order);
+    }
+
     let mut first_loc: Vec<Vec3> = Vec::new();
     let mut first_rot: Vec<Vec3> = Vec::new();
     let mut prev_loc = cur_loc.clone();
@@ -978,7 +1407,26 @@ pub fn lint_animation(sc: &crate::scene::Scene, frames: &[crate::scene::Frame]) 
         .map(|r| Quat::from_euler(glam::EulerRot::XYZ, r.x, r.y, r.z))
         .collect();
 
+    let mut world_tracks: Vec<Vec<Mat4>> = vec![Vec::with_capacity(nf); n_obj];
+    let mut hide_tracks: Vec<Vec<bool>> = vec![Vec::with_capacity(nf); n_obj];
+    let mut pose_tracks: Vec<Vec<Over>> = vec![Vec::with_capacity(nf); n_obj];
+    let mut anim_t_tracks: Vec<Vec<Option<f32>>> = vec![Vec::with_capacity(nf); n_obj];
+    let mut cam_cuts = vec![false; nf];
+    cam_cuts[0] = true;
+    let mut prev_cam: Option<crate::scene::Cam> = None;
+
     for (fi, fr) in frames.iter().enumerate() {
+        if let Some(c) = &fr.cam {
+            if let Some(pc) = &prev_cam {
+                if Vec3::from(pc.pos).distance(Vec3::from(c.pos)) > 0.6
+                    || Vec3::from(pc.target).distance(Vec3::from(c.target)) > 1.5
+                    || (pc.lens - c.lens).abs() > 1.0
+                {
+                    cam_cuts[fi] = true;
+                }
+            }
+            prev_cam = Some(c.clone());
+        }
         for (k, d) in &fr.set {
             let idx = k
                 .parse::<usize>()
@@ -986,13 +1434,79 @@ pub fn lint_animation(sc: &crate::scene::Scene, frames: &[crate::scene::Frame]) 
                 .filter(|&i| i < n_obj)
                 .or_else(|| sc.objects.iter().position(|o| o.name == *k));
             let Some(i) = idx else { continue };
+            if let Some(vname) = &d.variation {
+                // Reset to base state before applying named variation
+                cur_loc[i] = Vec3::from(sc.objects[i].loc);
+                cur_rot[i] = Vec3::from(sc.objects[i].rot);
+                cur_scale[i] = Vec3::from(sc.objects[i].scale);
+                cur_hide[i] = sc.objects[i].hide;
+                cur_pose[i].bones.clear();
+                cur_pose[i].morph.clear();
+                if !vname.is_empty() {
+                    if let Some(vs) = sc.objects[i].variations.get(vname) {
+                        if let Some(l) = vs.loc { cur_loc[i] = Vec3::from(l); }
+                        if let Some(r) = vs.rot { cur_rot[i] = Vec3::from(r); }
+                        if let Some(s) = vs.scale { cur_scale[i] = Vec3::from(s); }
+                        if let Some(h) = vs.hide { cur_hide[i] = h; }
+                        if let Some(b) = &vs.bones {
+                            for (bn, bp) in b {
+                                cur_pose[i].bones.insert(bn.clone(), (Vec3::from(bp.rot), Vec3::from(bp.loc), bp.scale.map(Vec3::from)));
+                            }
+                        }
+                        if let Some(m) = &vs.morph {
+                            for (mk, mv) in m {
+                                cur_pose[i].morph.insert(mk.clone(), *mv);
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(l) = d.loc {
                 cur_loc[i] = Vec3::from(l);
             }
             if let Some(r) = d.rot {
                 cur_rot[i] = Vec3::from(r);
             }
+            if let Some(s) = d.scale {
+                cur_scale[i] = Vec3::from(s);
+            }
+            if let Some(h) = d.hide {
+                cur_hide[i] = h;
+            }
+            if let Some(at) = d.anim_t {
+                cur_anim_t[i] = Some(at);
+            }
+            if let Some(b) = &d.bones {
+                for (bn, bp) in b {
+                    cur_pose[i].bones.insert(bn.clone(), (Vec3::from(bp.rot), Vec3::from(bp.loc), bp.scale.map(Vec3::from)));
+                }
+            }
+            if let Some(m) = &d.morph {
+                for (mk, mv) in m {
+                    cur_pose[i].morph.insert(mk.clone(), *mv);
+                }
+            }
         }
+
+        let mut wm = vec![Mat4::IDENTITY; n_obj];
+        for &i in &parent_order {
+            let l = Mat4::from_scale_rotation_translation(
+                cur_scale[i],
+                Quat::from_euler(glam::EulerRot::ZYX, cur_rot[i].z, cur_rot[i].y, cur_rot[i].x),
+                cur_loc[i],
+            );
+            wm[i] = match sc.objects[i].parent.filter(|&p| p < n_obj) {
+                Some(p) => wm[p] * l,
+                None => l,
+            };
+        }
+        for i in 0..n_obj {
+            world_tracks[i].push(wm[i]);
+            hide_tracks[i].push(cur_hide[i]);
+            pose_tracks[i].push(cur_pose[i].clone());
+            anim_t_tracks[i].push(cur_anim_t[i]);
+        }
+
         let cur_q: Vec<Quat> = cur_rot
             .iter()
             .map(|r| Quat::from_euler(glam::EulerRot::XYZ, r.x, r.y, r.z))
@@ -1058,6 +1572,203 @@ pub fn lint_animation(sc: &crate::scene::Scene, frames: &[crate::scene::Frame]) 
                     "gap_m": (gap * 1000.0).round() / 1000.0,
                     "rot_gap_rad": (rot_gap * 1000.0).round() / 1000.0
                 }));
+            }
+        }
+    }
+
+    // 4. Physical kinematic checks over scene objects & loaded GLB rigs
+    let stepped = stepped_objects(sc);
+    for i in 0..n_obj {
+        let name = &sc.objects[i].name;
+        let is_stepped = stepped.contains(name);
+        let obj_cuts: Vec<bool> = (0..nf)
+            .map(|f| {
+                if f == 0 {
+                    true
+                } else {
+                    cam_cuts[f] || hide_tracks[i][f] || hide_tracks[i][f - 1] || is_stepped
+                }
+            })
+            .collect();
+        let wp: Vec<Vec3> = world_tracks[i].iter().map(|m| m.w_axis.truncate()).collect();
+
+        // 4a. Object-level FOOT_SLIDING for foot/ankle objects (e.g. procedural rigs)
+        if is_foot_name(name) {
+            let z_floor = wp.iter().map(|p| p.z).fold(f32::MAX, f32::min);
+            for f in 1..nf {
+                if obj_cuts[f] {
+                    continue;
+                }
+                let (p0, p1) = (wp[f - 1], wp[f]);
+                if p0.z <= z_floor + 0.05 && p1.z <= z_floor + 0.05 && (p1.z - p0.z).abs() < 0.015 {
+                    let horiz = (p1.x - p0.x).hypot(p1.y - p0.y);
+                    if horiz > 0.015 {
+                        issues.push(serde_json::json!({
+                            "code": "FOOT_SLIDING",
+                            "frame": fnum[f],
+                            "object": name,
+                            "slide_m": (horiz * 1000.0).round() / 1000.0,
+                            "hint": "planted foot slides horizontally during stance; pin foot with IK or match root velocity to stride"
+                        }));
+                    }
+                }
+            }
+        }
+
+        // 4b. Object-level JOINT_FLIP on parented elbow/knee chains
+        if is_hinge_joint_name(name) {
+            if let Some(pi) = sc.objects[i].parent.filter(|&p| p < n_obj) {
+                if let Some(ci) = sc.objects.iter().position(|o| o.parent == Some(i)) {
+                    let mut ref_local: Option<Vec3> = None;
+                    for f in 0..nf {
+                        let pa = world_tracks[pi][f].w_axis.truncate();
+                        let pb = world_tracks[i][f].w_axis.truncate();
+                        let pc = world_tracks[ci][f].w_axis.truncate();
+                        let u = (pb - pa).normalize_or_zero();
+                        let v = (pc - pb).normalize_or_zero();
+                        let cr = u.cross(v);
+                        if cr.length() > 0.15 {
+                            let pr = world_tracks[pi][f].to_scale_rotation_translation().1;
+                            let cur_local = (pr.conjugate() * cr.normalize()).normalize_or_zero();
+                            if let Some(rl) = ref_local {
+                                let d = cur_local.dot(rl);
+                                if d < -0.5 {
+                                    issues.push(serde_json::json!({
+                                        "code": "JOINT_FLIP",
+                                        "frame": fnum[f],
+                                        "object": name,
+                                        "dot": (d * 1000.0).round() / 1000.0,
+                                        "hint": "elbow/knee bend inverted relative to expected bend direction"
+                                    }));
+                                }
+                            } else {
+                                ref_local = Some(cur_local);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4c. Manual bone-override JOINT_FLIP on hinge bones when GLB file is not loaded
+        let mut bone_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for p in &pose_tracks[i] {
+            for bn in p.bones.keys() {
+                if is_hinge_joint_name(bn) {
+                    bone_names.insert(bn.clone());
+                }
+            }
+        }
+        let glb_rig_loaded = if let (crate::scene::Kind::Glb { path, .. }, Some(base)) = (&sc.objects[i].kind, base_dir) {
+            let p = std::path::Path::new(path);
+            let full = if p.is_absolute() { p.to_path_buf() } else { base.join(p) };
+            full.exists()
+        } else {
+            false
+        };
+        if !glb_rig_loaded {
+            for bn in bone_names {
+                let mut ref_axis: Option<(usize, f32)> = None;
+                for f in 0..nf {
+                    let Some((rot, _, _)) = pose_tracks[i][f].bones.get(&bn) else { continue };
+                    if let Some((ax, sign)) = ref_axis {
+                        let v = rot[ax];
+                        if v * sign < -0.25 {
+                            issues.push(serde_json::json!({
+                                "code": "JOINT_FLIP",
+                                "frame": fnum[f],
+                                "object": name,
+                                "bone": bn,
+                                "angle_rad": (v * 1000.0).round() / 1000.0,
+                                "hint": "hinge bone rotation inverted past 0 relative to initial bend direction"
+                            }));
+                        }
+                    } else {
+                        let (ax, val) = [0usize, 1, 2]
+                            .into_iter()
+                            .map(|a| (a, rot[a]))
+                            .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+                            .unwrap();
+                        if val.abs() > 0.25 {
+                            ref_axis = Some((ax, val.signum()));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4d. Object-level EXTREMITY_JUMP on non-cut frames
+        let sp: Vec<f32> = (0..nf).map(|f| if f == 0 { 0.0 } else { (wp[f] - wp[f - 1]).length() }).collect();
+        let is_ext = is_extremity_name(name);
+        for f in 1..nf {
+            if obj_cuts[f] {
+                continue;
+            }
+            let prev_sp = if f > 1 && !obj_cuts[f - 1] { sp[f - 1] } else { 0.0 };
+            let next_sp = if f + 1 < nf && !obj_cuts[f + 1] { sp[f + 1] } else { 0.0 };
+            let nbr = prev_sp.max(next_sp);
+            let jumped = if is_ext {
+                sp[f] > 0.35 && (sp[f] > 3.5 * nbr.max(0.05) || sp[f] > 0.80)
+            } else {
+                sp[f] > 0.80 && ((f + 1 < nf && sp[f] > 4.0 * nbr.max(0.05)) || (sp[f] > 1.5 && prev_sp < 0.25))
+            };
+            if jumped {
+                issues.push(serde_json::json!({
+                    "code": "EXTREMITY_JUMP",
+                    "frame": fnum[f],
+                    "object": name,
+                    "jump_m": (sp[f] * 1000.0).round() / 1000.0,
+                    "hint": "sudden single-frame position jump on a non-cut frame; add in-betweens or mark a cut"
+                }));
+            }
+        }
+
+        // 4e. Full GLB skeletal kinematic audit when GLB file is available on disk
+        if let (
+            crate::scene::Kind::Glb { path, anim, anim_speed, anim_offset, anim_loop, nla, ik, .. },
+            Some(base),
+        ) = (&sc.objects[i].kind, base_dir)
+        {
+            let p = std::path::Path::new(path);
+            let full = if p.is_absolute() { p.to_path_buf() } else { base.join(p) };
+            if let Ok(glb) = crate::geom::load_glb(&full.to_string_lossy()) {
+                if let Some(rig) = &glb.rig {
+                    let ai = anim.as_deref().and_then(|a| rig.find(a));
+                    let mut poses = Vec::with_capacity(nf);
+                    let mut iks_per_frame = Vec::with_capacity(nf);
+                    for f in 0..nf {
+                        let tq = frames[f].t.unwrap_or(frames[f].f as f32 / sc.fps);
+                        let at = anim_t_tracks[i][f].unwrap_or(tq * anim_speed + anim_offset);
+                        let inv = world_tracks[i][f].inverse();
+                        let mut iks = Vec::with_capacity(ik.len());
+                        for spec in ik {
+                            let target = if let Some(ti) = spec.target_obj.filter(|&k| k < n_obj) {
+                                inv.transform_point3(world_tracks[ti][f].w_axis.truncate())
+                            } else if let Some(t3) = spec.target {
+                                Vec3::from(t3)
+                            } else {
+                                continue;
+                            };
+                            let pole = if let Some(pi) = spec.pole_obj.filter(|&k| k < n_obj) {
+                                Some(inv.transform_point3(world_tracks[pi][f].w_axis.truncate()))
+                            } else {
+                                spec.pole.map(Vec3::from)
+                            };
+                            iks.push(IkSolved {
+                                bone: spec.bone.clone(),
+                                target,
+                                pole,
+                                chain_len: spec.chain_len,
+                                influence: spec.influence,
+                                stretch: spec.stretch,
+                            });
+                        }
+                        let (g, _) = rig.pose_full(ai, at, *anim_loop, &pose_tracks[i][f], nla, &[], &iks);
+                        poses.push(g);
+                        iks_per_frame.push(iks);
+                    }
+                    issues.extend(audit_rig_kinematics(name, rig, &world_tracks[i], &poses, &fnum, &iks_per_frame, &obj_cuts));
+                }
             }
         }
     }
@@ -1283,8 +1994,8 @@ mod tests {
             chans: vec![Chan { node: 0, path: Path::T, times: vec![0.0, 1.0], vals: vec![Vec4::new(0.0, 0.0, 1.0, 0.0), Vec4::new(0.0, 0.0, 1.0, 0.0)], wvals: Vec::new(), step: false }],
         });
         let strips = vec![
-            NlaStrip { action: "move_x".into(), start: 0.0, end: Some(2.0), speed: 1.0, repeat: 2.0, blend_in: 0.0, blend_out: 0.0, influence: 1.0, blend: "replace".into() },
-            NlaStrip { action: "lift_z".into(), start: 0.0, end: Some(1.0), speed: 1.0, repeat: 1.0, blend_in: 0.5, blend_out: 0.0, influence: 1.0, blend: "add".into() },
+            NlaStrip { action: "move_x".into(), start: 0.0.into(), end: Some(2.0.into()), speed: 1.0, repeat: 2.0, blend_in: 0.0, blend_out: 0.0, influence: 1.0, blend: "replace".into() },
+            NlaStrip { action: "lift_z".into(), start: 0.0.into(), end: Some(1.0.into()), speed: 1.0, repeat: 1.0, blend_in: 0.5, blend_out: 0.0, influence: 1.0, blend: "add".into() },
         ];
         let (g, _) = rig.pose_full(None, 0.25, false, &Over::default(), &strips, &[], &[]);
         let p = g[0].w_axis.truncate();
@@ -1396,5 +2107,138 @@ mod tests {
         let rep = lint_animation(&s, &fr);
         assert_eq!(rep["ok"], true);
         assert!(rep["style"].as_array().is_some_and(|a| !a.is_empty()));
+    }
+
+    #[test]
+    fn nla_supports_relative_strip_positions() {
+        let mut rig = chain_rig(&["Root", "Tip"], &[1.0]);
+        rig.anims.push(Anim {
+            name: "step_x".into(),
+            dur: 1.0,
+            chans: vec![Chan { node: 0, path: Path::T, times: vec![0.0, 1.0], vals: vec![Vec4::ZERO, Vec4::new(2.0, 0.0, 0.0, 0.0)], wvals: Vec::new(), step: false }],
+        });
+        rig.anims.push(Anim {
+            name: "lift_z".into(),
+            dur: 1.0,
+            chans: vec![Chan { node: 0, path: Path::T, times: vec![0.0, 1.0], vals: vec![Vec4::new(0.0, 0.0, 1.0, 0.0), Vec4::new(0.0, 0.0, 1.0, 0.0)], wvals: Vec::new(), step: false }],
+        });
+        let strips: Vec<NlaStrip> = serde_json::from_str(
+            r#"[
+                {"action": "step_x", "start": 1.0, "end": "+=2.0", "repeat": 2.0},
+                {"action": "lift_z", "start": "<+0.5", "end": ">-0.5", "blend": "add"},
+                {"action": "step_x", "start": ">+0.5", "end": "+=1.0"}
+            ]"#,
+        )
+        .unwrap();
+        // Strip 0: [1.0, 3.0]; Strip 1: [1.5, 2.5] additive lift_z; Strip 2: [3.0, 4.0] (since prev_end was 2.5, >+0.5 = 3.0)
+        let (g_mid, _) = rig.pose_full(None, 2.0, false, &Over::default(), &strips, &[], &[]);
+        let p_mid = g_mid[0].w_axis.truncate();
+        assert!((p_mid.z - 1.0).abs() < 1e-4, "strip 1 active at t=2.0: {p_mid:?}");
+        let (g_late, _) = rig.pose_full(None, 3.5, false, &Over::default(), &strips, &[], &[]);
+        let p_late = g_late[0].w_axis.truncate();
+        assert!((p_late.x - 1.0).abs() < 1e-4 && p_late.z.abs() < 1e-4, "strip 2 active at t=3.5: {p_late:?}");
+    }
+
+    #[test]
+    fn trapezoidal_ramp_and_expressive_easings_behave_as_expected() {
+        // Trapezoidal ramp: endpoints exact, symmetric, constant cruise velocity on [r, 1-r]
+        let r = DEFAULT_RAMP_FRACTION;
+        assert_eq!(trapezoidal_ramp(0.0, r), 0.0);
+        assert_eq!(trapezoidal_ramp(1.0, r), 1.0);
+        assert!((trapezoidal_ramp(0.5, r) - 0.5).abs() < 1e-12);
+        let cruise_v = 1.0 / (1.0 - r);
+        let v1 = (trapezoidal_ramp(0.35, r) - trapezoidal_ramp(0.25, r)) / 0.10;
+        let v2 = (trapezoidal_ramp(0.75, r) - trapezoidal_ramp(0.65, r)) / 0.10;
+        assert!((v1 - cruise_v).abs() < 1e-9 && (v2 - cruise_v).abs() < 1e-9, "v1={v1} v2={v2}");
+        // Accelerating at start, decelerating at end
+        let v_start = (trapezoidal_ramp(0.05, r) - trapezoidal_ramp(0.0, r)) / 0.05;
+        let v_end = (trapezoidal_ramp(1.0, r) - trapezoidal_ramp(0.95, r)) / 0.05;
+        assert!(v_start < cruise_v * 0.5 && (v_start - v_end).abs() < 1e-9);
+
+        // Expressive easings hit 0 and 1 and exhibit expected overshoot
+        for f in [ease_back_in, ease_back_out, ease_back_in_out, ease_elastic_in, ease_elastic_out, ease_elastic_in_out] {
+            assert!(f(0.0).abs() < 1e-9);
+            assert!((f(1.0) - 1.0).abs() < 1e-9);
+        }
+        assert!(ease_back_in(0.2) < 0.0);
+        assert!(ease_back_out(0.8) > 1.0);
+        assert!(ease_elastic_out(0.15) > 1.0 && ease_elastic_out(0.35) < 1.0);
+    }
+
+    #[test]
+    fn kinematic_audit_detects_foot_sliding_joint_flip_ik_overreach_and_extremity_jump() {
+        // Rig: Hips -> UpperLeg -> Knee -> Foot (rest pose slightly bent knee toward +Y)
+        let mut rig = chain_rig(&["Hips", "UpperLeg", "Knee", "Foot"], &[0.2, 0.5, 0.5]);
+        // Orient chain downward along -Z with a slight natural knee bend in +Y
+        rig.nodes[1].t = Vec3::new(0.0, 0.0, -0.1);
+        rig.nodes[2].t = Vec3::new(0.0, 0.08, -0.5);
+        rig.nodes[3].t = Vec3::new(0.0, -0.08, -0.5);
+        let rest_trs: Vec<(Vec3, Quat, Vec3)> = rig.nodes.iter().map(|n| (n.t, n.r, n.s)).collect();
+        let rest_g = rig.compute_globals(&rest_trs);
+
+        // 1. FOOT_SLIDING: root slides 0.1m horizontally per frame while foot stays at z_floor
+        let fnums = [1, 2, 3, 4];
+        let cuts = [true, false, false, false];
+        let worlds_slide: Vec<Mat4> = (0..4).map(|k| Mat4::from_translation(Vec3::new(k as f32 * 0.1, 0.0, 1.1))).collect();
+        let poses_rest = vec![rest_g.clone(); 4];
+        let rep = audit_rig_kinematics("hero", &rig, &worlds_slide, &poses_rest, &fnums, &[], &cuts);
+        assert!(rep.iter().any(|x| x["code"] == "FOOT_SLIDING"), "expected FOOT_SLIDING: {rep:?}");
+
+        // 2. JOINT_FLIP: knee bends backward (flipping bend normal) on frame 2
+        let mut flipped_trs = rest_trs.clone();
+        flipped_trs[2].1 = Quat::from_rotation_x(1.0); // hyperextend knee backward
+        let flipped_g = rig.compute_globals(&flipped_trs);
+        let worlds_still = vec![Mat4::from_translation(Vec3::new(0.0, 0.0, 1.1)); 4];
+        let poses_flip = vec![rest_g.clone(), rest_g.clone(), flipped_g, rest_g.clone()];
+        let rep = audit_rig_kinematics("hero", &rig, &worlds_still, &poses_flip, &fnums, &[], &cuts);
+        assert!(rep.iter().any(|x| x["code"] == "JOINT_FLIP"), "expected JOINT_FLIP: {rep:?}");
+
+        // 3. IK_OVERREACH: target 2.5m away from UpperLeg root (chain length ~1.01m)
+        let over_ik = IkSolved {
+            bone: "Foot".into(),
+            target: Vec3::new(2.5, 0.0, -0.5),
+            pole: None,
+            chain_len: 2,
+            influence: 1.0,
+            stretch: false,
+        };
+        let rep = audit_rig_kinematics("hero", &rig, &worlds_still, &poses_rest, &fnums, &[vec![], vec![over_ik]], &cuts);
+        assert!(rep.iter().any(|x| x["code"] == "IK_OVERREACH"), "expected IK_OVERREACH: {rep:?}");
+
+        // 4. EXTREMITY_JUMP: foot teleports 1.2m on frame 3 (non-cut)
+        let mut jump_g = rest_g.clone();
+        jump_g[3] = Mat4::from_translation(Vec3::new(1.2, 0.0, -0.5));
+        let poses_jump = vec![rest_g.clone(), rest_g.clone(), jump_g, rest_g.clone()];
+        let rep = audit_rig_kinematics("hero", &rig, &worlds_still, &poses_jump, &fnums, &[], &cuts);
+        assert!(rep.iter().any(|x| x["code"] == "EXTREMITY_JUMP"), "expected EXTREMITY_JUMP: {rep:?}");
+
+        // Clean stationary rig produces zero kinematic issues
+        let rep_clean = audit_rig_kinematics("hero", &rig, &worlds_still, &poses_rest, &fnums, &[], &cuts);
+        assert!(rep_clean.is_empty(), "expected clean rig, got: {rep_clean:?}");
+
+        // Object-level checks via lint_animation (foot sliding, bone-override joint flip, extremity jump)
+        let sc: crate::scene::Scene = serde_json::from_str(
+            r#"{
+                "width": 64, "height": 64, "fps": 24,
+                "objects": [
+                    {"name": "left_foot", "kind": "empty", "loc": [0, 0, 0]},
+                    {"name": "hero", "kind": "empty", "loc": [0, 0, 0]},
+                    {"name": "right_hand", "kind": "empty", "loc": [0, 0, 1]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let frames: Vec<crate::scene::Frame> = vec![
+            serde_json::from_str(r#"{"f":1,"set":{"0":{"loc":[0.0,0,0]},"1":{"bones":{"LeftElbow":{"rot":[0.6,0,0]}}},"2":{"loc":[0,0,1]}}}"#).unwrap(),
+            serde_json::from_str(r#"{"f":2,"set":{"0":{"loc":[0.1,0,0]},"1":{"bones":{"LeftElbow":{"rot":[-0.6,0,0]}}},"2":{"loc":[0.05,0,1]}}}"#).unwrap(),
+            serde_json::from_str(r#"{"f":3,"set":{"0":{"loc":[0.2,0,0]},"2":{"loc":[1.2,0,1]}}}"#).unwrap(),
+            serde_json::from_str(r#"{"f":4,"set":{"0":{"loc":[0.2,0,0]},"2":{"loc":[1.22,0,1]}}}"#).unwrap(),
+        ];
+        let rep_obj = lint_animation(&sc, &frames);
+        assert_eq!(rep_obj["ok"], false);
+        let codes: Vec<&str> = rep_obj["issues"].as_array().unwrap().iter().filter_map(|v| v["code"].as_str()).collect();
+        for c in ["FOOT_SLIDING", "JOINT_FLIP", "EXTREMITY_JUMP"] {
+            assert!(codes.contains(&c), "missing {c} in {codes:?}");
+        }
     }
 }

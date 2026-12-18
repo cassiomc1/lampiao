@@ -517,7 +517,8 @@ fn check_cli(a: &[String]) -> anyhow::Result<()> {
             }
         };
         curves::apply(&sc, &mut frames)?;
-        let res = anim::lint_animation(&sc, &frames);
+        let base = std::path::Path::new(sp).parent();
+        let res = anim::lint_animation_with_base(&sc, &frames, base);
         println!("{}", serde_json::to_string_pretty(&res)?);
         return Ok(());
     }

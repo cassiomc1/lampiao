@@ -57,10 +57,17 @@ pub enum Ease {
     #[default]
     InOut,
     Smooth,
+    ElasticIn,
+    ElasticOut,
+    ElasticInOut,
+    BackIn,
+    BackOut,
+    BackInOut,
+    Ramp,
 }
 
 impl Ease {
-    fn apply(self, t: f64) -> f64 {
+    fn apply(self, t: f64, ramp_r: f64) -> f64 {
         let t = t.clamp(0.0, 1.0);
         match self {
             Ease::Linear => t,
@@ -70,6 +77,13 @@ impl Ease {
                 if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 }
             }
             Ease::Smooth => t * t * (3.0 - 2.0 * t),
+            Ease::ElasticIn => crate::anim::ease_elastic_in(t),
+            Ease::ElasticOut => crate::anim::ease_elastic_out(t),
+            Ease::ElasticInOut => crate::anim::ease_elastic_in_out(t),
+            Ease::BackIn => crate::anim::ease_back_in(t),
+            Ease::BackOut => crate::anim::ease_back_out(t),
+            Ease::BackInOut => crate::anim::ease_back_in_out(t),
+            Ease::Ramp => crate::anim::trapezoidal_ramp(t, ramp_r),
         }
     }
 }
@@ -130,6 +144,9 @@ pub struct Shot {
     pub lens_to: Option<f64>,
     #[serde(default)]
     pub ease: Ease,
+    /// trapezoidal ramp fraction `r` in `[0, 0.5]` when `ease == "ramp"` (default 0.14)
+    #[serde(default)]
+    pub ramp: Option<f64>,
     #[serde(default)]
     pub fstop: Option<f64>,
     #[serde(default)]
@@ -163,6 +180,9 @@ impl Shot {
     fn validate(&self, i: usize) -> Result<()> {
         ensure!(self.frames >= 1, "shot {i}: \"frames\" must be >= 1");
         ensure!(self.lens > 0.0 && self.lens_to.is_none_or(|l| l > 0.0), "shot {i}: lens must be > 0");
+        if let Some(r) = self.ramp {
+            ensure!(r.is_finite() && (0.0..=0.5).contains(&r), "shot {i}: \"ramp\" must be in 0..=0.5");
+        }
         match self.kind {
             Kind::Static => {
                 self.need(self.pos.or(self.from), "pos", i)?;
@@ -192,7 +212,7 @@ impl Shot {
     /// Camera at local frame `k` (0..frames-1); `fps` converts frames to seconds for the shake.
     pub fn eval(&self, k: i64, fps: f64) -> CamPose {
         let u = if self.frames <= 1 { 1.0 } else { k as f64 / (self.frames - 1) as f64 };
-        let e = self.ease.apply(u);
+        let e = self.ease.apply(u, self.ramp.unwrap_or(crate::anim::DEFAULT_RAMP_FRACTION));
         let target0 = self.target.or(self.center).unwrap_or_default();
         let target = match self.target_to {
             Some(t1) => lerp3(target0, t1, e),
@@ -437,5 +457,25 @@ mod tests {
         assert_eq!(m[1]["cam"]["pos"], json!([0.0, -3.0, 1.0]));
         assert_eq!(m[1]["set"]["ball"]["loc"], json!([0, 0, 1]));
         assert!(m[3].get("cam").is_none());
+    }
+
+    #[test]
+    fn shot_supports_ramp_and_expressive_easings() {
+        let l = list(json!({"shots": [
+            {"kind": "dolly", "frames": 21, "from": [0, -10, 1], "to": [0, 0, 1], "target": [0, 5, 1], "ease": "ramp", "ramp": 0.14},
+            {"kind": "dolly", "frames": 11, "from": [0, 0, 1], "to": [5, 0, 1], "target": [0, 5, 1], "ease": "back_out"}
+        ]}));
+        let s0 = &l.shots[0];
+        assert!((s0.eval(0, 24.0).pos[1] - (-10.0)).abs() < 1e-9);
+        assert!((s0.eval(10, 24.0).pos[1] - (-5.0)).abs() < 1e-9);
+        assert!(s0.eval(20, 24.0).pos[1].abs() < 1e-9);
+        // Constant cruise velocity on middle frames
+        let v1 = s0.eval(10, 24.0).pos[1] - s0.eval(9, 24.0).pos[1];
+        let v2 = s0.eval(13, 24.0).pos[1] - s0.eval(12, 24.0).pos[1];
+        assert!((v1 - v2).abs() < 1e-9, "v1={v1} v2={v2}");
+        // back_out overshoots past x = 5.0 before settling at frame 10
+        let s1 = &l.shots[1];
+        assert!(s1.eval(8, 24.0).pos[0] > 5.0);
+        assert!((s1.eval(10, 24.0).pos[0] - 5.0).abs() < 1e-9);
     }
 }

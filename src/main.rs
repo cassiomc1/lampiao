@@ -3,7 +3,9 @@
 #![recursion_limit = "256"]
 mod agent_ux;
 mod anim;
+mod astro;
 mod bevel;
+mod color;
 mod compositor;
 mod condition;
 mod constraints;
@@ -40,6 +42,7 @@ mod groom;
 mod fabric;
 mod geonodes;
 mod mesh;
+mod mesh_analysis;
 mod mesh_ops;
 mod modifiers;
 mod particles;

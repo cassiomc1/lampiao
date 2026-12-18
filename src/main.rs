@@ -36,6 +36,8 @@ mod nodes;
 mod parity;
 mod pt;
 mod geom;
+mod groom;
+mod fabric;
 mod geonodes;
 mod mesh;
 mod mesh_ops;

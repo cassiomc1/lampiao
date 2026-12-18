@@ -618,7 +618,17 @@ pub enum Kind {
     Particles(crate::particles::ParticleSpec),
     /// multi-segment hair / fur strands
     Hair {
+        #[serde(default)]
+        guides: Vec<Vec<[f32;4]>>,
+        #[serde(default = "d_one")]
+        flatness: f32,
+        #[serde(default)]
+        twist: f32,
+        #[serde(default)]
+        guide_normal: [f32;3],
+        #[serde(default)]
         size: [f32; 2],
+        #[serde(default)]
         count: u32,
         #[serde(default = "d_len")]
         length: f32,
@@ -874,6 +884,8 @@ pub struct Object {
     /// rigid body (precomputed physics); only objects without a parent
     #[serde(default)]
     pub rigid: Option<Body>,
+    #[serde(default)]
+    pub fabric: Option<crate::fabric::Fabric>,
     /// ray visibility (Cycles: Object > Visibility), both ways: camera/shadow and what the object receives
     #[serde(default)]
     pub vis: Vis,

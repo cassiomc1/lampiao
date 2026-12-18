@@ -552,7 +552,17 @@ The object's index in the list is the id used in `frames.jsonl`.
 | `instance` | copy of another object (instance): `of` (index of a previous object), `grid` (`[nx,ny,nz]`), `spacing` (m between copies, centered on object origin), `jitter` (m), `spin` (rad), `seed` — mesh is one, copies are GPU matrices at prototype position (`loc/rot/scale` and parents, on load); origin may have `hide: true` and serve only as prototype |
 | `curve` | 3D Bezier/polyline path: `points` (list of `[x, y, z]` or `{"co": [x,y,z], "left": .., "right": .., "tilt": 0, "radius": 1}`), `cyclic` (false), `resolution` (24), optional `trim` (`[start, end]` in `[0, 1]`, default `[0, 1]`, animatable per frame via `Delta.trim` or `anim` `trim`/`trim_start`/`trim_end` for GPU write-on strokes), optional `widths` (`[[t_0_to_1, radius_scale], ...]` smoothly interpolated along arc length), and optional tube rendering fields `radius` (m; when `radius`, `mat`, `widths`, or `trim` is set, swept directly on GPU), `sides` (12), `steps`, `caps` (true), `miter_scale`, `mat` — also arc-length parametrised target for `follow_path` / `clamp_to` |
 | `particles` | deterministic CPU particle system rendered via GPU instancing: `count`, `start`, `end`, `lifetime`, `emit_size`, `vel`, `vel_rand`, `gravity`, `wind`, `turbulence`, `vortex`, `drag`, `floor_z`, `bounce`, `size`, `of` (optional prototype object index), `mat`, `seed`, `cache` (`.lptc` from `lampiao bake-sim`) |
-| `hair` | multi-segment tapered hair/fur ribbons: `size` [x,y], `count`, `length`, `radius`, `segments` (5), `curl`, `droop`, `mat`, `seed` |
+| `hair` | guided locks (below), or multi-segment tapered hair/fur ribbons: `size` [x,y], `count`, `length`, `radius`, `segments` (5), `curl`, `droop`, `mat`, `seed` |
+
+**Guided hair.** A nonempty `guides` array switches a hair object to closed volumetric locks. Each control point is `[x,y,z,half_width]` in local units. Parent the object to the head and place its origin at the root for secondary rotation. For example, a single tapered lock can use
+
+```json
+{"name":"fringe","kind":"hair","loc":[0,0,0.4],"mat":"brown",
+ "guides":[[[0,0,0,0.03],[0.04,-0.17,-0.02,0.07],[0.11,-0.27,-0.18,0.003]]],
+ "flatness":0.42,"twist":0.28,"guide_normal":[0,-1,1],"segments":18}
+```
+
+`guide_normal` orients the thin axis at the root. The frame follows the tangent and `twist` rotates it along the curve in radians. Thickness is half-width times `flatness` (0.04–1). The tessellator samples 3–48 segments per guide (default 5), up to 1,024 guides with 128 control points each. Consecutive duplicates and invalid widths are skipped. At least one guide needs two distinct valid points. Omit `guides` for the scattered ribbon mode.
 
 Modifiers (`mesh` objects): `"modifiers": [ {...}, ... ]`, applied in list order at load, in the object's local space,
 like Blender's modifier stack. Parameters and defaults are Blender's; angles in radians.
@@ -1064,3 +1074,26 @@ Limits: animated modifiers other than armature/shape keys come out frozen; arbit
 - **Shape comparison (`lampiao compare a b`, MCP `compare`):** two meshes (`.glb`/`.gltf`/USD, `.obj`, `.ply`, `.stl`, `.fbx`, a GeoFunc `.py`, or a scene/`.ifc`/`.step`/`.blend`, all objects at its first frame) are normalized the same way (centered on the box midpoint, longest side 1, no alignment; `--absolute` keeps units) and scored like Code-Any-Shape's CAS-Bench: `chamfer` (mean of the two directional mean distances from `--samples` 8192 area-weighted samples to the other surface — exact point-to-triangle, where CAS-Bench approximates it with denser samples), `precision`/`recall`/`fscore` at `--tau` 0.02 (`b` is the reference), `hausdorff`, voxel `iou` of the filled solids on a `--res` 64 grid (0 skips it), and `success` (Chamfer < 0.02; `null` with `--absolute`). Sampling is seeded (`--seed`), so the same files give the same numbers. Use it for export round trips (`--absolute`), LOD/weld/hull error from `condition`, IFC/STEP conversions against a reference, or a GeoFunc program against a scan. Images (`.png`/`.jpg`) keep the pixel comparison.
 - **CLI & MCP Tools:** `render --strict` / `look --frames 1,8,16 --strict` (mathematical render oracle), `export --quantize` (`KHR_mesh_quantization` `.glb`, `.3mf`, `.usda`, 64-byte aligned `.usdz`), `bake --pass orm`, `condition` (weld + LODs + CoACD hulls + Blow & Binstock inertia + stability), `draw` (4-view dimensioned SVG), `trace` (PNG→Bezier 2D curves), `check-level` (voxel leak flood-fill, navmesh + A\*, LOS), `worker` (persistent JSON-lines), and `mcp --compact` (6-tool schema < 900 tokens + O(1) `tx` snapshots).
 - **MCP Background Job Waits (full schema):** Call `job` with `action: "wait"`, exactly one `job_id` or `job_ids` (1–128 distinct IDs), optional `any: true` (default: wait for all), and integer `timeout_ms` (0–60000, default 30000; zero is an immediate snapshot). The `job_wait` payload contains ordered `jobs` snapshots (`job_id`, `tool`, `status`, `ok`), `completed_ids`, `all_done`, and `timed_out`. Completion includes `done`, `error`, and `canceled`; inspect `ok` and use `collect` for output. Timeout does not cancel jobs. At most 16 waits run concurrently without blocking ping/status/cancel; responses may arrive out of order. Keep stdin open and drain stdout; input EOF interrupts unfinished waits. `cancel` marks running jobs canceled but does not stop subprocesses or undo output files. Jobs are process-local; all `job` actions remain blocked by `--read-only`. See the README's background-job workflow for lifecycle and transport limits.
+
+### Garment simulation
+
+Set `fabric` on a single, non-instanced `mesh` object with 3–4096 vertices and at most 49152 triangle indices. For example, a pinned collar can use the following settings.
+
+```json
+{
+  "fabric": {
+    "pin_z": 1.24,
+    "pins": [0, 1],
+    "bending": 0.35,
+    "travel": 0.12,
+    "wind": [1.2, -0.6, 0.0],
+    "rounded_box": [0, 0, 0.89, 0.25, 0.19, 0.32, 0.08],
+    "ellipsoids": [[0, 0, 0.65, 0.24, 0.17, 0.28]],
+    "trace": true
+  }
+}
+```
+
+Positions are local metres with Z up. Vertices at or above `pin_z` and any zero-based indices in `pins` stay attached. For explicit anchors only, set the threshold above the mesh. Coincident vertices are welded during simulation to keep UV seams closed. At least one anchor is required. The required bending coefficient ranges from 0 to 1 and the travel bound from 0.001 to 2 metres before contact projection.
+
+Optional wind is world acceleration in m/s². Local collision proxies use centre XYZ followed by half extents and radius for a rounded box, or centre XYZ followed by three radii for up to eight ellipsoids. They move with the garment support. Use optional `separation` (0–0.08 local metres) to repel non-neighbouring particles within a garment. The same gap controls vertex–triangle and edge–edge contact within the welded surface. The solver uses swept bounds and previous-side tests, skipping adjacent geometry and existing rest contacts. Fast tangential crossings can still be missed. Separate garments do not interact. Set `friction` (0–1) for bounded tangential drag during contact. Both default to zero. Optional `capsules` accepts up to twelve moving limb proxies such as `[{"object":5,"a":[0,0,0],"b":[0,0,-0.3],"radius":0.04}]`. The zero-based object index points at the moving transform. The endpoints and radius use that object’s coordinates with uniform scale. The travel limit and torso take priority when limb constraints conflict. No direct contact with skinned triangles is computed. The solver integrates gravity, parent acceleration, edge and bend constraints with substeps of at most 10 ms. Starting a new scene, rewinding or jumping ahead by more than 1.01 s resets the simulation. Set `trace` to emit per-frame movement, pin drift, penetration relative edge stretch and counts of vertex–face and edge–edge corrections to stderr.

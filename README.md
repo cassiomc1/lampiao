@@ -226,6 +226,16 @@ with `{"prim": "geometry_script", "path": "tree.py"}`.
 `--profile print` also reports overhang area excluding the build plate, the steepest face and a suggested
 axis-aligned print direction to reduce supports.
 
+## Analysis Modules
+
+Lampião includes pure-Rust implementations of advanced analysis algorithms:
+
+- **Astronomical calculations** (`src/astro.rs`): VSOP87 planetary theory and ELP lunar theory for realistic sun/moon/planet positioning. Computes Julian Day, Greenwich Mean Sidereal Time, ecliptic-to-equatorial conversions, and topocentric azimuth/elevation for any observer location.
+
+- **Color science** (`src/color.rs`): CIE 1931 2-degree standard observer color matching functions, spectral wavelength to XYZ/RGB conversions, color temperature (Kelvin) to RGB via Planckian locus approximation, and sRGB gamma encoding/decoding.
+
+- **Mesh analysis** (`src/mesh_analysis.rs`): Dihedral angle calculation, automatic crease detection using histogram valley analysis, mesh orientation (winding order) detection via divergence theorem, multi-scale cavity/concavity detection for ambient occlusion approximation, and spatial hashing for nearest neighbor queries.
+
 ## MCP logging and output paths
 
 The MCP server journals every `tools/call`: a `start` line hits disk *before* the call runs and an `end` line follows it, so a crash still names the call that was running (`src/journal.rs`; `LAMPIAO_JOURNAL` picks the file, `0` disables; `~/Library/Logs/lampiao/journal.jsonl` / `$XDG_STATE_HOME/lampiao/journal.jsonl` by default; rotates past 16 MB). Arguments are summarized, never copied, and secret-looking keys are `<redacted>`. MCP writes (`out`, `diff`, `video`, …) are confined to the server's current directory; `LAMPIAO_ALLOW_WRITES` accepts a `PATH`-style list of extra roots or `any`.

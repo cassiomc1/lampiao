@@ -123,13 +123,21 @@ pub fn expand_scene(sc: &mut Scene) -> Result<()> {
             | Kind::Grass { mat, .. }
             | Kind::Rain { mat, .. }
             | Kind::Lightning { mat, .. }
-            | Kind::Hair { mat, .. } => mat.as_deref(),
+            | Kind::Hair { mat, .. }
+            | Kind::Curve { mat, .. } => mat.as_deref(),
             Kind::Precipitation(spec) => spec.mat.as_deref(),
             _ => None,
         };
         if let Some(mname) = mat_opt {
             if mname.starts_with("preset:") && !sc.materials.contains_key(mname) {
                 needed.push(mname.to_string());
+            }
+        }
+        for v in o.variations.values() {
+            if let Some(mname) = v.mat.as_deref() {
+                if mname.starts_with("preset:") && !sc.materials.contains_key(mname) {
+                    needed.push(mname.to_string());
+                }
             }
         }
     }

@@ -690,6 +690,8 @@ pub fn expand_fractures(sc: &mut crate::scene::Scene, base_dir: &std::path::Path
                 squash: None,
                 split: None,
                 fracture: None,
+                variations: Default::default(),
+                variation: None,
                 kind: Kind::Mesh {
                     mesh: Prim::Inline { mesh: Box::new(shard.mesh.clone()), inner_mat },
                     mat: shard_mat,

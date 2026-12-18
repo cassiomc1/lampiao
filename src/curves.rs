@@ -47,12 +47,21 @@ pub struct CurveSpec {
     /// frames between one target's keys and the next one's (stagger)
     #[serde(default)]
     pub stagger: f32,
-    /// stagger order: "first" (default), "last", "center", "edges" or "random"
+    /// stagger order: "first"/"start" (default), "last"/"end", "center", "edges" or "random"
     #[serde(default)]
     pub stagger_from: Option<String>,
+    /// optional 2D grid dimensions `[nx, ny]` for radial spatial stagger
+    #[serde(default)]
+    pub stagger_grid: Option<[usize; 2]>,
     /// seed of the "random" order
     #[serde(default)]
     pub seed: u32,
+    /// optional timeline placement for the whole curve: frame number, `"@marker"`, `"+=12"`, `"-=6"`, `"<"`, `">"`, `"<+6"`, `">-3"`
+    #[serde(default)]
+    pub at: Option<Value>,
+    /// default trapezoidal ramp fraction `r` in `(0, 0.5]` for `"ramp"` keys (default 0.14)
+    #[serde(default)]
+    pub ramp: Option<f32>,
 }
 
 fn d_repeat() -> String {
@@ -145,6 +154,9 @@ struct KeySpec {
     /// steps: number of equal jumps to the next key; default 4
     #[serde(default)]
     steps: Option<u32>,
+    /// ramp: trapezoidal velocity ramp fraction `r` in `[0, 0.5]` (default 0.14)
+    #[serde(default)]
+    ramp: Option<f32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -176,6 +188,8 @@ enum Interp {
     Spring,
     /// equal jumps to the next key (CSS `steps(n, end)`)
     Steps,
+    /// trapezoidal velocity ramp: smooth accel -> constant cruise -> smooth decel
+    Ramp,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Extrap {
@@ -228,6 +242,7 @@ fn parse_interp(s: &str, legacy: bool) -> anyhow::Result<Interp> {
         "bezier" => return Ok(Interp::Bezier),
         "spring" => return Ok(Interp::Spring),
         "steps" => return Ok(Interp::Steps),
+        "ramp" => return Ok(Interp::Ramp),
         _ => {}
     }
     let (name, dir) = if let Some(n) = s.strip_suffix("_in_out") {
@@ -240,7 +255,7 @@ fn parse_interp(s: &str, legacy: bool) -> anyhow::Result<Interp> {
         (s, None)
     };
     let e = EASES.iter().find(|e| e.0 == name).map(|e| e.1).ok_or_else(|| {
-        anyhow!("interpolation \"{s}\" (use constant, linear, bezier, spring, steps or <easing>[_in|_out|_in_out] with easing in {:?})", EASES.iter().map(|e| e.0).collect::<Vec<_>>())
+        anyhow!("interpolation \"{s}\" (use constant, linear, bezier, spring, steps, ramp or <easing>[_in|_out|_in_out] with easing in {:?})", EASES.iter().map(|e| e.0).collect::<Vec<_>>())
     })?;
     // no suffix: Blender's "Automatic Easing" (out for back/bounce/elastic, in for the others);
     // old Lampião used in-out for the others
@@ -430,6 +445,7 @@ struct Bez {
     per: f32,
     bounce: f32,
     steps: u32,
+    ramp: f32,
 }
 
 /// Validated curve: one channel of keys per value component.
@@ -463,6 +479,10 @@ enum ObjField {
     AnimT,
     Hide,
     PathOffset,
+    Trim,
+    TrimStart,
+    TrimEnd,
+    Variation(Vec<String>),
     Morph(String),
     BoneRot(String),
     BoneLoc(String),
@@ -494,6 +514,7 @@ enum EnvField {
 fn dim(t: &Target) -> usize {
     match t {
         Target::Obj(_, ObjField::Loc | ObjField::Rot | ObjField::Scale | ObjField::BoneRot(_) | ObjField::BoneLoc(_)) => 3,
+        Target::Obj(_, ObjField::Trim) => 2,
         Target::Mat(_, MatField::Base) => 3,
         Target::Cam(CamField::Pos | CamField::Target) => 3,
         Target::Env(EnvField::CamColor) => 3,
@@ -502,7 +523,7 @@ fn dim(t: &Target) -> usize {
     }
 }
 
-const PATHS_HELP: &str = "objects.<name>.{loc,rot,scale,energy,emit_k,anim_t,hide,path_offset,morph.<key>,bones.<bone>.rot,bones.<bone>.loc}, \
+const PATHS_HELP: &str = "objects.<name>.{loc,rot,scale,energy,emit_k,anim_t,hide,path_offset,trim,trim_start,trim_end,variation,morph.<key>,bones.<bone>.rot,bones.<bone>.loc}, \
 materials.<name>.{base,rough,alpha,emit_k,nodes.<node>.<input>}, camera.{pos,target,lens,fstop,focus}, env.{world,exposure,dawn,env_rot,cam_color}";
 
 fn parse_target(sc: &Scene, path: &str) -> anyhow::Result<Target> {
@@ -532,6 +553,14 @@ fn parse_target(sc: &Scene, path: &str) -> anyhow::Result<Target> {
                 "anim_t" => ObjField::AnimT,
                 "hide" => ObjField::Hide,
                 "path_offset" => ObjField::PathOffset,
+                "trim" => ObjField::Trim,
+                "trim_start" => ObjField::TrimStart,
+                "trim_end" => ObjField::TrimEnd,
+                "variation" => {
+                    let names: Vec<String> = sc.objects[oi].variations.keys().cloned().collect();
+                    ensure!(!names.is_empty(), "target \"{path}\": object \"{}\" has no `variations`", sc.objects[oi].name);
+                    ObjField::Variation(names)
+                }
                 _ => {
                     if let Some(k) = field.strip_prefix("morph.") {
                         ObjField::Morph(k.to_string())
@@ -588,29 +617,33 @@ fn parse_target(sc: &Scene, path: &str) -> anyhow::Result<Target> {
     }
 }
 
-/// A key's frame: a number, or a marker `"@name"` / `"@name+6"` / `"@name-2.5"` (frames after/before it).
+/// A key's frame: a number, a marker `"@name"` / `"@name+6"` / `"@name-2.5"` (frames after/before it),
+/// or a relative timeline expression (`"+=12"`, `"-=6"`, `"<"`, `">"`, `"<+6"`, `">-3"`).
 /// A marker holds video seconds (frame 1 is second 0, as for audio and `lipsync`), so its frame is `1 + s × fps`.
-fn frame_num(sc: &Scene, v: &Value) -> anyhow::Result<f32> {
+fn frame_num_rel(sc: &Scene, v: &Value, prev_span: (f32, f32), prev_key: Option<f32>) -> anyhow::Result<f32> {
     let Some(txt) = v.as_str() else { return num(v) };
-    let Some(m) = txt.strip_prefix('@') else { bail!("frame \"{txt}\": use a number or a marker \"@name\" (\"@name+6\" = 6 frames later)") };
-    let (name, off) = match m.find(['+', '-']) {
-        Some(p) => {
-            let o: f32 = m[p..].trim().parse().map_err(|_| anyhow!("frame \"{txt}\": the offset after the marker name must be a number of frames"))?;
-            (m[..p].trim(), o)
-        }
-        None => (m.trim(), 0.0),
-    };
-    let s = sc.markers.get(name).copied().ok_or_else(|| {
-        let mut known: Vec<&str> = sc.markers.keys().map(|k| k.as_str()).collect();
-        known.sort();
-        let near = crate::agent_ux::closest(name, known.iter().copied());
-        let hint = near.map(|n| format!(" Did you mean \"@{n}\"?")).unwrap_or_default();
-        let list = if known.is_empty() { "the scene has no `markers`".to_string() } else { format!("known: {}", known.iter().take(12).cloned().collect::<Vec<_>>().join(", ")) };
-        anyhow!("unknown marker \"@{name}\" ({list}).{hint}")
-    })?;
-    let x = 1.0 + s * sc.fps + off;
-    ensure!(x.is_finite(), "frame \"{txt}\" is not finite");
-    Ok(x)
+    if let Some(m) = txt.strip_prefix('@') {
+        let (name, off) = match m.find(['+', '-']) {
+            Some(p) => {
+                let o: f32 = m[p..].trim().parse().map_err(|_| anyhow!("frame \"{txt}\": the offset after the marker name must be a number of frames"))?;
+                (m[..p].trim(), o)
+            }
+            None => (m.trim(), 0.0),
+        };
+        let s = sc.markers.get(name).copied().ok_or_else(|| {
+            let mut known: Vec<&str> = sc.markers.keys().map(|k| k.as_str()).collect();
+            known.sort();
+            let near = crate::agent_ux::closest(name, known.iter().copied());
+            let hint = near.map(|n| format!(" Did you mean \"@{n}\"?")).unwrap_or_default();
+            let list = if known.is_empty() { "the scene has no `markers`".to_string() } else { format!("known: {}", known.iter().take(12).cloned().collect::<Vec<_>>().join(", ")) };
+            anyhow!("unknown marker \"@{name}\" ({list}).{hint}")
+        })?;
+        let x = 1.0 + s * sc.fps + off;
+        ensure!(x.is_finite(), "frame \"{txt}\" is not finite");
+        return Ok(x);
+    }
+    crate::anim::parse_rel_time(txt, prev_span.0, prev_span.1, prev_key.unwrap_or(prev_span.1))
+        .map_err(|_| anyhow!("frame \"{txt}\": use a number, a marker \"@name\" (\"@name+6\") or a relative expression (\"+=12\", \"-=6\", \"<\", \">\", \"<+6\", \">-3\")"))
 }
 
 /// Damped spring response from 0 to 1 over a segment (`u` 0..1): `bounce` 0 is critically damped, higher values
@@ -635,12 +668,59 @@ fn spring_ease(u: f32, bounce: f32) -> f32 {
     (x * (1.0 - b) + b) as f32
 }
 
-/// Order of each of `n` targets in a stagger (0 = first to move): `from` is "first" (default), "last", "center",
-/// "edges" or "random" (seeded).
+/// Order of each of `n` targets in a stagger (0 = first to move): `from` is "first"/"start" (default),
+/// "last"/"end", "center", "edges" or "random" (seeded).
 pub fn stagger_ranks(n: usize, from: Option<&str>, seed: u32) -> anyhow::Result<Vec<f32>> {
-    Ok(match from.unwrap_or("first") {
-        "first" => (0..n).map(|i| i as f32).collect(),
-        "last" => (0..n).map(|i| (n - 1 - i) as f32).collect(),
+    stagger_ranks_grid(n, from, seed, None)
+}
+
+/// Same as `stagger_ranks`, with optional 2D grid `[nx, ny]` for radial Euclidean spatial stagger.
+pub fn stagger_ranks_grid(n: usize, from: Option<&str>, seed: u32, grid: Option<[usize; 2]>) -> anyhow::Result<Vec<f32>> {
+    let mode = from.unwrap_or("first");
+    if let Some([nx, ny]) = grid {
+        ensure!(nx >= 1 && ny >= 1, "stagger_grid [{nx}, {ny}]: dimensions must be >= 1");
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        if mode == "random" {
+            let mut order: Vec<usize> = (0..n).collect();
+            let mut st = (seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            for j in (1..n).rev() {
+                st ^= st << 13;
+                st ^= st >> 7;
+                st ^= st << 17;
+                order.swap(j, (st % (j as u64 + 1)) as usize);
+            }
+            let mut r = vec![0.0; n];
+            for (k, &t) in order.iter().enumerate() {
+                r[t] = k as f32;
+            }
+            return Ok(r);
+        }
+        let coords: Vec<(f32, f32)> = (0..n).map(|i| ((i % nx) as f32, (i / nx) as f32)).collect();
+        let (cx, cy) = ((nx - 1) as f32 * 0.5, (ny - 1) as f32 * 0.5);
+        let mut r: Vec<f32> = match mode {
+            "first" | "start" => coords.iter().map(|&(x, y)| x.hypot(y)).collect(),
+            "last" | "end" => coords.iter().map(|&(x, y)| ((nx - 1) as f32 - x).hypot((ny - 1) as f32 - y)).collect(),
+            "center" => coords.iter().map(|&(x, y)| (x - cx).hypot(y - cy)).collect(),
+            "edges" => {
+                let ds: Vec<f32> = coords.iter().map(|&(x, y)| (x - cx).hypot(y - cy)).collect();
+                let max_d = ds.iter().copied().fold(0.0f32, f32::max);
+                ds.into_iter().map(|d| max_d - d).collect()
+            }
+            o => bail!("stagger_from \"{o}\" (use start/first, end/last, center, edges or random)"),
+        };
+        let min_r = r.iter().copied().fold(f32::MAX, f32::min);
+        if min_r > 0.0 && min_r.is_finite() {
+            for v in &mut r {
+                *v -= min_r;
+            }
+        }
+        return Ok(r);
+    }
+    Ok(match mode {
+        "first" | "start" => (0..n).map(|i| i as f32).collect(),
+        "last" | "end" => (0..n).map(|i| (n - 1 - i) as f32).collect(),
         "center" => (0..n).map(|i| (i as f32 - (n - 1) as f32 / 2.0).abs()).collect(),
         "edges" => (0..n).map(|i| (n - 1) as f32 / 2.0 - (i as f32 - (n - 1) as f32 / 2.0).abs()).collect(),
         "random" => {
@@ -659,34 +739,45 @@ pub fn stagger_ranks(n: usize, from: Option<&str>, seed: u32) -> anyhow::Result<
             }
             r
         }
-        o => bail!("stagger_from \"{o}\" (use first, last, center, edges or random)"),
+        o => bail!("stagger_from \"{o}\" (use start/first, end/last, center, edges or random)"),
     })
 }
 
 /// The scene's curves, ready to evaluate: each `anim` entry, one per target when it has `targets` (stagger).
 pub fn build(sc: &Scene) -> anyhow::Result<Vec<Curve>> {
     let mut out = Vec::new();
+    let mut prev_span = (0.0f32, 0.0f32);
     for (i, s) in sc.anim.iter().enumerate() {
         let ctx = || format!("anim[{i}] (\"{}\")", s.path);
         if s.targets.is_empty() {
-            ensure!(s.stagger == 0.0 && s.stagger_from.is_none(), "{}: stagger needs `targets`", ctx());
+            ensure!(s.stagger == 0.0 && s.stagger_from.is_none() && s.stagger_grid.is_none(), "{}: stagger needs `targets`", ctx());
             ensure!(!s.path.contains('*'), "{}: a path with `*` needs `targets` (the names that replace it)", ctx());
-            out.push(Curve::parse(sc, s).with_context(ctx)?);
+            let c = Curve::parse_at(sc, s, prev_span).with_context(ctx)?;
+            prev_span = c.span();
+            out.push(c);
             continue;
         }
         ensure!(s.path.matches('*').count() == 1, "{}: with `targets`, the path needs one `*` (\"objects.*.loc\")", ctx());
         ensure!(s.stagger.is_finite(), "{}: stagger must be a number of frames", ctx());
         let n = s.targets.len();
-        let rank = stagger_ranks(n, s.stagger_from.as_deref(), s.seed).with_context(ctx)?;
+        let rank = stagger_ranks_grid(n, s.stagger_from.as_deref(), s.seed, s.stagger_grid).with_context(ctx)?;
+        let (mut g_min, mut g_max) = (f32::MAX, f32::MIN);
         for (t, name) in s.targets.iter().enumerate() {
             let mut one = s.clone();
             one.path = s.path.replace('*', name);
             one.targets.clear();
             one.stagger = 0.0;
             one.stagger_from = None;
-            let mut c = Curve::parse(sc, &one).with_context(|| format!("{} target \"{name}\"", ctx()))?;
+            one.stagger_grid = None;
+            let mut c = Curve::parse_at(sc, &one, prev_span).with_context(|| format!("{} target \"{name}\"", ctx()))?;
             c.shift(rank[t] * s.stagger);
+            let (a, z) = c.span();
+            g_min = g_min.min(a);
+            g_max = g_max.max(z);
             out.push(c);
+        }
+        if g_min <= g_max {
+            prev_span = (g_min, g_max);
         }
     }
     Ok(out)
@@ -731,10 +822,16 @@ struct RawKey {
     per: f32,
     bounce: f32,
     steps: u32,
+    ramp: f32,
 }
 
 impl Curve {
+    #[allow(dead_code)]
     pub fn parse(sc: &Scene, s: &CurveSpec) -> anyhow::Result<Curve> {
+        Self::parse_at(sc, s, (0.0, 0.0))
+    }
+
+    pub fn parse_at(sc: &Scene, s: &CurveSpec, prev_span: (f32, f32)) -> anyhow::Result<Curve> {
         let target = parse_target(sc, &s.path)?;
         let d = dim(&target);
         let smooth = match s.smoothing.as_deref().unwrap_or("cont_accel") {
@@ -744,7 +841,15 @@ impl Curve {
             e => bail!("smoothing \"{e}\" (use cont_accel, none or legacy)"),
         };
         let legacy = smooth == Smooth::Legacy;
-        let def = parse_interp(s.interp.as_deref().unwrap_or("bezier"), legacy)?;
+        let default_interp_name = if matches!(target, Target::Obj(_, ObjField::Variation(_))) { "constant" } else { "bezier" };
+        let def = parse_interp(s.interp.as_deref().unwrap_or(default_interp_name), legacy)?;
+        let def_ramp = match s.ramp {
+            Some(r) => {
+                ensure!(r.is_finite() && (0.0..=0.5).contains(&r), "ramp fraction must be in 0..=0.5 ({r})");
+                r
+            }
+            None => crate::anim::DEFAULT_RAMP_FRACTION as f32,
+        };
         let defh = parse_htype(s.handles.as_deref().unwrap_or("auto_clamped"))?;
         let mut mods = Vec::new();
         let extrap = match s.extrap.as_deref().unwrap_or("constant") {
@@ -786,19 +891,35 @@ impl Curve {
         }
         ensure!(!s.keys.is_empty(), "curve without keys");
         let val = |v: &Value, i: usize| -> anyhow::Result<Vec<f32>> {
+            if let Target::Obj(_, ObjField::Variation(ref names)) = target {
+                if let Some(vn) = v.as_str() {
+                    if vn.is_empty() {
+                        return Ok(vec![-1.0]);
+                    }
+                    let idx = names
+                        .iter()
+                        .position(|n| n == vn)
+                        .ok_or_else(|| anyhow!("key {i}: unknown variation \"{vn}\" (known: {:?})", names))?;
+                    return Ok(vec![idx as f32]);
+                }
+                return Ok(vec![num(v).with_context(|| format!("key {i}"))?]);
+            }
             Ok(match (v, d) {
                 (Value::Bool(b), 1) => vec![if *b { 1.0 } else { 0.0 }],
+                (Value::Array(a), 2) if a.len() == 2 => a.iter().map(num).collect::<anyhow::Result<_>>().with_context(|| format!("key {i}"))?,
                 (Value::Array(a), 3) if a.len() == 3 => a.iter().map(num).collect::<anyhow::Result<_>>().with_context(|| format!("key {i}"))?,
                 (v, 1) => vec![num(v).with_context(|| format!("key {i}"))?],
+                (v, 2) => bail!("key {i}: \"{}\" needs [start, end], got {v}", s.path),
                 (v, _) => bail!("key {i}: \"{}\" needs [x, y, z], got {v}", s.path),
             })
         };
         let mut ks: Vec<RawKey> = Vec::new();
+        let mut prev_key_x: Option<f32> = None;
         for (i, k) in s.keys.iter().enumerate() {
-            let mut rk = RawKey { x: 0.0, y: vec![], ip: def, lt: defh, rt: defh, l: None, r: None, back: 1.70158, amp: 0.8, per: 4.1, bounce: 0.3, steps: 4 };
+            let mut rk = RawKey { x: 0.0, y: vec![], ip: def, lt: defh, rt: defh, l: None, r: None, back: 1.70158, amp: 0.8, per: 4.1, bounce: 0.3, steps: 4, ramp: def_ramp };
             if k.is_object() {
                 let ksp: KeySpec = serde_json::from_value(k.clone()).with_context(|| format!("key {i}"))?;
-                rk.x = frame_num(sc, &ksp.f).with_context(|| format!("key {i}: f"))?;
+                rk.x = frame_num_rel(sc, &ksp.f, prev_span, prev_key_x).with_context(|| format!("key {i}: f"))?;
                 rk.y = val(&ksp.v, i)?;
                 if let Some(t) = &ksp.interp {
                     rk.ip = parse_interp(t, legacy).with_context(|| format!("key {i}"))?;
@@ -837,12 +958,16 @@ impl Curve {
                     ensure!(n >= 1, "key {i}: steps must be at least 1");
                     rk.steps = n;
                 }
+                if let Some(r) = ksp.ramp {
+                    ensure!(r.is_finite() && (0.0..=0.5).contains(&r), "key {i}: ramp fraction must be in 0..=0.5 ({r})");
+                    rk.ramp = r;
+                }
             } else {
                 let a = k
                     .as_array()
                     .filter(|a| a.len() == 2 || a.len() == 3)
                     .ok_or_else(|| anyhow!("key {i}: use [frame, value], [frame, value, \"interp\"] or {{\"f\": frame, \"v\": value, …}}"))?;
-                rk.x = frame_num(sc, &a[0]).with_context(|| format!("key {i}: frame"))?;
+                rk.x = frame_num_rel(sc, &a[0], prev_span, prev_key_x).with_context(|| format!("key {i}: frame"))?;
                 rk.y = val(&a[1], i)?;
                 match a.get(2) {
                     None => {}
@@ -853,6 +978,7 @@ impl Curve {
             if legacy {
                 ensure!(is_auto(rk.lt) && is_auto(rk.rt), "key {i}: smoothing \"legacy\" only has automatic handles");
             }
+            prev_key_x = Some(rk.x);
             ks.push(rk);
         }
         ks.sort_by(|a, b| a.x.total_cmp(&b.x));
@@ -881,13 +1007,20 @@ impl Curve {
                         per: r.per,
                         bounce: r.bounce,
                         steps: r.steps,
+                        ramp: r.ramp,
                     })
                     .collect();
                 handles(&mut k, smooth, extrap == Extrap::Constant, cyc);
                 k
             })
             .collect();
-        Ok(Curve { target, ch, extrap, mods, legacy, hold: s.hold })
+        let mut curve = Curve { target, ch, extrap, mods, legacy, hold: s.hold };
+        if let Some(at_v) = &s.at {
+            let anchor = frame_num_rel(sc, at_v, prev_span, None).with_context(|| "at")?;
+            let cur_start = curve.span().0;
+            curve.shift(anchor - cur_start);
+        }
+        Ok(curve)
     }
 
     /// Value at (fractional) frame `f`.
@@ -991,6 +1124,7 @@ impl Curve {
             Interp::Bezier => bezier(a, b, f),
             Interp::Spring => a.y + (b.y - a.y) * spring_ease((f - a.x) / h, a.bounce),
             Interp::Steps => a.y + (b.y - a.y) * ((f - a.x) / h * a.steps as f32).floor().min(a.steps as f32) / a.steps as f32,
+            Interp::Ramp => a.y + (b.y - a.y) * crate::anim::trapezoidal_ramp(((f - a.x) / h) as f64, a.ramp as f64) as f32,
         }
     }
 }
@@ -1700,7 +1834,22 @@ fn apply_curves(sc: &Scene, frames: &mut [Frame]) -> anyhow::Result<()> {
     let curves = build(sc)?;
     let has_cam = curves.iter().any(|c| matches!(c.target, Target::Cam(_)));
     let mut cam: Option<Cam> = None; // camera that persists between frames (as in World)
+    let mut cur_trim: Vec<[f32; 2]> = sc
+        .objects
+        .iter()
+        .map(|o| match &o.kind {
+            crate::scene::Kind::Curve { trim, .. } => *trim,
+            _ => [0.0, 1.0],
+        })
+        .collect();
     for fr in frames.iter_mut() {
+        for (k, d) in &fr.set {
+            if let (Ok(i), Some(tr)) = (k.parse::<usize>(), d.trim) {
+                if i < cur_trim.len() {
+                    cur_trim[i] = tr;
+                }
+            }
+        }
         let t = fr.t.unwrap_or(fr.f as f32 / sc.fps);
         let x = t * sc.fps;
         if let Some(c) = &fr.cam {
@@ -1738,6 +1887,26 @@ fn apply_curves(sc: &Scene, frames: &mut [Frame]) -> anyhow::Result<()> {
                         ObjField::AnimT => d.anim_t = Some(v[0]),
                         ObjField::Hide => d.hide = Some(v[0] >= 0.5),
                         ObjField::PathOffset => d.path_offset = Some(v[0]),
+                        ObjField::Trim => {
+                            cur_trim[*i] = [v[0], v[1]];
+                            d.trim = Some(cur_trim[*i]);
+                        }
+                        ObjField::TrimStart => {
+                            cur_trim[*i][0] = v[0];
+                            d.trim = Some(cur_trim[*i]);
+                        }
+                        ObjField::TrimEnd => {
+                            cur_trim[*i][1] = v[0];
+                            d.trim = Some(cur_trim[*i]);
+                        }
+                        ObjField::Variation(names) => {
+                            let idx = v[0].round() as isize;
+                            if idx < 0 {
+                                d.variation = Some(String::new());
+                            } else if let Some(vn) = names.get(idx as usize) {
+                                d.variation = Some(vn.clone());
+                            }
+                        }
                         ObjField::Morph(k) => {
                             d.morph.get_or_insert_with(Default::default).insert(k.clone(), v[0]);
                         }
@@ -1985,7 +2154,7 @@ mod tests {
             for d in [Dir::In, Dir::Out, Dir::InOut] {
                 assert!(ease_legacy(*e, d, 0.0).abs() < 1e-4, "{e:?} {d:?} at 0");
                 assert!((ease_legacy(*e, d, 1.0) - 1.0).abs() < 1e-4, "{e:?} {d:?} at 1");
-                let k = Bez { x: 0.0, y: 0.0, l: [0.0; 2], r: [0.0; 2], lt: HType::Free, rt: HType::Free, ip: Interp::Linear, back: 1.70158, amp: 0.8, per: 4.1, bounce: 0.3, steps: 4 };
+                let k = Bez { x: 0.0, y: 0.0, l: [0.0; 2], r: [0.0; 2], lt: HType::Free, rt: HType::Free, ip: Interp::Linear, back: 1.70158, amp: 0.8, per: 4.1, bounce: 0.3, steps: 4, ramp: 0.14 };
                 assert!(ease_bl(*e, d, 0.0, 2.0, 3.0, 10.0, &k) - 2.0 < 1e-6 && (ease_bl(*e, d, 10.0, 2.0, 3.0, 10.0, &k) - 5.0).abs() < 1e-6, "{e:?} {d:?}");
             }
         }
@@ -2120,5 +2289,58 @@ mod tests {
         let v = s(10);
         assert!((v[0] * v[1] * v[2] - 1.0).abs() < 1e-4, "volume kept");
         assert!((s(20)[2] - 1.0).abs() < 0.01, "settles back {:?}", s(20));
+    }
+
+    #[test]
+    fn relative_timeline_spatial_grid_stagger_ramp_trim_and_variation_curves() {
+        // 1. Relative timeline expressions across anim curves and within keys
+        let sc = scene(
+            r#"[
+                {"path": "objects.c.energy", "keys": [[10, 0], ["+=12", 10]], "interp": "linear"},
+                {"path": "objects.a.b.energy", "keys": [["<+4", 0], ["+=6", 6]], "interp": "linear"},
+                {"path": "camera.lens", "keys": [[">-2", 24], ["+=10", 50]], "interp": "ramp"}
+            ]"#,
+        );
+        let cs = build(&sc).unwrap();
+        assert_eq!(cs[0].span(), (10.0, 22.0));
+        assert_eq!(cs[1].span(), (14.0, 20.0)); // <+4 from 10 = 14, +=6 = 20
+        assert_eq!(cs[2].span(), (18.0, 28.0)); // >-2 from 20 = 18, +=10 = 28
+        // Ramp midpoint is exact 0.5, cruise velocity is constant in middle
+        assert!((cs[2].eval(23.0)[0] - 37.0).abs() < 1e-4);
+
+        // 2. Spatial stagger with "start"/"end" aliases and 2D stagger_grid
+        let r_start = stagger_ranks_grid(4, Some("start"), 0, None).unwrap();
+        let r_end = stagger_ranks_grid(4, Some("end"), 0, None).unwrap();
+        assert_eq!(r_start, vec![0.0, 1.0, 2.0, 3.0]);
+        assert_eq!(r_end, vec![3.0, 2.0, 1.0, 0.0]);
+        let r_grid = stagger_ranks_grid(9, Some("center"), 0, Some([3, 3])).unwrap();
+        // Center cell (index 4) starts first (0.0); axial neighbors (1,3,5,7) next (1.0); corners (0,2,6,8) last (sqrt(2))
+        assert!(r_grid[4].abs() < 1e-5);
+        assert!((r_grid[1] - 1.0).abs() < 1e-5 && (r_grid[3] - 1.0).abs() < 1e-5);
+        assert!((r_grid[0] - 2.0f32.sqrt()).abs() < 1e-4 && (r_grid[8] - 2.0f32.sqrt()).abs() < 1e-4);
+
+        // 3. Curve trim / trim_start / trim_end and named variation curves
+        let sc_v: Scene = serde_json::from_str(
+            r#"{
+                "width": 8, "height": 8, "fps": 24,
+                "objects": [
+                    {"name": "stroke", "kind": "curve", "points": [[0,0,0], [1,0,0]], "radius": 0.02},
+                    {"name": "hero", "kind": "empty", "variations": {"angry": {"scale": [1.2, 1.2, 1.2]}, "happy": {"scale": [1, 1, 1]}}}
+                ],
+                "anim": [
+                    {"path": "objects.stroke.trim_start", "keys": [[1, 0.0], [11, 0.5]], "interp": "linear"},
+                    {"path": "objects.stroke.trim_end", "keys": [[1, 0.2], [11, 1.0]], "interp": "linear"},
+                    {"path": "objects.hero.variation", "keys": [[1, "happy"], [6, "angry"]]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let mut fr: Vec<Frame> = [1, 6, 11].iter().map(|f| serde_json::from_str(&format!(r#"{{"f": {f}}}"#)).unwrap()).collect();
+        apply(&sc_v, &mut fr).unwrap();
+        assert_eq!(fr[0].set["0"].trim, Some([0.0, 0.2]));
+        assert_eq!(fr[1].set["0"].trim, Some([0.25, 0.6]));
+        assert_eq!(fr[2].set["0"].trim, Some([0.5, 1.0]));
+        assert_eq!(fr[0].set["1"].variation.as_deref(), Some("happy"));
+        assert_eq!(fr[1].set["1"].variation.as_deref(), Some("angry"));
     }
 }

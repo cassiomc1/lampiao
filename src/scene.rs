@@ -236,6 +236,12 @@ pub struct Post {
     pub outline: f32,
     #[serde(default = "d_outline_px")]
     pub outline_px: f32,
+    /// organic 2D line-boil jitter amplitude on `post.outline` in pixels (0 = disabled)
+    #[serde(default)]
+    pub outline_boil: f32,
+    /// line-boil cadence in frames (default 2 = "on twos" hand-drawn jitter)
+    #[serde(default = "d_outline_boil_hold")]
+    pub outline_boil_hold: u32,
     /// physics gravity in multiples of 9.81 m/s² (0.5 = half, 0.165 = Moon)
     #[serde(default = "d_one")]
     pub gravity: f32,
@@ -277,6 +283,7 @@ fn d_max_bounces() -> u32 { 8 }
 fn d_clamp() -> f32 { 10.0 }
 fn d_mb_samples() -> u32 { 6 }
 fn d_outline_px() -> f32 { 1.5 }
+fn d_outline_boil_hold() -> u32 { 2 }
 fn d_sky_probes() -> u32 { 8 }
 fn d_shadow_layers() -> u32 { 32 }
 fn d_bloom() -> f32 { 0.06 }
@@ -289,7 +296,7 @@ fn d_mist() -> [f32; 2] { [5.0, 25.0] }
 fn d_gi_mode() -> String { "ssgi".into() }
 impl Default for Post {
     fn default() -> Self {
-        Post { bloom: d_bloom(), bloom_threshold: d_bloom_th(), look: d_look(), bounce: d_bounce(), gi: 0.0, gi_mode: d_gi_mode(), reconstruct: false, upscale: false, transparent: false, fog_steps: d_fog_steps(), shadow_res: d_shadow_res(), shadow_layers: d_shadow_layers(), fog_border_dark: false, sky_probes: d_sky_probes(), motion_blur: 0.0, mb_samples: d_mb_samples(), outline: 0.0, outline_px: d_outline_px(), gravity: 1.0, outline_color: [0.0; 3], engine: d_engine(), samples: d_samples(), max_bounces: d_max_bounces(), clamp: d_clamp(), denoise: true, aov: Vec::new(), mist: d_mist(), caustics: false, denoise_passes: d_dn_passes(), noise_threshold: 0.0, time_limit: 0.0 }
+        Post { bloom: d_bloom(), bloom_threshold: d_bloom_th(), look: d_look(), bounce: d_bounce(), gi: 0.0, gi_mode: d_gi_mode(), reconstruct: false, upscale: false, transparent: false, fog_steps: d_fog_steps(), shadow_res: d_shadow_res(), shadow_layers: d_shadow_layers(), fog_border_dark: false, sky_probes: d_sky_probes(), motion_blur: 0.0, mb_samples: d_mb_samples(), outline: 0.0, outline_px: d_outline_px(), outline_boil: 0.0, outline_boil_hold: d_outline_boil_hold(), gravity: 1.0, outline_color: [0.0; 3], engine: d_engine(), samples: d_samples(), max_bounces: d_max_bounces(), clamp: d_clamp(), denoise: true, aov: Vec::new(), mist: d_mist(), caustics: false, denoise_passes: d_dn_passes(), noise_threshold: 0.0, time_limit: 0.0 }
     }
 }
 
@@ -574,13 +581,38 @@ pub enum Kind {
         #[serde(default)]
         seed: u32,
     },
-    /// 3D curve (cubic Bézier / polyline): target of `follow_path` / `clamp_to`
+    /// 3D curve (cubic Bézier / polyline): target of `follow_path` / `clamp_to`, or renderable stroke when
+    /// `radius`, `mat`, `widths`, or `trim` is set
     Curve {
         points: Vec<crate::pathcurve::CurvePtIn>,
         #[serde(default)]
         cyclic: bool,
         #[serde(default = "d_curve_res")]
         resolution: u32,
+        /// normalized arc-length trim `[start, end]` in `[0, 1]` (default `[0.0, 1.0]`)
+        #[serde(default = "d_trim")]
+        trim: [f32; 2],
+        /// smooth variable width points `[t_0_to_1, radius_scale]` interpolated along curve arc length
+        #[serde(default)]
+        widths: Vec<[f32; 2]>,
+        /// tube radius in meters for direct GPU stroke rendering (default None = path-only unless mat/trim/widths is set)
+        #[serde(default)]
+        radius: Option<f32>,
+        /// cross-section sides when rendered as a tube (default 12)
+        #[serde(default = "d_curve_sides")]
+        sides: u32,
+        /// sweep steps along the curve (default auto from points * resolution)
+        #[serde(default)]
+        steps: Option<u32>,
+        /// cap open ends when rendered as a tube (default true)
+        #[serde(default = "d_true")]
+        caps: bool,
+        /// optional miter scale limit at bends
+        #[serde(default)]
+        miter_scale: Option<f32>,
+        /// material name when rendered as a tube
+        #[serde(default)]
+        mat: Option<String>,
     },
     /// deterministic particle system
     Particles(crate::particles::ParticleSpec),
@@ -623,6 +655,8 @@ fn d_max_splats() -> usize { 10_000 }
 fn d_hair_segs() -> u32 { 5 }
 fn yes() -> bool { true }
 fn d_curve_res() -> u32 { 24 }
+fn d_curve_sides() -> u32 { 12 }
+fn d_trim() -> [f32; 2] { [0.0, 1.0] }
 fn d_tsize() -> f32 { 0.2 }
 fn center() -> String { "CENTER".into() }
 fn baseline() -> String { "BOTTOM_BASELINE".into() }
@@ -865,8 +899,39 @@ pub struct Object {
     /// Voronoi fracture into watertight rigid shards + optional breakable fixed joints
     #[serde(default)]
     pub fracture: Option<crate::fracture::FractureSpec>,
+    /// named object variations (switchable via `variation`, `frames.jsonl` `Delta.variation`, or `anim`)
+    #[serde(default)]
+    pub variations: std::collections::BTreeMap<String, VariationSpec>,
+    /// initial active variation name from `variations`
+    #[serde(default)]
+    pub variation: Option<String>,
     #[serde(flatten)]
     pub kind: Kind,
+}
+
+/// Named variant overrides for an object (`Object.variations`): switches transform, material, visibility,
+/// text body, emission, morph weights, or bone poses as one named state.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(deny_unknown_fields)]
+pub struct VariationSpec {
+    #[serde(default)]
+    pub loc: Option<[f32; 3]>,
+    #[serde(default)]
+    pub rot: Option<[f32; 3]>,
+    #[serde(default)]
+    pub scale: Option<[f32; 3]>,
+    #[serde(default)]
+    pub mat: Option<String>,
+    #[serde(default)]
+    pub hide: Option<bool>,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub emit_k: Option<f32>,
+    #[serde(default)]
+    pub morph: Option<std::collections::HashMap<String, f32>>,
+    #[serde(default)]
+    pub bones: Option<std::collections::HashMap<String, BonePose>>,
 }
 
 /// Ray visibility (Cycles: Object Properties > Visibility).
@@ -1154,6 +1219,10 @@ pub struct Delta {
     pub morph: Option<std::collections::HashMap<String, f32>>,
     /// position along the curve (0..1) for the `follow_path` constraint
     pub path_offset: Option<f32>,
+    /// arc-length trim `[start, end]` in `[0, 1]` for `kind: "curve"`
+    pub trim: Option<[f32; 2]>,
+    /// active variation name from `Object.variations` (empty string `""` resets to base state)
+    pub variation: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -1237,6 +1306,14 @@ pub fn finish(sc: &mut Scene, base: Option<&std::path::Path>) -> anyhow::Result<
     if let Some(k) = sc.markers.keys().find(|k| k.is_empty() || k.contains(['+', '-', '@'])) {
         anyhow::bail!("marker \"{k}\": use letters, digits and _ (a + or - after the name is a frame offset)");
     }
+    for o in &sc.objects {
+        if let Some(v) = o.variation.as_deref().filter(|v| !v.is_empty()) {
+            if !o.variations.contains_key(v) {
+                let known: Vec<&str> = o.variations.keys().map(|s| s.as_str()).collect();
+                anyhow::bail!("object \"{}\": unknown variation \"{v}\" (known: {:?})", o.name, known);
+            }
+        }
+    }
     crate::textfx::expand_split(sc, base)
 }
 
@@ -1302,5 +1379,54 @@ mod tests {
             }
             _ => panic!("kind instance"),
         }
+    }
+
+    #[test]
+    fn outline_boil_curve_trim_widths_and_variations_are_read_and_validated() {
+        let s = from_text(
+            r#"{
+                "width": 64, "height": 64,
+                "post": {"outline": 0.08, "outline_boil": 2.0, "outline_boil_hold": 3},
+                "materials": {"ink": {"base": [0.1, 0.1, 0.1]}, "gold": {"base": [1.0, 0.8, 0.2]}},
+                "objects": [
+                    {"name": "stroke", "kind": "curve", "points": [[0,0,0], [1,0,0]],
+                     "radius": 0.03, "trim": [0.1, 0.8], "widths": [[0, 0.2], [0.5, 1.5], [1, 0.2]], "mat": "ink"},
+                    {"name": "prop", "kind": "mesh", "mesh": {"prim": "box", "size": [1,1,1]}, "mat": "ink",
+                     "variation": "lit",
+                     "variations": {
+                         "lit": {"mat": "gold", "scale": [1.2, 1.2, 1.2], "emit_k": 2.0},
+                         "hidden": {"hide": true}
+                     }}
+                ]
+            }"#,
+            None,
+        )
+        .unwrap();
+        assert_eq!(s.post.outline_boil, 2.0);
+        assert_eq!(s.post.outline_boil_hold, 3);
+        match &s.objects[0].kind {
+            Kind::Curve { trim, widths, radius, mat, .. } => {
+                assert_eq!(*trim, [0.1, 0.8]);
+                assert_eq!(widths.len(), 3);
+                assert_eq!(*radius, Some(0.03));
+                assert_eq!(mat.as_deref(), Some("ink"));
+            }
+            _ => panic!("expected curve"),
+        }
+        assert_eq!(s.objects[1].variation.as_deref(), Some("lit"));
+        assert_eq!(s.objects[1].variations["lit"].mat.as_deref(), Some("gold"));
+        assert_eq!(s.objects[1].variations["hidden"].hide, Some(true));
+
+        // Unknown initial variation is a load error
+        let bad = from_text(
+            r#"{"width": 64, "height": 64, "objects": [{"name": "p", "kind": "empty", "variation": "missing", "variations": {"a": {}}}]}"#,
+            None,
+        );
+        assert!(bad.unwrap_err().to_string().contains("unknown variation"));
+
+        // Delta parses trim and variation
+        let f: Frame = serde_json::from_str(r#"{"f": 5, "set": {"0": {"trim": [0.0, 0.5]}, "1": {"variation": "hidden"}}}"#).unwrap();
+        assert_eq!(f.set["0"].trim, Some([0.0, 0.5]));
+        assert_eq!(f.set["1"].variation.as_deref(), Some("hidden"));
     }
 }

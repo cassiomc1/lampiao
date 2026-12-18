@@ -704,6 +704,28 @@ same result. Active bodies ignore `loc`/`rot` from frames (unless `follow` uses 
 
 GLB: Y-up is converted to Z-up; to "rest on the floor at height H", use a parent `empty` with `scale` and `loc`.
 
+### Weather, Sky Ephemeris & Clouds, Rain-Skin, Lightning, Precipitation & Weather Audio
+
+All weather systems are 100% procedural, deterministic by `seed`, and require zero external assets (adapted to Lampião's +Z-up convention from AllWeatherJS, MIT):
+
+* **Solar ephemeris & procedural sky clouds (`world.sky`)**:
+  * Optional `hour` (0..24 local solar time), `day` (1..365, default 225), `latitude` (-90..90°, default 39), and `north` (degrees clockwise, default 0) compute physical sun direction automatically (overriding `sun_elevation`/`sun_rotation`).
+  * Optional `clouds`: `{"coverage": 0.65, "seed": 1, "flow": [0,0,0], "base_height": 380, "depth": 478, "rainfall": 0, "snowfall": 0, "rainbow": 0, "cirrus": 0.35, "steps": 20, "flash_pos": [x,y,z], "flash_charge": 0, "flash_return": 0, "flash_afterglow": 0}` composites Nubis-style volumetric clouds, 3-lobe scattering, high cirrus ice veil, lunar disc, primary rainbow (~42° antisolar), and internal cloud lightning glow directly into the HDR sky map (works in both `raster` and `path` via IBL and 2D CDF).
+* **Analytic exponential aerial perspective (`world.air`)**:
+  * `{"base": 0, "aerosol": 0.00018, "low": 0.004, "low_height": 38, "aerosol_height": 1350, "horizon": [0.42, 0.56, 0.78], "wet_ext": 0}` applies closed-form O(1) exponential distance/altitude haze in both `raster` (`fog.wgsl`) and `path` (`pt.wgsl`), complementing local volumetric `kind: "fog"` boxes.
+* **Dielectric wet film & capillary microdroplets (`Material.rain_skin`)**:
+  * `rain_skin` (0..1) darkens porous surfaces, adds a smooth dielectric water coat, and renders anti-aliased procedural microdroplets with curved bead normals and distance LOD in both engines. `rain_skin_scale` (default 1.0) sets metres per UV unit; `weather_wet` (0..1) lets `world.weather` moisture modulate `rain_skin` dynamically; `frames.jsonl` `mat.<name>.rain_skin` animates it per frame.
+* **Procedural branching lightning (`kind: "lightning"`)**:
+  * `{"kind": "lightning", "from": [x,y,z], "to": [x,y,z], "height": 60, "seed": 1, "strike_id": 0, "radius": 0.08, "time_start": 0.1, "strength": 1.0, "color": [0.72, 0.84, 1.0], "emit": 45, "light_energy": 60000, "max_segments": 600}`. Generates a 4-level midpoint-displacement branching channel with stepped-leader progression (`0.116 s`), multi-return-stroke flicker, cloud afterglow, and optional dynamic flash point light.
+* **Precipitation v2 (`kind: "precipitation"`)**:
+  * `{"kind": "precipitation", "rain": 0.8, "snow": 0.0, "wind": [3.0, -1.0], "gust": 1.0, "seed": 1, "quality": "low"|"medium"|"high", "radius": 14, "above": 10, "below": 6, "exposure": 0.015, "drop_diameters": [0.001, 0.0035], "wetness": 0.8, "collide": true, "splashes": true}`. Camera-anchored toroidal volume with Atlas et al. fall speeds, shutter-aligned streaks, fluttering snowflakes, and XY-BVH collision against scene roofs and ground (hides drops under roofs and spawns ground splash rings).
+* **Unified weather & storm front (`world.weather`)**:
+  * `{"preset": "clear"|"fair"|"cloudy"|"drizzle"|"rain"|"storm"|"snow", "seed": 1, "hour": 17.67, "day": 225, "latitude": 39, "north": 0, "season": 0..3, "direction": 249, "time_scale": 0, "clouds": .., "wind_speed": .., "rain": .., "snow": .., "fog": .., "storm": .., "rainbow": .., "drive_sky": true, "drive_air": true, "auto_precip": true, "auto_lightning": true, "auto_audio": false, "audio_shelter": 0, "audio_volume": 0.85, "storm_front": {"duration": 30, "direction": 217, "seed": 1, "origin": [0, 0], "span": 3300, "start": 0, "flashes": true}}`.
+  * Synchronizes sky/clouds, aerial perspective, `weather_wet` materials, `kind: "grass"` wind sway, precipitation, lightning flashes, and optional 48 kHz stereo weather+thunder audio from a single seed.
+* **Procedural stereo weather & thunder audio (`lampiao sfx` & `audio` tracks)**:
+  * New stereo SFX presets: `rain`, `rain_roof`, `wind`, `snow`, `storm`, `thunder`, `thunder_near`, `thunder_far` (`lampiao sfx thunder --duration 5 --out thunder.wav`).
+  * `audio` tracks accept `"weather": {"preset": "storm", "rain": 0.9, "wind": 0.7, "shelter": 0.5, "drips": null, "gutter": null, "season": 2, "wind_pan": -0.3, "gust": 0.6, "thunder": [{"at": 0.5, "distance": 686, "pan": -0.4, "strength": 0.95}]}` with physical speed-of-sound delay (`distance / 343`), distance air absorption, 8 stereo valley reflections, and automatic weather-bed ducking.
+
 ## frames.jsonl
 
 One line per frame. Everything that changes **persists** in following frames.

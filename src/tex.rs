@@ -129,9 +129,14 @@ pub fn nishita_sky(sky: &crate::scene::Sky) -> (u32, u32, Vec<[f32; 3]>) {
     let beta_o = [0.650e-6 * ozone, 1.881e-6 * ozone, 0.085e-6 * ozone];
     let g_mie = 0.76f32;
 
-    let elev = sky.sun_elevation.clamp(-0.15, std::f32::consts::FRAC_PI_2);
-    let az = sky.sun_rotation;
-    let sun_dir = [elev.cos() * az.cos(), elev.cos() * az.sin(), elev.sin()];
+    let (elev, sun_dir) = if let Some(hour) = sky.hour {
+        let d = crate::weather::sun_direction(hour, sky.day, sky.latitude, sky.north);
+        (d.z.clamp(-1.0, 1.0).asin(), [d.x, d.y, d.z])
+    } else {
+        let elev = sky.sun_elevation.clamp(-0.15, std::f32::consts::FRAC_PI_2);
+        let az = sky.sun_rotation;
+        (elev, [elev.cos() * az.cos(), elev.cos() * az.sin(), elev.sin()])
+    };
     let obs_r = RE + sky.altitude.clamp(0.0, 59_000.0);
     let obs = [0.0f32, 0.0, obs_r];
 
@@ -256,7 +261,18 @@ pub fn nishita_sky(sky: &crate::scene::Sky) -> (u32, u32, Vec<[f32; 3]>) {
             let phi = -(u - 0.5) * std::f32::consts::TAU;
             let d = [ct * phi.cos(), ct * phi.sin(), st];
             px[(y * w + x) as usize] = if st >= 0.0 {
-                eval_sky(d)
+                let clear = eval_sky(d);
+                if let Some(ref cl) = sky.clouds {
+                    crate::weather::shade_sky_clouds(
+                        clear,
+                        glam::Vec3::from(d),
+                        glam::Vec3::from(sun_dir),
+                        cl,
+                        sky.altitude,
+                    )
+                } else {
+                    clear
+                }
             } else {
                 let k = (1.0 + st * 0.6).max(0.25);
                 [ground_base[0] * k, ground_base[1] * k, ground_base[2] * k]

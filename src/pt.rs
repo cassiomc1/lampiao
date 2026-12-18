@@ -93,6 +93,10 @@ pub struct PtU {
     pub fogs: [FogU; MAX_FOGS],
     /// camera projection: x = 0 perspective, 1 equirectangular, 2 fisheye (y = half fov, rad)
     pub proj: [f32; 4],
+    /// analytic exponential aerial perspective: [base_z, aerosol_ext, low_ext, low_scale_h]
+    pub air0: [f32; 4],
+    /// analytic exponential aerial perspective: [horizon_r, horizon_g, horizon_b, aerosol_scale_h]
+    pub air1: [f32; 4],
 }
 
 /// Keep the primary rays and the pixel-center passes on the same projection.
@@ -525,22 +529,31 @@ pub struct PtFrame<'a> {
     /// fog/volume boxes visible in this frame
     pub n_fogs: u32,
     pub fogs: [FogU; MAX_FOGS],
+    /// analytic exponential aerial perspective uniforms
+    pub air0: [f32; 4],
+    pub air1: [f32; 4],
     pub lights: &'a [LightU],
     pub mats: &'a [MatU],
     pub env_view: &'a wgpu::TextureView,
 }
 
 /// Path tracer shader: pt.wgsl + node library + material graphs (generated).
+#[allow(dead_code)]
 pub fn pt_src(graphs: &str) -> String {
-    format!("{}\n{}\n{graphs}", include_str!("shaders/pt.wgsl"), crate::nodes::LIB)
+    pt_src_opts(graphs, true)
+}
+
+pub fn pt_src_opts(graphs: &str, rain_skin: bool) -> String {
+    let flag = if rain_skin { "const PT_RAIN_SKIN: bool = true;" } else { "const PT_RAIN_SKIN: bool = false;" };
+    format!("{flag}\n{}\n{}\n{graphs}", include_str!("shaders/pt.wgsl"), crate::nodes::LIB)
 }
 
 impl Pt {
-    pub fn new(gpu: &Gpu, imgs: &[[Option<std::rc::Rc<Img>>; 3]], graphs: &str, n_ngp: usize, env_cdf_data: &[f32]) -> anyhow::Result<Pt> {
+    pub fn new(gpu: &Gpu, imgs: &[[Option<std::rc::Rc<Img>>; 3]], graphs: &str, n_ngp: usize, env_cdf_data: &[f32], rain_skin: bool) -> anyhow::Result<Pt> {
         let dev = &gpu.dev;
         let have = dev.limits().max_storage_buffers_per_shader_stage;
         anyhow::ensure!(have >= 13, "path tracer/passes need 13 storage buffers per stage; this GPU has {have}");
-        let sm = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pt"), source: wgpu::ShaderSource::Wgsl(pt_src(graphs).into()) });
+        let sm = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("pt"), source: wgpu::ShaderSource::Wgsl(pt_src_opts(graphs, rain_skin).into()) });
         let cs = wgpu::ShaderStages::COMPUTE;
         let st = |b: u32, ro: bool| wgpu::BindGroupLayoutEntry {
             binding: b,
@@ -711,6 +724,16 @@ impl Pt {
         Ok(Pt { pipe_trace, pipe_resolve, pipe_dn, pipe_aov, pipe_aov_pano, dummy_out, dn_bgl, bufs: None, bgl, u_buf, pass_buf, pass_bind, pass_cap, nodes: None, tpos: None, tdel: None, ngp, env_cdf, em_tris: None, n_em: 0, tatt: None, n_nodes: 0, n_tris: 0, geo_sig: 0, lights, mats: None, tex_views, layers, accum: None, sampler, pass_bgl })
     }
 
+    /// Replaces the 2D environment CDF buffer when dynamic sky/weather updates `env_tex`.
+    pub fn update_env_cdf(&mut self, gpu: &Gpu, env_cdf_data: &[f32]) {
+        let cdf_slice = if env_cdf_data.len() >= 4 { env_cdf_data } else { &[0.0f32; 4] };
+        self.env_cdf = gpu.dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("pt_env_cdf"),
+            contents: bytemuck::cast_slice(cdf_slice),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+    }
+
     /// Uploads the geometry (if it changed since the last frame, by the `sig` signature).
     pub fn set_geometry(&mut self, gpu: &Gpu, sig: u64, mats: &[MatU], tris: impl FnOnce() -> Vec<Tri>) -> (u32, f32) {
         if sig == self.geo_sig && self.nodes.is_some() {
@@ -840,6 +863,8 @@ impl Pt {
             ink: f.ink,
             fogs: f.fogs,
             proj: projection_uniform(f.proj, f.fov),
+            air0: f.air0,
+            air1: f.air1,
         };
         let mut u = u;
         if let Some((e0, g0, dur)) = f.mb {

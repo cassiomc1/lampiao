@@ -128,6 +128,10 @@ fn fs(i: FsOut) -> @location(0) vec4f {
         col = select(sky(ray_at(i.uv, d).rd), fr.cam_bg.rgb, fr.cam_bg.w > 0.5);
     } else {
         col = textureLoad(t_color, pc, 0).rgb;
+        if (fr.air0.y > 0.0 || fr.air0.z > 0.0) {
+            let r = ray_at(i.uv, d);
+            col = apply_air(col, r.ro, r.ro + r.rd * r.tmax);
+        }
     }
     let fg = textureSampleLevel(t_fog, screen_smp, i.uv, 0.0);
     // transparent film: the background goes out with alpha 0 (the PNG can be composited on top)

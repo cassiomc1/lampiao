@@ -223,6 +223,9 @@ pub struct AudioTrack {
     /// synthesized sound effect preset (`lampiao sfx list`), with `seed` and `pitch`
     #[serde(default)]
     pub sfx: Option<String>,
+    /// procedural stereo weather bed and/or thunder discharges (48 kHz, zero samples)
+    #[serde(default)]
+    pub weather: Option<crate::weather_audio::WeatherAudioTrack>,
     #[serde(default)]
     pub seed: u32,
     #[serde(default = "d_one")]
@@ -345,9 +348,34 @@ pub fn mix_audio(tracks: &[AudioTrack], total_sec: f32, base_dir: &Path, out_wav
                 mix[dst][0] += s * gl;
                 mix[dst][1] += s * gr;
             }
+        } else if let Some(ref wspec) = tr.weather {
+            let dur = tr.duration.unwrap_or(total_sec - tr.start).max(0.0);
+            let stereo = crate::weather_audio::render_track(wspec, dur, tr.seed);
+            let len = stereo.len();
+            for (k, &[sl, sr_v]) in stereo.iter().enumerate() {
+                let dst = start_s + k;
+                if dst >= n_out { break; }
+                let t = k as f32 / sr as f32;
+                let mut env = 1.0;
+                if tr.fade_in > 0.0 { env *= (t / tr.fade_in).clamp(0.0, 1.0); }
+                if tr.fade_out > 0.0 { env *= ((dur - t) / tr.fade_out).clamp(0.0, 1.0); }
+                let gain_l = if pan.abs() < 1e-4 { tr.volume } else { gl };
+                let gain_r = if pan.abs() < 1e-4 { tr.volume } else { gr };
+                mix[dst][0] += sl * env * gain_l;
+                mix[dst][1] += sr_v * env * gain_r;
+            }
+            let _ = len;
         } else if tr.path.is_some() || tr.sfx.is_some() {
             let (in_sr, ch, raw) = match (&tr.sfx, &tr.path) {
-                (Some(name), _) => (crate::sfx::SAMPLE_RATE, 1u16, crate::sfx::render(name, tr.seed, tr.pitch)?),
+                (Some(name), _) => {
+                    if crate::weather_audio::sfx_preset(name).is_some() {
+                        let st = crate::sfx::render_stereo(name, tr.seed, tr.pitch, tr.duration)?;
+                        let flat: Vec<f32> = st.into_iter().flat_map(|s| s).collect();
+                        (crate::sfx::SAMPLE_RATE, 2u16, flat)
+                    } else {
+                        (crate::sfx::SAMPLE_RATE, 1u16, crate::sfx::render(name, tr.seed, tr.pitch)?)
+                    }
+                }
                 (None, Some(p)) => {
                     let full = if Path::new(p).is_absolute() { Path::new(p).to_path_buf() } else { base_dir.join(p) };
                     read_wav_pcm16(&full)?
@@ -358,6 +386,7 @@ pub fn mix_audio(tracks: &[AudioTrack], total_sec: f32, base_dir: &Path, out_wav
             let dur = tr.duration.unwrap_or(in_frames as f32 / in_sr as f32);
             let len = (dur * sr as f32).round() as usize;
             let ratio = in_sr as f32 / sr as f32;
+            let is_stereo_weather = tr.sfx.as_deref().is_some_and(|n| crate::weather_audio::sfx_preset(n).is_some());
             for k in 0..len {
                 let dst = start_s + k;
                 if dst >= n_out { break; }
@@ -369,11 +398,12 @@ pub fn mix_audio(tracks: &[AudioTrack], total_sec: f32, base_dir: &Path, out_wav
                 if tr.fade_out > 0.0 { env *= ((dur - t) / tr.fade_out).clamp(0.0, 1.0); }
                 let l = raw[src_f * ch as usize] * env;
                 let r = if ch >= 2 { raw[src_f * ch as usize + 1] * env } else { l };
-                mix[dst][0] += l * gl;
-                mix[dst][1] += r * gr;
+                let (kl, kr) = if is_stereo_weather && pan.abs() < 1e-4 { (tr.volume, tr.volume) } else { (gl, gr) };
+                mix[dst][0] += l * kl;
+                mix[dst][1] += r * kr;
             }
         } else {
-            bail!("audio: a track needs \"path\", \"tone_hz\" or \"sfx\"");
+            bail!("audio: a track needs \"path\", \"tone_hz\", \"sfx\" or \"weather\"");
         }
     }
     write_wav_stereo(out_wav, sr, &mix)
@@ -468,7 +498,7 @@ mod tests {
         assert!(&b[0..4] == b"RIFF" && &b[8..12] == b"AVI ");
 
         let wav = dir.join("mix.wav");
-        let tr = AudioTrack { path: None, tone_hz: Some(440.0), sfx: None, seed: 0, pitch: 1.0, start: 0.0, duration: Some(0.2), volume: 0.5, pan: 0.0, fade_in: 0.02, fade_out: 0.02 };
+        let tr = AudioTrack { path: None, tone_hz: Some(440.0), sfx: None, weather: None, seed: 0, pitch: 1.0, start: 0.0, duration: Some(0.2), volume: 0.5, pan: 0.0, fade_in: 0.02, fade_out: 0.02 };
         mix_audio(&[tr], 0.25, &dir, &wav).unwrap();
         let (sr, ch, s) = read_wav_pcm16(&wav).unwrap();
         assert_eq!((sr, ch), (48000, 2));
@@ -498,7 +528,7 @@ mod tests {
         }
         vw.finish().unwrap();
         let wav = dir.join("audio.wav");
-        let tr = AudioTrack { path: None, tone_hz: Some(440.0), sfx: None, seed: 0, pitch: 1.0, start: 0.0, duration: Some(0.25), volume: 0.5, pan: 0.0, fade_in: 0.02, fade_out: 0.02 };
+        let tr = AudioTrack { path: None, tone_hz: Some(440.0), sfx: None, weather: None, seed: 0, pitch: 1.0, start: 0.0, duration: Some(0.25), volume: 0.5, pan: 0.0, fade_in: 0.02, fade_out: 0.02 };
         mix_audio(&[tr], 0.25, &dir, &wav).unwrap();
         assert!(mux_audio_mp4(mp4.to_str().unwrap(), &wav).unwrap());
         let b = std::fs::read(&mp4).unwrap();

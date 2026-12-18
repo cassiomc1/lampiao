@@ -316,6 +316,7 @@ pub struct FxU {
     pub dof: [f32; 4],
     pub ink: [f32; 4],
     pub res: [f32; 4],
+    pub boil: [f32; 4],
 }
 
 struct Targets {
@@ -1614,9 +1615,15 @@ mod tests {
             format!("{}\n{}", include_str!("shaders/common.wgsl"), include_str!("shaders/gi.wgsl")),
             include_str!("shaders/gi_add.wgsl").to_string(),
             include_str!("shaders/shadow.wgsl").to_string(),
+            include_str!("shaders/fx.wgsl").to_string(),
         ] {
             validate_shader(&src);
         }
+        let fx_mod = validate_shader(include_str!("shaders/fx.wgsl"));
+        let fx_h = fx_mod.types.iter().find(|(_, t)| t.name.as_deref() == Some("Fx")).expect("Fx").0;
+        let mut fx_layouter = naga::proc::Layouter::default();
+        fx_layouter.update(fx_mod.to_ctx()).unwrap();
+        assert_eq!(fx_layouter[fx_h].size as usize, std::mem::size_of::<FxU>(), "fx.wgsl: struct Fx size mismatch with FxU");
         let module = validate_shader(&main_src(&crate::nodes::empty()));
         let frame = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("Frame")).expect("Frame").1;
         let naga::TypeInner::Struct { members, .. } = &frame.inner else { panic!("Frame is a struct") };

@@ -9,6 +9,70 @@ use crate::mesh::Mesh;
 use glam::{Quat, Vec2, Vec3};
 use std::collections::{HashMap, HashSet};
 
+/// Smoothly evaluates variable width points `[t_0_to_1, radius_scale]` along normalized arc length `t` in `[0, 1]`
+/// using monotone cubic Hermite (Fritsch–Carlson) interpolation so widths never overshoot or dip negative.
+/// Returns `1.0` when `widths` is empty.
+pub fn eval_widths(widths: &[[f32; 2]], t: f32) -> f32 {
+    if widths.is_empty() {
+        return 1.0;
+    }
+    let t = t.clamp(0.0, 1.0);
+    if widths.len() == 1 {
+        return widths[0][1].max(0.0);
+    }
+    let mut pts: Vec<[f32; 2]> = widths.to_vec();
+    pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    // Deduplicate identical t positions (keep last value at that t)
+    let mut clean: Vec<[f32; 2]> = Vec::with_capacity(pts.len());
+    for p in pts {
+        if let Some(last) = clean.last_mut() {
+            if (p[0] - last[0]).abs() < 1e-6 {
+                last[1] = p[1];
+                continue;
+            }
+        }
+        clean.push(p);
+    }
+    if clean.len() == 1 || t <= clean[0][0] {
+        return clean[0][1].max(0.0);
+    }
+    let n = clean.len();
+    if t >= clean[n - 1][0] {
+        return clean[n - 1][1].max(0.0);
+    }
+    let d: Vec<f32> = (0..n - 1).map(|i| (clean[i + 1][1] - clean[i][1]) / (clean[i + 1][0] - clean[i][0])).collect();
+    let mut m = vec![0.0f32; n];
+    m[0] = d[0];
+    m[n - 1] = d[n - 2];
+    for i in 1..n - 1 {
+        m[i] = if d[i - 1] * d[i] <= 0.0 { 0.0 } else { 0.5 * (d[i - 1] + d[i]) };
+    }
+    for i in 0..n - 1 {
+        if d[i].abs() < 1e-9 {
+            m[i] = 0.0;
+            m[i + 1] = 0.0;
+            continue;
+        }
+        let (a, b) = (m[i] / d[i], m[i + 1] / d[i]);
+        let s = a * a + b * b;
+        if s > 9.0 {
+            let k = 3.0 / s.sqrt();
+            m[i] = k * a * d[i];
+            m[i + 1] = k * b * d[i];
+        }
+    }
+    let i = clean.partition_point(|p| p[0] <= t).clamp(1, n - 1) - 1;
+    let h = (clean[i + 1][0] - clean[i][0]).max(1e-7);
+    let u = ((t - clean[i][0]) / h).clamp(0.0, 1.0);
+    let u2 = u * u;
+    let u3 = u2 * u;
+    let y = (2.0 * u3 - 3.0 * u2 + 1.0) * clean[i][1]
+        + (u3 - 2.0 * u2 + u) * h * m[i]
+        + (-2.0 * u3 + 3.0 * u2) * clean[i + 1][1]
+        + (u3 - u2) * h * m[i + 1];
+    y.max(0.0)
+}
+
 /// The graph's edges: the faces' edges, or the vertex chain when there are no faces (sorted, unique).
 pub fn graph_edges(m: &Mesh) -> Vec<(usize, usize)> {
     let mut edges: HashSet<(usize, usize)> = HashSet::new();
@@ -545,5 +609,24 @@ mod tests {
         // the tip at x = 1 tapers to 0.05
         let tip: f32 = t.pos.iter().filter(|p| (p.x - 1.0).abs() < 1e-4).map(|p| Vec2::new(p.y, p.z).length()).fold(0.0, f32::max);
         assert!((tip - 0.05).abs() < 1e-3, "{tip}");
+    }
+
+    #[test]
+    fn eval_widths_interpolates_smoothly_without_overshoot() {
+        assert_eq!(eval_widths(&[], 0.5), 1.0);
+        let w = [[0.0, 0.2], [0.5, 2.0], [1.0, 0.2]];
+        assert!((eval_widths(&w, 0.0) - 0.2).abs() < 1e-5);
+        assert!((eval_widths(&w, 0.5) - 2.0).abs() < 1e-5);
+        assert!((eval_widths(&w, 1.0) - 0.2).abs() < 1e-5);
+        let q = eval_widths(&w, 0.25);
+        assert!(q > 0.2 && q < 2.0, "quarter={q}");
+        // Unsorted points produce the same result and never overshoot the peak
+        let unsorted = [[1.0, 0.2], [0.0, 0.2], [0.5, 2.0]];
+        for k in 0..=40 {
+            let t = k as f32 / 40.0;
+            let v = eval_widths(&unsorted, t);
+            assert!((v - eval_widths(&w, t)).abs() < 1e-5);
+            assert!(v >= 0.2 - 1e-5 && v <= 2.0 + 1e-5, "t={t} v={v}");
+        }
     }
 }

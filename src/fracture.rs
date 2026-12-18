@@ -682,6 +682,7 @@ pub fn expand_fractures(sc: &mut crate::scene::Scene, base_dir: &std::path::Path
                 scale: [1.0, 1.0, 1.0],
                 hide: false,
                 rigid: Some(body),
+                fabric: None,
                 vis: orig.vis.clone(),
                 light_group: orig.light_group.clone(),
                 constraints: Vec::new(),

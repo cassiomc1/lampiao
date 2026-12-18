@@ -119,6 +119,7 @@ pub struct World {
     order: Vec<usize>,
     curves: Vec<Option<crate::pathcurve::PathCurve>>,
     curve_jobs: Vec<CurveJob>,
+    fabrics: Vec<(usize, usize, usize, crate::fabric::State)>,
     drivers: Vec<crate::drivers::Driver>,
     rend: Vec<Rend>,
     batches: Vec<Batch>,
@@ -778,6 +779,7 @@ impl World {
         let mut flame_obj = vec![false; n];
         let mut dyn_mesh_cache: HashMap<String, usize> = HashMap::new();
         let mut skin_jobs: Vec<SkinJob> = Vec::new();
+        let mut fabrics = Vec::new();
         let mut curve_jobs: Vec<CurveJob> = Vec::new();
         let mut skinned_parts: Vec<Src> = Vec::new();
         // local mesh (in rest position) of the objects used by `kind: "instance"`
@@ -882,8 +884,13 @@ impl World {
                     let md = Rc::new(crate::mesh::debug_roundtrip(geom::make_grass(*size, *count, *length, *radius, *seed + i as u32)));
                     parts.push((md, mid(mat), format!("grass{i}")));
                 }
-                Kind::Hair { size, count, length, radius, segments, curl, droop, mat, seed } => {
-                    let md = Rc::new(geom::make_hair(*size, *count, *length, *radius, *segments, *curl, *droop, *seed + i as u32));
+                Kind::Hair { size, count, length, radius, segments, curl, droop, mat, seed, guides, flatness, twist, guide_normal } => {
+                    let md = Rc::new(if guides.is_empty() {
+                        geom::make_hair(*size, *count, *length, *radius, *segments, *curl, *droop, seed.wrapping_add(i as u32))
+                    } else {
+                        crate::groom::locks(guides, *segments, *flatness, *twist, *guide_normal)
+                    });
+                    if !guides.is_empty() && md.v.is_empty() { anyhow::bail!("hair {i}: expected a guide with two distinct points"); }
                     parts.push((md, mid(mat), format!("hair{i}")));
                 }
                 Kind::Splat { path, splats, style, scale_mult, max_splats, mat } => {
@@ -1208,6 +1215,16 @@ impl World {
                 }
                 _ => {}
             }
+            if let Some(spec) = &o.fabric {
+                anyhow::ensure!(matches!(o.kind, Kind::Mesh { .. }) && parts.len()==1 && !used_src[i], "fabric requires a single non-instanced mesh");
+                let (md, mat, _) = &parts[0];
+                anyhow::ensure!(spec.capsules.iter().all(|c| c.object<n), "fabric collider object out of range");
+                let sim = crate::fabric::State::new((**md).clone(), spec.clone())?;
+                let mesh = push_mesh(md, &mut all_v, &mut all_i, &mut meshes);
+                fabrics.push((i, mesh, *mat, sim));
+                rend[i] = Rend::Dyn(vec![Src { mesh, mat:*mat }]);
+                continue;
+            }
             if used_src[i] && !parts.is_empty() {
                 proto[i] = Some(parts.iter().map(|(md, m, _)| (md.clone(), *m)).collect());
             }
@@ -1365,6 +1382,7 @@ impl World {
             order,
             curves,
             curve_jobs,
+            fabrics,
             drivers,
             rend,
             batches,
@@ -1601,6 +1619,8 @@ impl World {
                     v.push((Rc::new(MeshData { v: vs, i: j.glb.prims[j.prim].0.i.clone() }), mat));
                 }
                 parts = v;
+            } else if let Some((_, _, mat, sim)) = self.fabrics.iter().find(|j| j.0==i) {
+                parts = vec![(Rc::new(sim.mesh.clone()), s.mat_override.unwrap_or(*mat))];
             } else if let Some(cj) = self.curve_jobs.iter().find(|j| j.obj == i) {
                 if s.trim[1] > s.trim[0] + 1e-6 {
                     if let Some(c) = self.curves[i].as_ref() {
@@ -1784,6 +1804,28 @@ impl World {
                 m = crate::constraints::apply_constraints(m, &self.sc.objects[i].constraints, &self.world, &self.curves, self.st[i].path_offset);
             }
             self.world[i] = m;
+        }
+        // Integrate skipped frames too. A fresh World starts each shot at rest.
+        for (i, mesh, _, sim) in &mut self.fabrics {
+            sim.colliders(self.world[*i], &self.world);
+            sim.advance(f.t.unwrap_or(f.f as f32 / self.sc.fps), self.world[*i]);
+            if !render { continue; }
+            let v = &sim.mesh.v;
+            let m = &mut self.meshes[*mesh];
+            let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            for x in v {
+                lo = lo.min(Vec3::from(x.pos));
+                hi = hi.max(Vec3::from(x.pos));
+            }
+            m.lo = lo;
+            m.hi = hi;
+            m.center = (lo + hi) * 0.5;
+            self.gpu.write_verts(m.base as u32, v);
+            if !self.cpu_v.is_empty() {
+                let a = m.base as usize;
+                self.cpu_v[a..a+v.len()].copy_from_slice(v);
+            }
+            self.skin_ver += 1;
         }
         // visibility signature: a set change = a cut (no blur between shots)
         let mut sig: u64 = 1469598103934665603;

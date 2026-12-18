@@ -114,6 +114,14 @@ fn local_aabb_object(obj: &crate::scene::Object, base_dir: &Path) -> (Vec3, Vec3
         Kind::Grass { size, length, .. } => {
             (Vec3::new(-size[0] * 0.5, -size[1] * 0.5, 0.0), Vec3::new(size[0] * 0.5, size[1] * 0.5, *length))
         }
+        Kind::Hair { guides, segments, flatness, twist, guide_normal, .. } if !guides.is_empty() => {
+            let mesh = crate::groom::locks(guides, *segments, *flatness, *twist, *guide_normal);
+            let Some(first) = mesh.v.first() else { return (Vec3::ZERO, Vec3::ZERO) };
+            let anchor = Vec3::from(first.pos);
+            mesh.v.iter().fold((anchor, anchor), |(lo, hi), v| {
+                (lo.min(v.pos.into()), hi.max(v.pos.into()))
+            })
+        }
         Kind::Hair { size, length, .. } => {
             (Vec3::new(-size[0] * 0.5, -size[1] * 0.5, 0.0), Vec3::new(size[0] * 0.5, size[1] * 0.5, *length))
         }

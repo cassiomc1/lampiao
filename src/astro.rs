@@ -4,8 +4,6 @@
 //! Based on VSOP87 planetary theory (Bretagnon & Francou 1988) and
 //! ELP lunar theory (Chapront-Touze & Chapront 1988). Compact truncated
 //! adaptation for real-time rendering.
-//!
-//! From PhysicalAtmosphere2 addon (GPL-3.0-or-later).
 
 use std::f64::consts::PI;
 

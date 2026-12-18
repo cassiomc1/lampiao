@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 //! Mesh analysis and processing algorithms.
 //!
-//! From Smartremesh3 addon (GPL-3.0-or-later).
-//! Pure numpy-based algorithms ported to Rust for mesh analysis,
+//! Pure Rust algorithms for mesh analysis,
 //! feature detection, and field-guided processing.
 
 use glam::Vec3;

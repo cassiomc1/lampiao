@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 //! Color science: CIE 1931 standard observer, spectral conversions.
-//!
-//! From PhysicalAtmosphere2 addon (GPL-3.0-or-later).
 
 /// Maximum luminous efficacy (lm/W) at 555 nm.
 pub const MAX_LUMINOUS_EFFICACY: f64 = 683.002;
@@ -14,7 +12,6 @@ pub const CIE1931_2DEG_END_NM: f64 = 830.0;
 
 /// CIE 1931 2-degree XYZ color matching functions at 1 nm resolution.
 /// Each entry is (x̄, ȳ, z̄) for wavelengths 360-830 nm.
-/// Data from PhysicalAtmosphere2 cie1931.py.
 /// Note: This is a truncated table (93 entries from 360-452 nm).
 /// For full spectral accuracy, use the complete 471-entry table.
 static CIE1931_2DEG_XYZ: [(f64, f64, f64); 93] = [

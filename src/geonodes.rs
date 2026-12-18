@@ -272,26 +272,198 @@ fn distribute_points(m: &Mesh, count: u32, seed: u32, min_dist: f32) -> PointClo
 /// Blender 5.3's miter scale: at bends the section is stretched along the bisector by the factor
 /// `min(sqrt(2/(1+cos_turn)), limit)` (`curve_to_mesh_convert.cc`), which keeps the tube thickness visually
 /// constant; without it, the behavior is the previous one (pure circular section).
+#[allow(dead_code)]
 fn curve_to_mesh(curve: &PathCurve, radius: f32, sides: u32, steps: u32, caps: bool, miter_limit: Option<f32>) -> Mesh {
+    curve_to_mesh_opts(curve, radius, sides, steps, caps, miter_limit, [0.0, 1.0], &[])
+}
+
+/// Sweeps a circular profile along `curve` with optional arc-length `trim: [start, end]` (default `[0.0, 1.0]`)
+/// and smooth variable width points `widths: [[t_0_to_1, radius_scale], ...]`.
+/// When `trim == [0.0, 1.0]` and `widths.is_empty()`, produces identical geometry to `curve_to_mesh`.
+pub fn curve_to_mesh_opts(
+    curve: &PathCurve,
+    radius: f32,
+    sides: u32,
+    steps: u32,
+    caps: bool,
+    miter_limit: Option<f32>,
+    trim: [f32; 2],
+    widths: &[[f32; 2]],
+) -> Mesh {
+    curve_to_mesh_impl(curve, radius, sides, steps, caps, miter_limit, trim, widths, false)
+}
+
+/// Fixed-topology `MeshData` builder for per-frame GPU vertex buffer updates on animated trimmed curves:
+/// always emits the exact same vertex count and index buffer regardless of `trim` or `curve.cyclic`.
+pub fn curve_to_meshdata_fixed(
+    curve: &PathCurve,
+    radius: f32,
+    sides: u32,
+    steps: u32,
+    caps: bool,
+    miter_limit: Option<f32>,
+    trim: [f32; 2],
+    widths: &[[f32; 2]],
+) -> crate::geom::MeshData {
+    use crate::geom::{MeshData, Vertex};
     let sides = sides.clamp(3, 64) as usize;
     let steps = steps.clamp(2, 256) as usize;
-    let mut out = Mesh::default();
-    let rings = if curve.cyclic { steps } else { steps + 1 };
-    let du = 1.0 / steps as f32;
-    for r in 0..rings {
-        let u = r as f32 / steps as f32;
+    let t0 = trim[0].clamp(0.0, 1.0);
+    let t1 = trim[1].clamp(0.0, 1.0);
+    let empty_trim = t1 <= t0 + 1e-6;
+    let span = (t1 - t0).max(0.0);
+    let du = span / steps as f32;
+    let cols = sides + 1;
+    let nv = (steps + 1) * cols + if caps { 2 * sides } else { 0 };
+    let ni = steps * sides * 6 + if caps { 2 * (sides - 2) * 3 } else { 0 };
+    let mut v = Vec::with_capacity(nv);
+    let mut idx = Vec::with_capacity(ni);
+
+    let p_collapse = if empty_trim { curve.sample_factor(t0).pos } else { Vec3::ZERO };
+    let mut start_ring: Vec<Vec3> = Vec::with_capacity(sides);
+    let mut end_ring: Vec<Vec3> = Vec::with_capacity(sides);
+    let mut start_tan = Vec3::X;
+    let mut end_tan = Vec3::X;
+
+    for r in 0..=steps {
+        let frac = r as f32 / steps as f32;
+        let u = t0 + span * frac;
+        if empty_trim {
+            for k in 0..cols {
+                let uu = k as f32 / sides as f32;
+                let p = p_collapse.into();
+                v.push(Vertex { pos: p, nrm: [0.0, 0.0, 1.0], uv: [uu, t0], gen: p, opos: p });
+                if r == 0 && k < sides { start_ring.push(p_collapse); }
+                if r == steps && k < sides { end_ring.push(p_collapse); }
+            }
+            continue;
+        }
         let s = curve.sample_factor(u);
         let t = s.tangent.normalize_or_zero();
         let n = s.normal.normalize_or_zero();
         let b = t.cross(n).normalize_or_zero();
-        let rad = radius * s.radius;
+        if r == 0 { start_tan = t; }
+        if r == steps { end_tan = t; }
+        let w_scale = if widths.is_empty() { 1.0 } else { crate::tube::eval_widths(widths, u) };
+        let rad = radius * s.radius * w_scale;
+        let mut miter = (1.0f32, Vec3::ZERO);
+        if let Some(limit) = miter_limit {
+            let up_ = (u - du).max(t0);
+            let un_ = (u + du).min(t1);
+            let din = s.pos - curve.sample_factor(up_).pos;
+            let dout = curve.sample_factor(un_).pos - s.pos;
+            let (lin, lout) = (din.length(), dout.length());
+            if lin > 1e-10 && lout > 1e-10 {
+                let (din, dout) = (din / lin, dout / lout);
+                let ct = din.dot(dout);
+                if ct < 1.0 && ct > -1.0 {
+                    let scale = (2.0 / (1.0 + ct)).sqrt().min(limit.max(1.0));
+                    if scale > 1.0 {
+                        miter = (scale, (dout - din).normalize_or_zero());
+                    }
+                }
+            }
+        }
+        let (mscale, mbis) = miter;
+        for k in 0..cols {
+            let kk = k % sides;
+            let a = std::f32::consts::TAU * (kk as f32 / sides as f32);
+            let mut dir = n * a.cos() + b * a.sin();
+            let nrm = dir.normalize_or_zero();
+            if mscale > 1.0 {
+                dir += (mscale - 1.0) * dir.dot(mbis) * mbis;
+            }
+            let pos = s.pos + dir * rad;
+            if r == 0 && k < sides { start_ring.push(pos); }
+            if r == steps && k < sides { end_ring.push(pos); }
+            let p = pos.into();
+            v.push(Vertex { pos: p, nrm: nrm.into(), uv: [k as f32 / sides as f32, u], gen: p, opos: p });
+        }
+    }
+
+    for r in 0..steps {
+        for k in 0..sides {
+            let a = (r * cols + k) as u32;
+            let b = (r * cols + k + 1) as u32;
+            let c = ((r + 1) * cols + k + 1) as u32;
+            let d = ((r + 1) * cols + k) as u32;
+            idx.extend_from_slice(&[a, b, c, a, c, d]);
+        }
+    }
+
+    if caps {
+        let s0 = v.len() as u32;
+        let n0: [f32; 3] = (-start_tan).normalize_or_zero().into();
+        for &pos in &start_ring {
+            let p = pos.into();
+            v.push(Vertex { pos: p, nrm: n0, uv: [0.0, t0], gen: p, opos: p });
+        }
+        for k in 1..sides - 1 {
+            idx.extend_from_slice(&[s0, s0 + (k + 1) as u32, s0 + k as u32]);
+        }
+        let s1 = v.len() as u32;
+        let n1: [f32; 3] = end_tan.normalize_or_zero().into();
+        for &pos in &end_ring {
+            let p = pos.into();
+            v.push(Vertex { pos: p, nrm: n1, uv: [0.0, t1], gen: p, opos: p });
+        }
+        for k in 1..sides - 1 {
+            idx.extend_from_slice(&[s1, s1 + k as u32, s1 + (k + 1) as u32]);
+        }
+    }
+
+    MeshData { v, i: idx }
+}
+
+fn curve_to_mesh_impl(
+    curve: &PathCurve,
+    radius: f32,
+    sides: u32,
+    steps: u32,
+    caps: bool,
+    miter_limit: Option<f32>,
+    trim: [f32; 2],
+    widths: &[[f32; 2]],
+    fixed_topo: bool,
+) -> Mesh {
+    let sides = sides.clamp(3, 64) as usize;
+    let steps = steps.clamp(2, 256) as usize;
+    let t0 = trim[0].clamp(0.0, 1.0);
+    let t1 = trim[1].clamp(0.0, 1.0);
+    let full_range = t0 == 0.0 && t1 == 1.0;
+    let empty_trim = t1 <= t0 + 1e-6;
+    if empty_trim && !fixed_topo {
+        return Mesh::default();
+    }
+    let closed_loop = !fixed_topo && curve.cyclic && full_range;
+    let mut out = Mesh::default();
+    let rings = if closed_loop { steps } else { steps + 1 };
+    let span = if full_range { 1.0 } else { (t1 - t0).max(0.0) };
+    let du = span / steps as f32;
+    let p_collapse = if empty_trim { curve.sample_factor(t0).pos } else { Vec3::ZERO };
+    for r in 0..rings {
+        let frac = r as f32 / steps as f32;
+        let u = if full_range { frac } else { t0 + span * frac };
+        if empty_trim {
+            for _ in 0..sides {
+                out.pos.push(p_collapse);
+                out.gen.push(p_collapse);
+            }
+            continue;
+        }
+        let s = curve.sample_factor(u);
+        let t = s.tangent.normalize_or_zero();
+        let n = s.normal.normalize_or_zero();
+        let b = t.cross(n).normalize_or_zero();
+        let w_scale = if widths.is_empty() { 1.0 } else { crate::tube::eval_widths(widths, u) };
+        let rad = radius * s.radius * w_scale;
         // miter scale: factor and bisector of this section, from the incoming and outgoing directions
         let mut miter = (1.0f32, Vec3::ZERO);
         if let Some(limit) = miter_limit {
-            let (up_, un_) = if curve.cyclic {
+            let (up_, un_) = if closed_loop {
                 ((u - du + 1.0) % 1.0, (u + du) % 1.0)
             } else {
-                ((u - du).max(0.0), (u + du).min(1.0))
+                ((u - du).max(t0), (u + du).min(t1))
             };
             let din = s.pos - curve.sample_factor(up_).pos;
             let dout = curve.sample_factor(un_).pos - s.pos;
@@ -321,9 +493,9 @@ fn curve_to_mesh(curve: &PathCurve, radius: f32, sides: u32, steps: u32, caps: b
     }
     for r in 0..steps {
         let r0 = r;
-        let r1 = if curve.cyclic { (r + 1) % steps } else { r + 1 };
-        let v0 = r as f32 / steps as f32;
-        let v1 = (r + 1) as f32 / steps as f32;
+        let r1 = if closed_loop { (r + 1) % steps } else { r + 1 };
+        let v0 = if full_range { r as f32 / steps as f32 } else { t0 + span * (r as f32 / steps as f32) };
+        let v1 = if full_range { (r + 1) as f32 / steps as f32 } else { t0 + span * ((r + 1) as f32 / steps as f32) };
         for k in 0..sides {
             let kn = (k + 1) % sides;
             let u0 = k as f32 / sides as f32;
@@ -336,15 +508,15 @@ fn curve_to_mesh(curve: &PathCurve, radius: f32, sides: u32, steps: u32, caps: b
             out.faces.push(Face { start, len: 4, mat: 0, smooth: true });
         }
     }
-    if caps && !curve.cyclic {
+    if caps && !closed_loop {
         let s0 = out.corner_vert.len() as u32;
-        for k in (0..sides).rev() { push_corner(&mut out, k as u32, Vec2::ZERO); }
+        for k in (0..sides).rev() { push_corner(&mut out, k as u32, Vec2::new(0.0, t0)); }
         out.faces.push(Face { start: s0, len: sides as u32, mat: 0, smooth: false });
         let s1 = out.corner_vert.len() as u32;
         let base = steps * sides;
         // the end cap sits at the far end of the length coordinate (UV v = 1), so a write-on mask
         // (`uv.y < reveal`) uncovers it last
-        for k in 0..sides { push_corner(&mut out, (base + k) as u32, Vec2::new(0.0, 1.0)); }
+        for k in 0..sides { push_corner(&mut out, (base + k) as u32, Vec2::new(0.0, t1)); }
         out.faces.push(Face { start: s1, len: sides as u32, mat: 0, smooth: false });
     }
     out.recompute_normals(None);
@@ -568,8 +740,35 @@ pub fn eval_graph(input: &Mesh, nodes: &BTreeMap<String, Value>, out_name: &str)
                 let Geo::Curve(c) = eval_node(c_link, input, nodes, cache, attrs, visiting)? else {
                     bail!("geonodes.{name}: input \"curve\" must be a curve");
                 };
-                Geo::Mesh(curve_to_mesh(&c, f_opt(spec, "radius", 0.08), u_opt(spec, "sides", 12), u_opt(spec, "steps", 32), b_opt(spec, "caps", true),
-                    spec.get("miter_scale").and_then(|x| x.as_f64()).map(|x| x as f32)))
+                let trim = spec
+                    .get("trim")
+                    .and_then(|v| v.as_array())
+                    .filter(|a| a.len() == 2)
+                    .map(|a| [a[0].as_f64().unwrap_or(0.0) as f32, a[1].as_f64().unwrap_or(1.0) as f32])
+                    .unwrap_or([0.0, 1.0]);
+                let widths: Vec<[f32; 2]> = spec
+                    .get("widths")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|p| {
+                                p.as_array()
+                                    .filter(|a| a.len() == 2)
+                                    .map(|a| [a[0].as_f64().unwrap_or(0.0) as f32, a[1].as_f64().unwrap_or(1.0) as f32])
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Geo::Mesh(curve_to_mesh_opts(
+                    &c,
+                    f_opt(spec, "radius", 0.08),
+                    u_opt(spec, "sides", 12),
+                    u_opt(spec, "steps", 32),
+                    b_opt(spec, "caps", true),
+                    spec.get("miter_scale").and_then(|x| x.as_f64()).map(|x| x as f32),
+                    trim,
+                    &widths,
+                ))
             }
             "repeat" => {
                 let base = get_mesh("geometry", cache, attrs, visiting)?;
@@ -826,4 +1025,60 @@ fn curve_to_mesh_uv_v_runs_along_the_length_for_write_on() {
         let x = m.pos[v as usize].x;
         assert!((m.corner_uv[i].y - x / 2.0).abs() < 1e-4, "corner {i}: v {} at x {x}", m.corner_uv[i].y);
     }
+}
+
+#[test]
+fn curve_to_mesh_trim_and_variable_widths_work_and_default_is_invariant() {
+    let c = PathCurve::from_input(
+        &[CurvePtIn::Simple([0.0, 0.0, 0.0]), CurvePtIn::Simple([4.0, 0.0, 0.0])],
+        false,
+        16,
+    )
+    .unwrap();
+    let base = curve_to_mesh(&c, 0.1, 8, 16, true, None);
+    let same = curve_to_mesh_opts(&c, 0.1, 8, 16, true, None, [0.0, 1.0], &[]);
+    assert_eq!(base.pos, same.pos);
+    assert_eq!(base.corner_vert, same.corner_vert);
+    assert_eq!(base.corner_uv, same.corner_uv);
+
+    // Trimmed middle half [0.25, 0.75] spans x in [1.0, 3.0]
+    let mid = curve_to_mesh_opts(&c, 0.1, 8, 16, true, None, [0.25, 0.75], &[]);
+    let xmin = mid.pos.iter().map(|p| p.x).fold(f32::MAX, f32::min);
+    let xmax = mid.pos.iter().map(|p| p.x).fold(f32::MIN, f32::max);
+    assert!((xmin - 1.0).abs() < 1e-3 && (xmax - 3.0).abs() < 1e-3, "x=[{xmin}, {xmax}]");
+    assert!(curve_to_mesh_opts(&c, 0.1, 8, 16, true, None, [0.5, 0.5], &[]).faces.is_empty());
+
+    // Variable widths: thin ends (0.2x), thick center (2.0x)
+    let w = [[0.0, 0.2], [0.5, 2.0], [1.0, 0.2]];
+    let var = curve_to_mesh_opts(&c, 0.1, 8, 16, false, None, [0.0, 1.0], &w);
+    let rad_at = |x_target: f32| -> f32 {
+        var.pos
+            .iter()
+            .filter(|p| (p.x - x_target).abs() < 0.05)
+            .map(|p| p.y.hypot(p.z))
+            .fold(0.0f32, f32::max)
+    };
+    assert!((rad_at(0.0) - 0.02).abs() < 1e-3, "start rad {}", rad_at(0.0));
+    assert!((rad_at(2.0) - 0.20).abs() < 1e-3, "mid rad {}", rad_at(2.0));
+    assert!((rad_at(4.0) - 0.02).abs() < 1e-3, "end rad {}", rad_at(4.0));
+
+    // Fixed topology keeps identical vertex/index counts across trims (even on cyclic curves)
+    let cyc = PathCurve::from_input(
+        &[
+            CurvePtIn::Simple([1.0, 0.0, 0.0]),
+            CurvePtIn::Simple([0.0, 1.0, 0.0]),
+            CurvePtIn::Simple([-1.0, 0.0, 0.0]),
+            CurvePtIn::Simple([0.0, -1.0, 0.0]),
+        ],
+        true,
+        12,
+    )
+    .unwrap();
+    let f0 = curve_to_meshdata_fixed(&cyc, 0.05, 8, 20, true, None, [0.0, 0.0], &[]);
+    let f1 = curve_to_meshdata_fixed(&cyc, 0.05, 8, 20, true, None, [0.0, 0.4], &[]);
+    let f2 = curve_to_meshdata_fixed(&cyc, 0.05, 8, 20, true, None, [0.0, 1.0], &[]);
+    assert_eq!(f0.v.len(), f1.v.len());
+    assert_eq!(f1.v.len(), f2.v.len());
+    assert_eq!(f0.i, f1.i);
+    assert_eq!(f1.i, f2.i);
 }

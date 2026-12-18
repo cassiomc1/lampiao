@@ -4,6 +4,7 @@ struct Fx {
     dof: vec4f,   // x focus distance, y CoC scale (px·m), z max CoC (px), w enabled (1/0)
     ink: vec4f,   // outline color
     res: vec4f,   // width, height, 1/width, 1/height
+    boil: vec4f,  // x line-boil amplitude (px, 0 = off), y quantized frame step, z spatial freq, w unused
 };
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var dep: texture_depth_2d;
@@ -35,6 +36,22 @@ fn zlin(pc: vec2i) -> f32 {
 fn coc(z: f32) -> f32 {
     return min(fx.dof.y * abs(z - fx.dof.x) / max(z, 1e-3), fx.dof.z);
 }
+fn boil_hash(c: vec2f, step: f32) -> vec2f {
+    let p = vec3f(c.x, c.y, step);
+    let h1 = fract(sin(dot(p, vec3f(127.1, 311.7, 74.7))) * 43758.5453);
+    let h2 = fract(sin(dot(p, vec3f(269.5, 183.3, 246.1))) * 43758.5453);
+    return vec2f(h1, h2) * 2.0 - vec2f(1.0);
+}
+fn boil_noise(p: vec2f, step: f32) -> vec2f {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (vec2f(3.0) - 2.0 * f);
+    let a = boil_hash(i, step);
+    let b = boil_hash(i + vec2f(1.0, 0.0), step);
+    let c = boil_hash(i + vec2f(0.0, 1.0), step);
+    let d = boil_hash(i + vec2f(1.0, 1.0), step);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
 
 @fragment
 fn fs_fx(i: FsOut) -> @location(0) vec4f {
@@ -65,11 +82,17 @@ fn fs_fx(i: FsOut) -> @location(0) vec4f {
     }
     if (fx.prm.w > 0.0) {   // ink outline: depth discontinuity
         let o = i32(max(fx.prm.z, 1.0));
+        var pb = pc;
+        var zb = zc;
+        if (fx.boil.x > 0.0) {
+            pb = pc + vec2i(round(boil_noise(vec2f(pc) * fx.boil.z, fx.boil.y) * fx.boil.x));
+            zb = zlin(pb);
+        }
         var e = 0.0;
         for (var k = 0; k < 4; k++) {
             let d = array<vec2i, 4>(vec2i(o, 0), vec2i(-o, 0), vec2i(0, o), vec2i(0, -o))[k];
-            let zn = zlin(pc + d);
-            e = max(e, (zn - zc) / min(zn, zc));
+            let zn = zlin(pb + d);
+            e = max(e, (zn - zb) / min(zn, zb));
         }
         col = mix(col, fx.ink.rgb, smoothstep(fx.prm.w, fx.prm.w * 1.6, e));
     }

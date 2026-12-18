@@ -27,6 +27,13 @@ pub enum Ease {
     Catmull,
     Linear,
     Smooth,
+    ElasticIn,
+    ElasticOut,
+    ElasticInOut,
+    BackIn,
+    BackOut,
+    BackInOut,
+    Ramp,
 }
 
 impl Ease {
@@ -36,7 +43,14 @@ impl Ease {
             "catmull" => Ease::Catmull,
             "linear" => Ease::Linear,
             "smooth" => Ease::Smooth,
-            o => bail!("tween: --ease {o} unknown (monotone|catmull|linear|smooth)"),
+            "elastic_in" => Ease::ElasticIn,
+            "elastic_out" => Ease::ElasticOut,
+            "elastic_in_out" => Ease::ElasticInOut,
+            "back_in" => Ease::BackIn,
+            "back_out" => Ease::BackOut,
+            "back_in_out" => Ease::BackInOut,
+            "ramp" => Ease::Ramp,
+            o => bail!("tween: --ease {o} unknown (monotone|catmull|linear|smooth|elastic_in|elastic_out|elastic_in_out|back_in|back_out|back_in_out|ramp)"),
         })
     }
 }
@@ -120,7 +134,7 @@ fn catmull_tangents(keys: &[(f64, f64)]) -> Vec<f64> {
 }
 
 /// Value of one component at time `t` between the keys.
-fn eval(keys: &[(f64, f64)], tan: &[f64], ease: Ease, favor: f64, t: f64) -> f64 {
+fn eval(keys: &[(f64, f64)], tan: &[f64], ease: Ease, favor: f64, ramp_r: f64, t: f64) -> f64 {
     let i = keys.partition_point(|k| k.0 <= t).clamp(1, keys.len() - 1) - 1;
     let ((t0, y0), (t1, y1)) = (keys[i], keys[i + 1]);
     let h = t1 - t0;
@@ -130,6 +144,13 @@ fn eval(keys: &[(f64, f64)], tan: &[f64], ease: Ease, favor: f64, t: f64) -> f64
     match ease {
         Ease::Linear => y0 + (y1 - y0) * u,
         Ease::Smooth => y0 + (y1 - y0) * u * u * (3.0 - 2.0 * u),
+        Ease::ElasticIn => y0 + (y1 - y0) * crate::anim::ease_elastic_in(u),
+        Ease::ElasticOut => y0 + (y1 - y0) * crate::anim::ease_elastic_out(u),
+        Ease::ElasticInOut => y0 + (y1 - y0) * crate::anim::ease_elastic_in_out(u),
+        Ease::BackIn => y0 + (y1 - y0) * crate::anim::ease_back_in(u),
+        Ease::BackOut => y0 + (y1 - y0) * crate::anim::ease_back_out(u),
+        Ease::BackInOut => y0 + (y1 - y0) * crate::anim::ease_back_in_out(u),
+        Ease::Ramp => y0 + (y1 - y0) * crate::anim::trapezoidal_ramp(u, ramp_r),
         Ease::Monotone | Ease::Catmull => {
             let (u2, u3) = (u * u, u * u * u);
             let (h00, h10, h01, h11) = (2.0 * u3 - 3.0 * u2 + 1.0, u3 - 2.0 * u2 + u, -2.0 * u3 + 3.0 * u2, u3 - u2);
@@ -139,9 +160,16 @@ fn eval(keys: &[(f64, f64)], tan: &[f64], ease: Ease, favor: f64, t: f64) -> f64
 }
 
 /// Dense frames from key lines. `step` writes every N-th in-between frame (keys are always kept).
+#[allow(dead_code)]
 pub fn tween(lines: &[Value], ease: Ease, favor: f64, step: i64) -> Result<Vec<Value>> {
+    tween_with_ramp(lines, ease, favor, step, crate::anim::DEFAULT_RAMP_FRACTION)
+}
+
+/// Same as `tween`, with an explicit trapezoidal ramp fraction `ramp_r` in `[0, 0.5]` for `Ease::Ramp`.
+pub fn tween_with_ramp(lines: &[Value], ease: Ease, favor: f64, step: i64, ramp_r: f64) -> Result<Vec<Value>> {
     ensure!(step >= 1, "tween: --step must be ≥ 1");
     ensure!((-1.0..=1.0).contains(&favor), "tween: --favor must be within −1..1");
+    ensure!((0.0..=0.5).contains(&ramp_r) && ramp_r.is_finite(), "tween: --ramp must be within 0..0.5");
     let mut by_f: BTreeMap<i64, Map<String, Value>> = BTreeMap::new();
     let mut tracks: BTreeMap<Vec<String>, Vec<(i64, Vec<f64>)>> = BTreeMap::new();
     for (ln, v) in lines.iter().enumerate() {
@@ -186,7 +214,7 @@ pub fn tween(lines: &[Value], ease: Ease, favor: f64, step: i64) -> Result<Vec<V
                         Ease::Catmull => catmull_tangents(&kc),
                         _ => vec![0.0; kc.len()],
                     };
-                    eval(&kc, &tan, e, fav, f as f64)
+                    eval(&kc, &tan, e, fav, ramp_r, f as f64)
                 })
                 .collect();
             let round = |x: f64| (x * 1e6).round() / 1e6;
@@ -212,6 +240,7 @@ pub fn run_cli(a: &[String]) -> Result<()> {
     let ease = Ease::parse(&get("--ease").unwrap_or_else(|| "monotone".into()))?;
     let favor: f64 = get("--favor").map(|s| s.parse().with_context(|| format!("--favor {s}"))).transpose()?.unwrap_or(0.0);
     let step: i64 = get("--step").map(|s| s.parse().with_context(|| format!("--step {s}"))).transpose()?.unwrap_or(1);
+    let ramp_r: f64 = get("--ramp").map(|s| s.parse().with_context(|| format!("--ramp {s}"))).transpose()?.unwrap_or(crate::anim::DEFAULT_RAMP_FRACTION);
     let text = std::fs::read_to_string(src).with_context(|| src.clone())?;
     let lines: Vec<Value> = text
         .lines()
@@ -220,7 +249,7 @@ pub fn run_cli(a: &[String]) -> Result<()> {
         .map(|(i, l)| serde_json::from_str(l).with_context(|| format!("{src}:{}", i + 1)))
         .collect::<Result<_>>()?;
     let keys = lines.len();
-    let mut dense = tween(&lines, ease, favor, step)?;
+    let mut dense = tween_with_ramp(&lines, ease, favor, step, ramp_r)?;
     let mut matched = Value::Null;
     if let Some(l) = get("--library") {
         let fps: f32 = get("--fps").map(|s| s.parse().with_context(|| format!("--fps {s}"))).transpose()?.unwrap_or(24.0);
@@ -305,5 +334,25 @@ mod tests {
         let twos = tween(&keys, Ease::Linear, 0.0, 2).unwrap();
         assert_eq!(twos.len(), 6);
         assert!(tween(&keys, Ease::Linear, 2.0, 1).is_err());
+    }
+
+    #[test]
+    fn expressive_easings_and_trapezoidal_ramp_work_in_tween() {
+        let keys = vec![json!({"f": 0, "x": 0}), json!({"f": 20, "x": 10})];
+        for name in ["elastic_in", "elastic_out", "elastic_in_out", "back_in", "back_out", "back_in_out", "ramp"] {
+            let e = Ease::parse(name).unwrap();
+            let d = tween(&keys, e, 0.0, 1).unwrap();
+            assert_eq!(d.len(), 21);
+            assert_eq!(at(&d, 0, &["x"]), json!(0));
+            assert_eq!(at(&d, 20, &["x"]), json!(10));
+        }
+        let back_out = tween(&keys, Ease::BackOut, 0.0, 1).unwrap();
+        assert!(at(&back_out, 16, &["x"]).as_f64().unwrap() > 10.0, "back_out overshoots");
+        let ramp = tween_with_ramp(&keys, Ease::Ramp, 0.0, 1, 0.14).unwrap();
+        assert!((at(&ramp, 10, &["x"]).as_f64().unwrap() - 5.0).abs() < 1e-4);
+        // Constant cruise velocity in middle of ramp
+        let dx1 = at(&ramp, 10, &["x"]).as_f64().unwrap() - at(&ramp, 9, &["x"]).as_f64().unwrap();
+        let dx2 = at(&ramp, 12, &["x"]).as_f64().unwrap() - at(&ramp, 11, &["x"]).as_f64().unwrap();
+        assert!((dx1 - dx2).abs() < 1e-4, "cruise dx1={dx1} dx2={dx2}");
     }
 }

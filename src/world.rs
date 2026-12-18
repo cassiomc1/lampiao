@@ -19,6 +19,21 @@ struct ObjState {
     anim_t: Option<f32>,
     pose: crate::anim::Over,
     path_offset: Option<f32>,
+    trim: [f32; 2],
+    mat_override: Option<usize>,
+}
+
+struct CurveJob {
+    obj: usize,
+    first: u32,
+    mesh: usize,
+    radius: f32,
+    sides: u32,
+    steps: u32,
+    caps: bool,
+    miter_scale: Option<f32>,
+    widths: Vec<[f32; 2]>,
+    last_trim: [f32; 2],
 }
 
 struct SkinJob {
@@ -98,9 +113,12 @@ pub struct World {
     /// (object, first visible frame, the object's own hide state)
     reveal_at: Vec<(usize, i64, bool)>,
     st: Vec<ObjState>,
+    /// base state before applying named `variations` (Some only for objects with non-empty `variations`)
+    base_st: Vec<Option<ObjState>>,
     world: Vec<Mat4>,
     order: Vec<usize>,
     curves: Vec<Option<crate::pathcurve::PathCurve>>,
+    curve_jobs: Vec<CurveJob>,
     drivers: Vec<crate::drivers::Driver>,
     rend: Vec<Rend>,
     batches: Vec<Batch>,
@@ -350,23 +368,57 @@ impl World {
             u
         };
         // ---- initial state and what changes across frames
-        let st: Vec<ObjState> = sc
+        let mut st: Vec<ObjState> = sc
             .objects
             .iter()
             .map(|o| {
-                let (energy, emit_k, body) = match &o.kind {
-                    Kind::Light { energy, .. } => (*energy, 0.0, String::new()),
-                    Kind::Glb { emit_k, .. } => (0.0, *emit_k, String::new()),
-                    Kind::Text { body, .. } => (0.0, 0.0, body.clone()),
-                    _ => (0.0, -1.0, String::new()),
+                let (energy, emit_k, body, trim) = match &o.kind {
+                    Kind::Light { energy, .. } => (*energy, 0.0, String::new(), [0.0, 1.0]),
+                    Kind::Glb { emit_k, .. } => (0.0, *emit_k, String::new(), [0.0, 1.0]),
+                    Kind::Text { body, .. } => (0.0, 0.0, body.clone(), [0.0, 1.0]),
+                    Kind::Curve { trim, .. } => (0.0, -1.0, String::new(), *trim),
+                    _ => (0.0, -1.0, String::new(), [0.0, 1.0]),
                 };
-                ObjState { loc: o.loc.into(), rot: o.rot.into(), scale: o.scale.into(), hide: o.hide, energy, emit_k, body, anim_t: None, pose: Default::default(), path_offset: None }
+                ObjState { loc: o.loc.into(), rot: o.rot.into(), scale: o.scale.into(), hide: o.hide, energy, emit_k, body, anim_t: None, pose: Default::default(), path_offset: None, trim, mat_override: None }
             })
             .collect();
+        let mut base_st: Vec<Option<ObjState>> = vec![None; n];
         let mut moves = vec![false; n];
         let mut other = vec![false; n];
+        let mut trimmed = vec![false; n];
         let mut light_groups: HashMap<String, u32> = HashMap::new();
         for (i, o) in sc.objects.iter().enumerate() {
+            if !o.variations.is_empty() {
+                base_st[i] = Some(st[i].clone());
+            }
+            if let Some(vname) = o.variation.as_deref().filter(|v| !v.is_empty()) {
+                let vs = o.variations.get(vname).ok_or_else(|| {
+                    let known: Vec<&str> = o.variations.keys().map(|s| s.as_str()).collect();
+                    anyhow::anyhow!("object \"{}\": unknown variation \"{vname}\" (known: {:?})", o.name, known)
+                })?;
+                if let Some(v) = vs.loc { st[i].loc = v.into(); }
+                if let Some(v) = vs.rot { st[i].rot = v.into(); }
+                if let Some(v) = vs.scale { st[i].scale = v.into(); }
+                if let Some(v) = vs.hide { st[i].hide = v; }
+                if let Some(v) = vs.emit_k { st[i].emit_k = v; other[i] = true; }
+                if let Some(v) = &vs.body { st[i].body = v.clone(); }
+                if vs.mat.is_some() { other[i] = true; }
+                if let Some(b) = &vs.bones {
+                    for (bn, bp) in b {
+                        st[i].pose.bones.insert(bn.clone(), (Vec3::from(bp.rot), Vec3::from(bp.loc), bp.scale.map(Vec3::from)));
+                    }
+                }
+                if let Some(m) = &vs.morph {
+                    for (mk, mv) in m {
+                        st[i].pose.morph.insert(mk.clone(), *mv);
+                    }
+                }
+            }
+            for (vname, vs) in &o.variations {
+                if let Some(m) = &vs.mat {
+                    anyhow::ensure!(sc.materials.contains_key(m), "object \"{}\": variation \"{vname}\" references unknown material \"{m}\"", o.name);
+                }
+            }
             if o.vis.holdout || o.vis.shadow_catcher || o.light_group.is_some() {
                 other[i] = true;
             }
@@ -380,17 +432,37 @@ impl World {
             }
         }
         let mut posed = vec![false; n];   // GLB with a bone/morph pose in some frame: per-frame skinning
-        let mut vis_key: Vec<String> = sc.objects.iter().map(|o| {
+        for (i, o) in sc.objects.iter().enumerate() {
+            if !st[i].pose.bones.is_empty() || !st[i].pose.morph.is_empty() {
+                posed[i] = true;
+            }
+            let _ = o;
+        }
+        let mut vis_key: Vec<String> = sc.objects.iter().enumerate().map(|(i, o)| {
             // camera/shadow also split batches: each draw carries its own flags
             format!(
                 "{}{}{}{}",
-                if o.hide { "h" } else { "v" },
+                if st[i].hide { "h" } else { "v" },
                 o.vis.bits() as u32,
                 if o.vis.cam { "c" } else { "-" },
                 if o.vis.shadow { "s" } else { "-" },
             )
         }).collect();
         let mut bodies: Vec<Vec<String>> = st.iter().map(|s| vec![s.body.clone()]).collect();
+        for (i, o) in sc.objects.iter().enumerate() {
+            if let Some(b0) = &base_st[i] {
+                if !bodies[i].contains(&b0.body) {
+                    bodies[i].push(b0.body.clone());
+                }
+            }
+            for vs in o.variations.values() {
+                if let Some(b) = &vs.body {
+                    if !bodies[i].contains(b) {
+                        bodies[i].push(b.clone());
+                    }
+                }
+            }
+        }
         for (fi, f) in frames.iter().enumerate() {
             for (k, d) in &f.set {
                 let i: usize = k.parse().map_err(|_| anyhow::anyhow!("frame {}: invalid object index {k}", f.f))?;
@@ -400,6 +472,35 @@ impl World {
                 }
                 if d.energy.is_some() || d.emit_k.is_some() || d.body.is_some() {
                     other[i] = true;
+                }
+                if d.trim.is_some() {
+                    trimmed[i] = true;
+                    other[i] = true;
+                }
+                if let Some(vname) = &d.variation {
+                    if !vname.is_empty() {
+                        anyhow::ensure!(
+                            sc.objects[i].variations.contains_key(vname),
+                            "frame {}: object \"{}\" has no variation \"{vname}\"",
+                            f.f,
+                            sc.objects[i].name
+                        );
+                    }
+                    // Mark whichever capabilities the object's variations can touch
+                    for vs in sc.objects[i].variations.values() {
+                        if vs.loc.is_some() || vs.rot.is_some() || vs.scale.is_some() {
+                            moves[i] = true;
+                        }
+                        if vs.mat.is_some() || vs.emit_k.is_some() || vs.body.is_some() {
+                            other[i] = true;
+                        }
+                        if vs.bones.is_some() || vs.morph.is_some() {
+                            posed[i] = true;
+                        }
+                        if vs.hide.is_some() {
+                            vis_key[i].push_str(&format!("|{fi}v"));
+                        }
+                    }
                 }
                 if d.bones.is_some() || d.morph.is_some() {
                     posed[i] = true;
@@ -440,7 +541,7 @@ impl World {
         // 3D curves (kind: "curve")
         let mut curves: Vec<Option<crate::pathcurve::PathCurve>> = Vec::with_capacity(n);
         for (i, o) in sc.objects.iter().enumerate() {
-            if let Kind::Curve { points, cyclic, resolution } = &o.kind {
+            if let Kind::Curve { points, cyclic, resolution, .. } = &o.kind {
                 let c = crate::pathcurve::PathCurve::from_input(points, *cyclic, *resolution)
                     .map_err(|e| anyhow::anyhow!("object {i} (\"{}\"): {e:#}", o.name))?;
                 curves.push(Some(c));
@@ -564,6 +665,14 @@ impl World {
         exp.img.push([None, None, None, None]);
         mat_names.push("(padrão)".into()); // pt-ok: output name kept, it is written to aov_ids.json and the golden refs
         let mid = |m: &Option<String>| m.as_ref().and_then(|x| mat_ix.get(x).copied()).unwrap_or(default_mat);
+        // Resolve initial variation material overrides now that `mat_ix` is populated
+        for (i, o) in sc.objects.iter().enumerate() {
+            if let Some(vname) = o.variation.as_deref().filter(|v| !v.is_empty()) {
+                if let Some(m) = o.variations.get(vname).and_then(|vs| vs.mat.as_ref()) {
+                    st[i].mat_override = mat_ix.get(m).copied();
+                }
+            }
+        }
 
         // ---- geometry: static merged by (material, visibility); dynamic one mesh per object
         let mut all_v: Vec<Vertex> = Vec::new();
@@ -669,6 +778,7 @@ impl World {
         let mut flame_obj = vec![false; n];
         let mut dyn_mesh_cache: HashMap<String, usize> = HashMap::new();
         let mut skin_jobs: Vec<SkinJob> = Vec::new();
+        let mut curve_jobs: Vec<CurveJob> = Vec::new();
         let mut skinned_parts: Vec<Src> = Vec::new();
         // local mesh (in rest position) of the objects used by `kind: "instance"`
         let mut proto: Vec<Option<Vec<(Rc<MeshData>, usize)>>> = vec![None; n];
@@ -1051,6 +1161,51 @@ impl World {
                     rend[i] = Rend::Particles { parts: v, cache };
                     continue;
                 }
+                Kind::Curve { points, cyclic, resolution, trim, widths, radius, sides, steps, caps, miter_scale, mat } => {
+                    let eff_radius = match radius {
+                        Some(r) => *r,
+                        None => {
+                            if mat.is_some() || !widths.is_empty() || *trim != [0.0, 1.0] || trimmed[i] {
+                                0.02
+                            } else {
+                                0.0
+                            }
+                        }
+                    };
+                    if eff_radius > 0.0 {
+                        if let Some(c) = curves[i].as_ref() {
+                            let segs = if *cyclic { points.len() } else { points.len().saturating_sub(1) };
+                            let st_n = steps.unwrap_or((segs * (*resolution as usize)).clamp(8, 256) as u32).clamp(2, 256);
+                            if trimmed[i] {
+                                let md = crate::geonodes::curve_to_meshdata_fixed(
+                                    c, eff_radius, *sides, st_n, *caps, *miter_scale, *trim, widths,
+                                );
+                                let mesh = push_mesh(&md, &mut all_v, &mut all_i, &mut meshes);
+                                curve_jobs.push(CurveJob {
+                                    obj: i,
+                                    first: meshes[mesh].base as u32,
+                                    mesh,
+                                    radius: eff_radius,
+                                    sides: *sides,
+                                    steps: st_n,
+                                    caps: *caps,
+                                    miter_scale: *miter_scale,
+                                    widths: widths.clone(),
+                                    last_trim: *trim,
+                                });
+                                rend[i] = Rend::Dyn(vec![Src { mesh, mat: mid(mat) }]);
+                                continue;
+                            } else {
+                                let md = Rc::new(
+                                    crate::geonodes::curve_to_mesh_opts(
+                                        c, eff_radius, *sides, st_n, *caps, *miter_scale, *trim, widths,
+                                    ).to_meshdata(),
+                                );
+                                parts.push((md, mid(mat), format!("curve{i}")));
+                            }
+                        }
+                    }
+                }
                 _ => {}
             }
             if used_src[i] && !parts.is_empty() {
@@ -1205,9 +1360,11 @@ impl World {
             cam_bg: match sc.world.cam_color { Some(c) => [c[0], c[1], c[2], 1.0], None => [0.0; 4] },
             sc,
             st,
+            base_st,
             world,
             order,
             curves,
+            curve_jobs,
             drivers,
             rend,
             batches,
@@ -1266,9 +1423,44 @@ impl World {
         for (k, d) in &f.set {
             let i: usize = k.parse().unwrap_or(usize::MAX);
             if let Some(s) = self.st.get_mut(i) {
-                let Delta { loc, rot, scale, hide, energy, emit_k, body, anim_t, bones, morph, path_offset } = d;
+                let Delta { loc, rot, scale, hide, energy, emit_k, body, anim_t, bones, morph, path_offset, trim, variation } = d;
+                if let Some(vname) = variation {
+                    if let Some(base) = self.base_st.get(i).and_then(|x| x.as_ref()) {
+                        s.loc = base.loc;
+                        s.rot = base.rot;
+                        s.scale = base.scale;
+                        s.hide = base.hide;
+                        s.emit_k = base.emit_k;
+                        s.body = base.body.clone();
+                        s.mat_override = None;
+                        s.pose.bones.clear();
+                        s.pose.morph.clear();
+                    }
+                    if !vname.is_empty() {
+                        if let Some(vs) = self.sc.objects[i].variations.get(vname) {
+                            if let Some(v) = vs.loc { s.loc = v.into(); }
+                            if let Some(v) = vs.rot { s.rot = v.into(); }
+                            if let Some(v) = vs.scale { s.scale = v.into(); }
+                            if let Some(v) = vs.hide { s.hide = v; }
+                            if let Some(v) = vs.emit_k { s.emit_k = v; }
+                            if let Some(v) = &vs.body { s.body = v.clone(); }
+                            if let Some(m) = &vs.mat { s.mat_override = self.mat_ix.get(m).copied(); }
+                            if let Some(b) = &vs.bones {
+                                for (bn, p) in b {
+                                    s.pose.bones.insert(bn.clone(), (Vec3::from(p.rot), Vec3::from(p.loc), p.scale.map(Vec3::from)));
+                                }
+                            }
+                            if let Some(m) = &vs.morph {
+                                for (mk, v) in m {
+                                    s.pose.morph.insert(mk.clone(), *v);
+                                }
+                            }
+                        }
+                    }
+                }
                 if let Some(v) = anim_t { s.anim_t = Some(*v); }
                 if let Some(v) = path_offset { s.path_offset = Some(*v); }
+                if let Some(v) = trim { s.trim = *v; }
                 if let Some(b) = bones {
                     for (k, p) in b {
                         s.pose.bones.insert(k.clone(), (Vec3::from(p.rot), Vec3::from(p.loc), p.scale.map(Vec3::from)));
@@ -1405,12 +1597,33 @@ impl World {
                 let mut v = Vec::new();
                 for j in self.skin_jobs.iter().filter(|j| j.obj == i) {
                     let Some(vs) = skin_of(s, j, tq, &self.world) else { continue };
-                    let mat = src.iter().find(|x| x.mesh == j.mesh).map(|x| x.mat).unwrap_or(0);
+                    let mat = s.mat_override.unwrap_or_else(|| src.iter().find(|x| x.mesh == j.mesh).map(|x| x.mat).unwrap_or(0));
                     v.push((Rc::new(MeshData { v: vs, i: j.glb.prims[j.prim].0.i.clone() }), mat));
                 }
                 parts = v;
+            } else if let Some(cj) = self.curve_jobs.iter().find(|j| j.obj == i) {
+                if s.trim[1] > s.trim[0] + 1e-6 {
+                    if let Some(c) = self.curves[i].as_ref() {
+                        let md = crate::geonodes::curve_to_mesh_opts(
+                            c, cj.radius, cj.sides, cj.steps, cj.caps, cj.miter_scale, s.trim, &cj.widths,
+                        ).to_meshdata();
+                        let mat = s.mat_override.unwrap_or_else(|| match &self.rend[i] {
+                            Rend::Dyn(src) => src.first().map(|x| x.mat).unwrap_or(0),
+                            _ => 0,
+                        });
+                        parts = vec![(Rc::new(md), mat)];
+                    } else {
+                        parts = Vec::new();
+                    }
+                } else {
+                    parts = Vec::new();
+                }
             } else {
-                parts = ex.parts[i].clone();
+                parts = if let Some(mo) = s.mat_override {
+                    ex.parts[i].iter().map(|(m, _)| (m.clone(), mo)).collect()
+                } else {
+                    ex.parts[i].clone()
+                };
                 if parts.is_empty() && matches!(o.kind, Kind::Rain { .. } | Kind::Precipitation(_) | Kind::Lightning { .. } | Kind::Fog { .. }) {
                     warns.push(format!("object \"{}\": rain and fog are not exported", o.name));
                 }
@@ -1628,6 +1841,30 @@ impl World {
                 }
             }
         }
+        // animatable trimmed curves: rebuild fixed-topology vertices on GPU when `trim` changes
+        for j in &mut self.curve_jobs {
+            let s = &self.st[j.obj];
+            if s.hide || s.trim == j.last_trim {
+                continue;
+            }
+            if let Some(c) = self.curves[j.obj].as_ref() {
+                let md = crate::geonodes::curve_to_meshdata_fixed(
+                    c, j.radius, j.sides, j.steps, j.caps, j.miter_scale, s.trim, &j.widths,
+                );
+                let (lo, hi) = md.bounds();
+                if lo.x <= hi.x {
+                    self.meshes[j.mesh].lo = lo;
+                    self.meshes[j.mesh].hi = hi;
+                }
+                self.gpu.write_verts(j.first, &md.v);
+                if !self.cpu_v.is_empty() {
+                    let f0 = j.first as usize;
+                    self.cpu_v[f0..f0 + md.v.len()].copy_from_slice(&md.v);
+                    self.skin_ver += 1;
+                }
+                j.last_trim = s.trim;
+            }
+        }
         let n = if mb > 0.0 && !cut && !self.path { self.sc.post.mb_samples.clamp(2, 32) } else { 1 };
         let t = f.t.unwrap_or(f.f as f32 / self.sc.fps);
         // px values written for the scene width; a frame with another width (cover, `look`) scales them
@@ -1746,6 +1983,9 @@ impl World {
             let vis = self.sc.objects[i].vis.clone();
             match r {
                 Rend::Dyn(v) => {
+                    if matches!(self.sc.objects[i].kind, Kind::Curve { .. }) && s.trim[1] <= s.trim[0] + 1e-6 {
+                        continue;
+                    }
                     let fl = if self.flame_obj[i] { s.emit_k } else { 0.0 };
                     let ek = if self.flame_obj[i] { -1.0 } else { s.emit_k };
                     let mut wm = self.world[i];
@@ -1761,7 +2001,8 @@ impl World {
                         wm = wm * shear;
                     }
                     for src in v {
-                        push(*src, i as u32, wm, [src.mat as f32, ek, fl, vis.bits()], vis.shadow, vis.cam, &mut inst, &mut draws, &mut transp, &self.meshes, &self.gmats);
+                        let mat = s.mat_override.unwrap_or(src.mat);
+                        push(Src { mesh: src.mesh, mat }, i as u32, wm, [mat as f32, ek, fl, vis.bits()], vis.shadow, vis.cam, &mut inst, &mut draws, &mut transp, &self.meshes, &self.gmats);
                     }
                 }
                 Rend::Text(vars) => {
@@ -2122,6 +2363,9 @@ impl World {
         fxu.prm = [1.0, near, sc.post.outline_px * ss as f32, sc.post.outline];
         let oc = sc.post.outline_color;
         fxu.ink = [oc[0], oc[1], oc[2], 1.0];
+        let boil_hold = sc.post.outline_boil_hold.max(1) as i64;
+        let boil_step = f.f.div_euclid(boil_hold) as f32;
+        fxu.boil = [sc.post.outline_boil.max(0.0) * ss as f32, boil_step, 1.0 / (16.0 * ss as f32), 0.0];
         if let Some(n) = cam.fstop {
             let fl = lens / 1000.0;
             let zf = cam.focus.unwrap_or((tgt - eye).length()).max(fl * 1.5);
@@ -2240,6 +2484,8 @@ impl World {
             ngp: &self.ngp,
             ink: [sc.post.outline_color[0], sc.post.outline_color[1], sc.post.outline_color[2], sc.post.outline],
             ink_px: sc.post.outline_px,
+            ink_boil: sc.post.outline_boil.max(0.0),
+            ink_boil_step: f.f.div_euclid(sc.post.outline_boil_hold.max(1) as i64) as f32,
             n_fogs: nf as u32,
             fogs: fu,
             air0: self.cur_air.0,

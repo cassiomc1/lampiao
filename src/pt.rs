@@ -523,9 +523,11 @@ pub struct PtFrame<'a> {
     pub mb: Option<(Vec3, Vec3, f32)>,
     /// frame values of the animated inputs of the node graphs
     pub ngp: &'a [[f32; 4]],
-    /// ink outline (`post.outline`): color and threshold (0 = none), width in px
+    /// ink outline (`post.outline`): color and threshold (0 = none), width in px, boil amp (px) and quantized step
     pub ink: [f32; 4],
     pub ink_px: f32,
+    pub ink_boil: f32,
+    pub ink_boil_step: f32,
     /// fog/volume boxes visible in this frame
     pub n_fogs: u32,
     pub fogs: [FogU; MAX_FOGS],
@@ -847,6 +849,9 @@ impl Pt {
             lens_r = fl / n * 0.5;
         }
         let spp = f.samples.max(1);
+        let mut proj = projection_uniform(f.proj, f.fov);
+        proj[2] = f.ink_boil;
+        proj[3] = f.ink_boil_step;
         let u = PtU {
             cam_to_world: view.inverse().to_cols_array_2d(),
             cam: [tanx, tany, lens_r, focus],
@@ -862,7 +867,7 @@ impl Pt {
             mb3: [f.tgt.x, f.tgt.y, f.tgt.z, f.noise_threshold],
             ink: f.ink,
             fogs: f.fogs,
-            proj: projection_uniform(f.proj, f.fov),
+            proj,
             air0: f.air0,
             air1: f.air1,
         };
